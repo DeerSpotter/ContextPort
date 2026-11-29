@@ -5,7 +5,6 @@ on:
     types: [labeled]
 
 permissions:
-  actions: read
   contents: write
 
 jobs:
@@ -13,25 +12,18 @@ jobs:
     if: >-
       github.event.pull_request.number == 53 &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.label.name == 'release-v2.10.19'
+      github.event.label.name == 'publish-v2.10.19'
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Download verified build and create prerelease
+      - name: Publish as the latest stable release
         shell: bash
         run: |
           set -euo pipefail
-          gh run download 46284447750 \
-            --name ContextPort-Release-6fc4ae57dd2c1a1c4c22d5ad39fb110eb50a9300 \
-            --dir "$RUNNER_TEMP/contextport-release"
-          source="$RUNNER_TEMP/contextport-release/ContextPort-6fc4ae5-Release.ipa"
-          unzip -tq "$source"
-          asset="$RUNNER_TEMP/contextport-release/ContextPort-2.10.19-build-99.ipa"
-          mv "$source" "$asset"
-          gh release create v2.10.19 "$asset" \
-            --target 6fc4ae57dd2c1a1c4c22d5ad39fb110eb50a9300 \
-            --title "ContextPort 2.10.19" \
-            --prerelease \
-            --notes "Build 99 from PR #53. Adds the bottom chat ribbon, faster cached Memory handoffs, and direct file downloads with optional previews. The IPA is unsigned and must be signed before installation."
+          gh release view v2.10.19 --json assets --jq '.assets[].name' |
+            grep -Fx 'ContextPort-2.10.19-build-99.ipa'
+          gh release edit v2.10.19 --prerelease=false --latest
+          gh api "repos/$GH_REPO/releases/latest" --jq '.tag_name' |
+            grep -Fx 'v2.10.19'
