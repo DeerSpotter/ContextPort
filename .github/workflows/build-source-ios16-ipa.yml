@@ -1,6 +1,8 @@
-name: Build ContextPort iOS IPA (Manual)
+name: Build ContextPort iOS IPA (On Request)
 
 on:
+  pull_request:
+    types: [labeled]
   workflow_dispatch:
     inputs:
       configuration:
@@ -24,22 +26,26 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  group: manual-contextport-ios-ipa-${{ github.ref }}
-  cancel-in-progress: true
+  pull-requests: write
 
 env:
   PROJECT_PATH: ChatGPTWebView.xcodeproj
   SCHEME_NAME: ChatGPTWebView
   ARCHIVE_PATH: build/ChatGPTWebView.xcarchive
   ARTIFACTS_PATH: artifacts
-  BUILD_CONFIGURATION: ${{ inputs.configuration }}
-  DEPLOYMENT_TARGET: ${{ inputs.deployment_target }}
+  BUILD_CONFIGURATION: ${{ inputs.configuration || 'Release' }}
+  DEPLOYMENT_TARGET: ${{ inputs.deployment_target || '16.0' }}
 
 jobs:
   build-ipa:
     name: Build ContextPort unsigned IPA
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.label.name == 'build-ios' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    concurrency:
+      group: contextport-ios-ipa-${{ github.event.pull_request.head.ref || github.ref }}
+      cancel-in-progress: true
     runs-on: macos-latest
     timeout-minutes: 30
 
@@ -48,13 +54,17 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Record source commit
+        run: echo "SOURCE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
       - name: Restore an IPA already built for this commit
         id: ipa_cache
         uses: actions/cache/restore@v4
         with:
           path: artifacts
-          key: contextport-unsigned-ipa-${{ runner.os }}-${{ inputs.configuration }}-ios${{ inputs.deployment_target }}-${{ github.sha }}-${{ inputs.cache_version }}
+          key: contextport-unsigned-ipa-${{ runner.os }}-${{ inputs.configuration || 'Release' }}-ios${{ inputs.deployment_target || '16.0' }}-${{ env.SOURCE_SHA }}-${{ inputs.cache_version || 'v1' }}
 
       - name: Identify Xcode cache version
         if: steps.ipa_cache.outputs.cache-hit != 'true'
@@ -72,15 +82,16 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/Library/Developer/Xcode/DerivedData
-          key: contextport-derived-data-${{ runner.os }}-${{ steps.xcode.outputs.cache_key }}-${{ inputs.configuration }}-ios${{ inputs.deployment_target }}-${{ hashFiles('project.yml', 'ChatGPTWebView/**/*.swift', 'ChatGPTWebView/**/*.m', 'ChatGPTWebView/**/*.h', 'ChatGPTWebView/**/*.xcassets/**', 'ChatGPTWebView/Resources/**', 'AppMemory/**/*.swift') }}
+          key: contextport-derived-data-${{ runner.os }}-${{ steps.xcode.outputs.cache_key }}-${{ inputs.configuration || 'Release' }}-ios${{ inputs.deployment_target || '16.0' }}-${{ hashFiles('project.yml', 'ChatGPTWebView/**/*.swift', 'ChatGPTWebView/**/*.m', 'ChatGPTWebView/**/*.h', 'ChatGPTWebView/**/*.xcassets/**', 'ChatGPTWebView/Resources/**', 'AppMemory/**/*.swift') }}
           restore-keys: |
-            contextport-derived-data-${{ runner.os }}-${{ steps.xcode.outputs.cache_key }}-${{ inputs.configuration }}-ios${{ inputs.deployment_target }}-
+            contextport-derived-data-${{ runner.os }}-${{ steps.xcode.outputs.cache_key }}-${{ inputs.configuration || 'Release' }}-ios${{ inputs.deployment_target || '16.0' }}-
 
       - name: Install XcodeGen
         if: steps.ipa_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/contextport-build.log") 2>&1
           if ! command -v xcodegen >/dev/null 2>&1; then
             brew install xcodegen
           fi
@@ -91,6 +102,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/contextport-build.log") 2>&1
           xcodegen generate
           test -f "$PROJECT_PATH/project.pbxproj"
 
@@ -99,6 +111,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/contextport-build.log") 2>&1
 
           rm -rf build "$ARTIFACTS_PATH"
           mkdir -p build "$ARTIFACTS_PATH/Payload"
@@ -126,7 +139,7 @@ jobs:
           APP_NAME="$(basename "$APP_PATH")"
           ditto "$APP_PATH" "$ARTIFACTS_PATH/Payload/$APP_NAME"
 
-          SHORT_SHA="${GITHUB_SHA::7}"
+          SHORT_SHA="${SOURCE_SHA::7}"
           IPA_NAME="ContextPort-${SHORT_SHA}-${BUILD_CONFIGURATION}.ipa"
           (
             cd "$ARTIFACTS_PATH"
@@ -139,12 +152,12 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: artifacts
-          key: contextport-unsigned-ipa-${{ runner.os }}-${{ inputs.configuration }}-ios${{ inputs.deployment_target }}-${{ github.sha }}-${{ inputs.cache_version }}
+          key: contextport-unsigned-ipa-${{ runner.os }}-${{ inputs.configuration || 'Release' }}-ios${{ inputs.deployment_target || '16.0' }}-${{ env.SOURCE_SHA }}-${{ inputs.cache_version || 'v1' }}
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: ContextPort-${{ inputs.configuration }}-${{ github.sha }}
+          name: ContextPort-${{ inputs.configuration || 'Release' }}-${{ env.SOURCE_SHA }}
           path: artifacts/*.ipa
           if-no-files-found: error
           retention-days: 14
@@ -158,9 +171,41 @@ jobs:
             echo
             echo "- Configuration: \`$BUILD_CONFIGURATION\`"
             echo "- Minimum iOS version: \`$DEPLOYMENT_TARGET\`"
-            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- Commit: \`$SOURCE_SHA\`"
             echo "- Reused cached IPA: \`${{ steps.ipa_cache.outputs.cache-hit == 'true' }}\`"
             echo "- Signing: unsigned"
             echo
             echo "Download the IPA from the workflow run's Artifacts section. It must be signed before installation on an iPhone."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Update PR build diagnostics
+        if: always() && github.event_name == 'pull_request' && !cancelled()
+        uses: actions/github-script@v7
+        env:
+          BUILD_STATUS: ${{ job.status }}
+        with:
+          script: |
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const marker = '<!-- contextport-ios-build -->';
+            const issue = { ...context.repo, issue_number: context.issue.number };
+            const comments = await github.paginate(github.rest.issues.listComments, issue);
+            const existing = comments.find(comment =>
+              comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker));
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const logFile = path.join(process.env.RUNNER_TEMP, 'contextport-build.log');
+            let body = `${marker}\n**iOS build passed.** [Download the IPA from this run](${run}).`;
+            if (process.env.BUILD_STATUS === 'failure') {
+              const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
+              const lines = log.split(/\r?\n/);
+              const errors = lines.filter(line => /error:|fatal:|failed|no app bundle/i.test(line));
+              const details = [...errors.slice(-25), ...lines.slice(-45)].join('\n').slice(-9000);
+              body = `${marker}\n**iOS build failed.** [Open the run](${run}).\n\n` +
+                (details.trim() ? details.split('\n').map(line => '    ' + line).join('\n') :
+                  'The build did not produce a compiler or packaging log. Check the failed step in the run.');
+            }
+            if (existing) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...issue, body });
+            }
