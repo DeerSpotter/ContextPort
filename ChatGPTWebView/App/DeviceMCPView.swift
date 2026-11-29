@@ -222,15 +222,23 @@ private enum DeviceMCPLauncher {
         let sample = folder.appendingPathComponent("hello.txt")
         try Data("Hello from ContextPort.\n".utf8).write(to: sample, options: .atomic)
         let grants = folder.appendingPathComponent("grants.json")
-        try JSONSerialization.data(withJSONObject: [sample.path: "read"]).write(to: grants, options: .atomic)
+        try JSONSerialization.data(withJSONObject: [sample.path(percentEncoded: false): "read"]).write(to: grants, options: .atomic)
 
         var generator = SystemRandomNumberGenerator()
         let token = (0..<32).map { _ in
             String(format: "%02x", UInt8.random(in: .min ... .max, using: &generator))
         }.joined()
 
-        var arguments = [python, "-I", script, grants.path].map { strdup($0) } + [nil]
-        var environment = ["CONTEXTPORT_MCP_TOKEN=" + token].map { strdup($0) } + [nil]
+        let argumentStrings: [String] = [python, "-I", script, grants.path(percentEncoded: false)]
+        let environmentStrings = ["CONTEXTPORT_MCP_TOKEN=" + token]
+        var arguments: [UnsafeMutablePointer<CChar>?] = argumentStrings.map { value in
+            value.withCString { strdup($0) }
+        }
+        var environment: [UnsafeMutablePointer<CChar>?] = environmentStrings.map { value in
+            value.withCString { strdup($0) }
+        }
+        arguments.append(nil)
+        environment.append(nil)
         defer {
             arguments.forEach { free($0) }
             environment.forEach { free($0) }
@@ -241,7 +249,9 @@ private enum DeviceMCPLauncher {
         }
 
         var process: pid_t = 0
-        let result = posix_spawn(&process, python, nil, nil, &arguments, &environment)
+        let result = python.withCString { executable in
+            posix_spawn(&process, executable, nil, nil, &arguments, &environment)
+        }
         guard result == 0 else {
             throw DeviceMCPError(message: "iOS could not start the companion: \(String(cString: strerror(result))).")
         }
@@ -249,6 +259,6 @@ private enum DeviceMCPLauncher {
         DispatchQueue.global(qos: .utility).async {
             while waitpid(child, nil, 0) == -1 && errno == EINTR {}
         }
-        return (token, sample.path)
+        return (token, sample.path(percentEncoded: false))
     }
 }
