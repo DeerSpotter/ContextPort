@@ -520,6 +520,9 @@ private struct SettingsView: View {
                 }
 
                 Section("Device MCP") {
+                    NavigationLink("Connect to Device Companion") {
+                        DeviceMCPView()
+                    }
                     if let rootless = Bundle.main.url(
                         forResource: "ContextPort-Device-MCP-Rootless", withExtension: "deb"
                     ), let rootful = Bundle.main.url(
