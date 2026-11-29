@@ -1,0 +1,29 @@
+name: Attach ContextPort 2.10.19 IPA
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: >-
+      github.event.pull_request.number == 53 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.label.name == 'publish-v2.10.19'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Publish as the latest stable release
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view v2.10.19 --json assets --jq '.assets[].name' |
+            grep -Fx 'ContextPort-2.10.19-build-99.ipa'
+          gh release edit v2.10.19 --prerelease=false --latest
+          gh api "repos/$GH_REPO/releases/latest" --jq '.tag_name' |
+            grep -Fx 'v2.10.19'
