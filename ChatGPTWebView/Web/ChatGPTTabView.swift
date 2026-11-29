@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import WebKit
 
 struct AIChatTabView: View {
     @EnvironmentObject private var appModel: AppModel
@@ -7,6 +8,7 @@ struct AIChatTabView: View {
     @EnvironmentObject private var profileManager: ChatGPTProfileManager
     @EnvironmentObject private var sessionPool: ChatGPTProfileSessionPool
     @Environment(\.scenePhase) private var scenePhase
+    @State private var isShowingGitHubExplorer = false
     @State private var isSavingContext = false
     @State private var isPastingContext = false
     @State private var isAttachingFiles = false
@@ -55,6 +57,16 @@ struct AIChatTabView: View {
                         .controlSize(.small)
                         .fixedSize(horizontal: true, vertical: false)
                         .disabled(isSavingContext || isPastingContext || isAttachingFiles)
+                    }
+
+                    if provider.id == .github {
+                        Button {
+                            isShowingGitHubExplorer = true
+                        } label: {
+                            Label("Explore", systemImage: "magnifyingglass")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
 
                     Menu {
@@ -153,6 +165,12 @@ struct AIChatTabView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Add this full chat as a new revision of an existing Memory, or create a new Memory.")
+        }
+        .sheet(isPresented: $isShowingGitHubExplorer) {
+            GitHubExplorerSheet { url in
+                guard provider.id == .github else { return }
+                webViewStore.webView.load(URLRequest(url: url))
+            }
         }
         .sheet(isPresented: $isShowingMemoryRevisionPicker) {
             MemoryRevisionDestinationPicker(entries: appModel.localMemoryEntries) { entry in
@@ -612,5 +630,79 @@ private struct MemoryRevisionDestinationPicker: View {
     private func revisionLabel(for entry: LocalMemoryEntry) -> String {
         let noun = entry.revisionCount == 1 ? "revision" : "revisions"
         return "\(entry.revisionCount) \(noun)"
+    }
+}
+
+
+private struct GitHubExplorerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var category = "repositories"
+    let open: (URL) -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Search GitHub") {
+                    TextField("Repository name or keywords", text: $query)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.search)
+                        .onSubmit(search)
+                    Picker("Search in", selection: $category) {
+                        Text("Repositories").tag("repositories")
+                        Text("Code").tag("code")
+                        Text("Issues").tag("issues")
+                        Text("Pull requests").tag("pullrequests")
+                    }
+                    Button("Search", action: search)
+                        .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                Section("Browse") {
+                    shortcut("My Repositories", path: "/dashboard/repositories")
+                    shortcut("Pull Requests", path: "/pulls")
+                    shortcut("Issues", path: "/issues")
+                    shortcut("Explore GitHub", path: "/explore")
+                }
+            }
+            .navigationTitle("GitHub Explorer")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func shortcut(_ title: String, path: String) -> some View {
+        Button(title) {
+            var destination = URLComponents()
+            destination.scheme = "https"
+            destination.host = "github.com"
+            destination.path = path
+            navigate(to: destination)
+        }
+    }
+
+    private func search() {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return }
+
+        var destination = URLComponents()
+        destination.scheme = "https"
+        destination.host = "github.com"
+        destination.path = "/search"
+        destination.queryItems = [
+            URLQueryItem(name: "q", value: term),
+            URLQueryItem(name: "type", value: category)
+        ]
+        navigate(to: destination)
+    }
+
+    private func navigate(to destination: URLComponents) {
+        guard let url = destination.url else { return }
+        open(url)
+        dismiss()
     }
 }
