@@ -1,3 +1,5 @@
+import Darwin
+import Foundation
 import SwiftUI
 import UIKit
 
@@ -14,6 +16,8 @@ struct DeviceMCPView: View {
                 SecureField("Companion token", text: $token)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                Button("Start Companion") { startCompanion() }
+                    .disabled(isBusy)
                 Button("Test Connection") { run(readPath: nil) }
                     .disabled(!canConnect)
             }
@@ -47,6 +51,33 @@ struct DeviceMCPView: View {
 
     private var canConnect: Bool {
         !isBusy && token.count >= 32
+    }
+
+    private func startCompanion() {
+        guard !isBusy else { return }
+        isBusy = true
+        fileText = nil
+        status = "Starting the device companion…"
+        Task { @MainActor in
+            defer { isBusy = false }
+            do {
+                let launch = try DeviceMCPLauncher.start()
+                token = launch.token
+                path = launch.testPath
+                let client = DeviceMCPClient(token: launch.token)
+                for attempt in 0..<10 {
+                    do {
+                        _ = try await client.connectAndRead(path: nil)
+                        status = "Connected. Tap Read File to test the approved sample."
+                        return
+                    } catch let error as URLError where error.code == .cannotConnectToHost && attempt < 9 {
+                        try await Task.sleep(nanoseconds: 200_000_000)
+                    }
+                }
+            } catch {
+                status = error.localizedDescription
+            }
+        }
     }
 
     private func run(readPath: String?) {
@@ -168,4 +199,56 @@ private final class DeviceMCPClient: NSObject, URLSessionTaskDelegate {
 private struct DeviceMCPError: LocalizedError {
     let message: String
     var errorDescription: String? { message }
+}
+
+
+private enum DeviceMCPLauncher {
+    static func start() throws -> (token: String, testPath: String) {
+        let files = FileManager.default
+        let installations = [
+            ("/var/jb/usr/bin/python3", "/var/jb/usr/share/contextport-ios-mcp/file_service.py"),
+            ("/usr/bin/python3", "/usr/share/contextport-ios-mcp/file_service.py")
+        ]
+        guard let (python, script) = installations.first(where: {
+            files.isExecutableFile(atPath: $0.0) && files.isReadableFile(atPath: $0.1)
+        }) else {
+            throw DeviceMCPError(message: "ContextPort could not access the installed Device MCP package and Python 3.")
+        }
+
+        let folder = try files.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                   appropriateFor: nil, create: true)
+            .resolvingSymlinksInPath().appendingPathComponent("Device MCP", isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        let sample = folder.appendingPathComponent("hello.txt")
+        try Data("Hello from ContextPort.\n".utf8).write(to: sample, options: .atomic)
+        let grants = folder.appendingPathComponent("grants.json")
+        try JSONSerialization.data(withJSONObject: [sample.path: "read"]).write(to: grants, options: .atomic)
+
+        var generator = SystemRandomNumberGenerator()
+        let token = (0..<32).map { _ in
+            String(format: "%02x", UInt8.random(in: .min ... .max, using: &generator))
+        }.joined()
+
+        var arguments = [python, "-I", script, grants.path].map { strdup($0) } + [nil]
+        var environment = ["CONTEXTPORT_MCP_TOKEN=" + token].map { strdup($0) } + [nil]
+        defer {
+            arguments.forEach { free($0) }
+            environment.forEach { free($0) }
+        }
+        guard arguments.dropLast().allSatisfy({ $0 != nil }),
+              environment.dropLast().allSatisfy({ $0 != nil }) else {
+            throw DeviceMCPError(message: "Could not prepare the companion process.")
+        }
+
+        var process: pid_t = 0
+        let result = posix_spawn(&process, python, nil, nil, &arguments, &environment)
+        guard result == 0 else {
+            throw DeviceMCPError(message: "iOS could not start the companion: \(String(cString: strerror(result))).")
+        }
+        let child = process
+        DispatchQueue.global(qos: .utility).async {
+            while waitpid(child, nil, 0) == -1 && errno == EINTR {}
+        }
+        return (token, sample.path)
+    }
 }
