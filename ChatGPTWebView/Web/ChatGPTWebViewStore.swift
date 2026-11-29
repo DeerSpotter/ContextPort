@@ -1,4 +1,5 @@
 import Foundation
+import QuickLook
 import UIKit
 import WebKit
 
@@ -543,12 +544,18 @@ final class ChatGPTWebViewStore: ObservableObject {
     """#
 }
 
-final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKHTTPCookieStoreObserver {
+final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKHTTPCookieStoreObserver, WKDownloadDelegate {
     static let profileLogoutMessageName = "chatGPTProfileLogout"
 
     var navigationDidFinishHandler: ((WKWebView) -> Void)?
     var logoutDetectedHandler: (() -> Void)?
     var providerAuthenticationDidCompleteHandler: (() -> Void)?
+
+    private static let downloadExtensions: Set<String> = [
+        "ipa", "zip", "gz", "7z", "tar", "pdf", "ppt", "pptx", "pps", "ppsx",
+        "doc", "docx", "xls", "xlsx", "csv", "txt", "md"
+    ]
+    private var downloadDestinations: [WKDownload: URL] = [:]
 
     private let provider: AIProvider
     private let allowedHostSuffixes: [String]
@@ -643,6 +650,15 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
             return
         }
 
+        let isFileLink = navigationAction.navigationType == .linkActivated
+            && navigationAction.targetFrame?.isMainFrame != false
+            && ["https", "blob", "data"].contains(url.scheme?.lowercased() ?? "")
+            && Self.downloadExtensions.contains(url.pathExtension.lowercased())
+        if !isAuthPopup(webView), navigationAction.shouldPerformDownload || isFileLink {
+            decisionHandler(.download)
+            return
+        }
+
         if provider.id == .grok {
             updateGrokAuthState(for: url)
 
@@ -680,6 +696,121 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
         }
 
         decisionHandler(.cancel)
+    }
+
+    func webView(_ webView: WKWebView,
+                 decidePolicyFor navigationResponse: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        guard navigationResponse.isForMainFrame, !isAuthPopup(webView) else {
+            decisionHandler(.allow)
+            return
+        }
+        let response = navigationResponse.response
+        let disposition = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")
+        let isAttachment = disposition?.split(separator: ";").first?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "attachment"
+        let filename = response.suggestedFilename ?? ""
+        let fileExtension = (filename as NSString).pathExtension.lowercased()
+        let isFile = Self.downloadExtensions.contains(fileExtension)
+        decisionHandler(isAttachment || isFile || !navigationResponse.canShowMIMEType ? .download : .allow)
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func download(_ download: WKDownload,
+                  decideDestinationUsing response: URLResponse,
+                  suggestedFilename: String,
+                  completionHandler: @escaping (URL?) -> Void) {
+        let invalidCharacters = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:"))
+        var name = suggestedFilename.components(separatedBy: invalidCharacters).joined(separator: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty || name.hasPrefix(".") {
+            name = "Download" + name
+        }
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let destination = folder.appendingPathComponent(name, isDirectory: false)
+            downloadDestinations[download] = destination
+            completionHandler(destination)
+        } catch {
+            completionHandler(nil)
+            showDownloadError(error)
+        }
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let temporaryFile = downloadDestinations.removeValue(forKey: download) else { return }
+        let files = FileManager.default
+        defer { try? files.removeItem(at: temporaryFile.deletingLastPathComponent()) }
+
+        do {
+            let documents = try files.url(for: .documentDirectory, in: .userDomainMask,
+                                          appropriateFor: nil, create: true)
+            let folder = documents.appendingPathComponent("Downloads", isDirectory: true)
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            let savedFile = try moveDownload(temporaryFile, to: folder)
+            showSavedDownload(savedFile)
+        } catch {
+            showDownloadError(error)
+        }
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        if let temporaryFile = downloadDestinations.removeValue(forKey: download) {
+            try? FileManager.default.removeItem(at: temporaryFile.deletingLastPathComponent())
+        }
+        showDownloadError(error)
+    }
+
+    private func moveDownload(_ source: URL, to folder: URL) throws -> URL {
+        let files = FileManager.default
+        let name = source.deletingPathExtension().lastPathComponent
+        let suffix = source.pathExtension
+        var destination = folder.appendingPathComponent(source.lastPathComponent, isDirectory: false)
+        var number = 2
+        while files.fileExists(atPath: destination.path) {
+            let filename = suffix.isEmpty ? "\(name) (\(number))" : "\(name) (\(number)).\(suffix)"
+            destination = folder.appendingPathComponent(filename, isDirectory: false)
+            number += 1
+        }
+        try files.moveItem(at: source, to: destination)
+        return destination
+    }
+
+    private var downloadPresenter: UIViewController? {
+        var presenter = mainWebView?.window?.rootViewController
+        while let presented = presenter?.presentedViewController, !presented.isBeingDismissed {
+            presenter = presented
+        }
+        return presenter
+    }
+
+    private func showSavedDownload(_ file: URL) {
+        let alert = UIAlertController(title: "Download saved",
+                                      message: "\(file.lastPathComponent)\nFiles → On My iPhone → ContextPort → Downloads",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Back to Chat", style: .cancel))
+        if QLPreviewController.canPreview(file as NSURL) {
+            alert.addAction(UIAlertAction(title: "Preview", style: .default) { [weak self] _ in
+                self?.downloadPresenter?.present(ContextPortDownloadPreview(file: file), animated: true)
+            })
+        }
+        downloadPresenter?.present(alert, animated: true)
+    }
+
+    private func showDownloadError(_ error: Error) {
+        let alert = UIAlertController(title: "Download failed", message: error.localizedDescription,
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Back to Chat", style: .cancel))
+        downloadPresenter?.present(alert, animated: true)
     }
 
     func webView(_ webView: WKWebView,
@@ -1026,5 +1157,26 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
                  type: WKMediaCaptureType,
                  decisionHandler: @escaping (WKPermissionDecision) -> Void) {
         decisionHandler(.prompt)
+    }
+}
+
+
+private final class ContextPortDownloadPreview: QLPreviewController, QLPreviewControllerDataSource {
+    private let file: URL
+
+    init(file: URL) {
+        self.file = file
+        super.init(nibName: nil, bundle: nil)
+        dataSource = self
+    }
+
+    required init?(coder: NSCoder) {
+        return nil
+    }
+
+    func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+
+    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
+        file as NSURL
     }
 }
