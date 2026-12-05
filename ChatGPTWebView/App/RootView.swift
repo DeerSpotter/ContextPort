@@ -51,6 +51,8 @@ struct RootView: View {
     @StateObject private var chatActions = ChatActionBridge()
     @State private var selectedTab: AppTab = .assistant
     @State private var isShowingProfiles = false
+    @Environment(\.scenePhase) private var companionPhase
+    @AppStorage("device.autoStart") private var autoStart = true
     @State private var deviceRequest: ChatDeviceRequest?
     @State private var isShowingSettings = false
 
@@ -129,6 +131,11 @@ struct RootView: View {
                 }
             )
             .zIndex(4)
+        }
+        .task(id: autoStart && companionPhase == .active) {
+            if autoStart && companionPhase == .active {
+                await CompanionSession.shared.refresh()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: ChatDeviceRequest.notification)) { event in
             guard deviceRequest == nil else { return }

@@ -3,7 +3,48 @@ import Foundation
 import SwiftUI
 import UIKit
 
+@MainActor
+final class CompanionSession: ObservableObject {
+    static let shared = CompanionSession()
+    @Published private(set) var status = "Local companion has not been checked."
+    @Published private(set) var token = ""
+    private(set) var path = ""
+    private var checking: Task<Void, Never>?
+
+    func refresh() async {
+        if let checking { await checking.value; return }
+        let task = Task { @MainActor in
+            defer { self.checking = nil }
+            self.status = "Checking local companion…"
+            do {
+                for attempt in 0...1 {
+                    let session = try await DeviceMCPLauncher.start(restart: attempt == 1)
+                    do {
+                        let sample = try await DeviceMCPClient(token: session.token)
+                            .connectAndRead(path: session.testPath)
+                        self.path = session.testPath
+                        self.token = session.token
+                        self.status = sample == "Hello from ContextPort.\n"
+                            ? "Connected locally. Approved sample read passed."
+                            : "Connected locally. Unexpected sample contents."
+                        return
+                    } catch let error as URLError where error.code == .cannotConnectToHost && attempt == 0 {
+                        continue
+                    }
+                }
+            } catch {
+                self.status = "Local companion check failed: " + error.localizedDescription
+            }
+        }
+        checking = task
+        await task.value
+    }
+}
+
 struct DeviceMCPView: View {
+    @ObservedObject private var companion = CompanionSession.shared
+    @AppStorage("device.autoStart") private var autoStart = true
+    @State private var manual = false
     @EnvironmentObject private var appModel: AppModel
     @State private var token = ""
     @State private var path = ""
@@ -30,10 +71,16 @@ struct DeviceMCPView: View {
                 }
             }
             Section("Connection") {
-                SecureField("Companion token", text: $token)
+                Toggle("Start automatically", isOn: $autoStart)
+                Text(companion.status)
+                Text("Checks the local service at launch and on return. iOS can suspend it in the background. Turning this off takes effect after quitting. Chat receives only results you send.")
+                Toggle("Use a separate companion token", isOn: $manual)
+                if manual {
+                    SecureField("Companion token", text: $token)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                Button("Start Companion") { startCompanion() }
+                }
+                Button("Reconnect local companion") { startCompanion() }
                     .disabled(isBusy)
                 Button("Test Connection") { run(readPath: nil) }
                     .disabled(!canConnect)
@@ -66,42 +113,36 @@ struct DeviceMCPView: View {
             }
         }
         .navigationTitle("Device MCP")
+        .onReceive(companion.$token) { _ in
+            if !manual && path.isEmpty { path = companion.path }
+        }
+        .onChange(of: manual) { enabled in
+            path = enabled ? "" : companion.path
+            fileText = nil
+            status = ""
+        }
     }
 
     private var canConnect: Bool {
-        !isBusy && token.count >= 32
+        !isBusy && (manual ? token : companion.token).count >= 32
     }
 
     private func startCompanion() {
         guard !isBusy else { return }
         isBusy = true
         fileText = nil
-        status = "Starting the device companion…"
+        status = ""
+        manual = false
         Task { @MainActor in
-            defer { isBusy = false }
-            do {
-                let launch = try await DeviceMCPLauncher.start()
-                token = launch.token
-                path = launch.testPath
-                let client = DeviceMCPClient(token: launch.token)
-                for attempt in 0..<10 {
-                    do {
-                        _ = try await client.connectAndRead(path: nil)
-                        status = "Connected. Tap Read File to test the approved sample."
-                        return
-                    } catch let error as URLError where error.code == .cannotConnectToHost && attempt < 9 {
-                        try await Task.sleep(nanoseconds: 200_000_000)
-                    }
-                }
-            } catch {
-                status = error.localizedDescription
-            }
+            await companion.refresh()
+            path = companion.path
+            isBusy = false
         }
     }
 
     private func run(readPath: String?) {
         guard canConnect else { return }
-        let credential = token
+        let credential = manual ? token : companion.token
         isBusy = true
         status = ""
         fileText = nil
@@ -231,9 +272,12 @@ enum DeviceMCPLauncher {
             .joined(separator: "\n")
     }
 
-    static func start() async throws -> (token: String, testPath: String) {
+    static func start(restart: Bool = false) async throws -> (token: String, testPath: String) {
         try await withCheckedThrowingContinuation { continuation in
-            queue.async { continuation.resume(with: Result { try launch() }) }
+            queue.async {
+                if restart { running = nil }
+                continuation.resume(with: Result { try launch() })
+            }
         }
     }
 

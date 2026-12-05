@@ -56,20 +56,7 @@ struct ChatDeviceReview: View {
                     Text("Review the result and remove private details before adding it to your draft. You decide when to send.")
                     switch request.tool {
                     case "diagnostics":
-                        Button("Start companion and test approved sample") {
-                            busy = true
-                            inspect()
-                            Task { @MainActor in
-                                defer { busy = false }
-                                do {
-                                    let session = try await DeviceMCPLauncher.start()
-                                    let sample = try await DeviceMCPClient(token: session.token)
-                                        .connectAndRead(path: session.testPath)
-                                    result += sample == "Hello from ContextPort.\n"
-                                        ? "\nMCP sample read passed." : "\nUnexpected sample contents."
-                                } catch { result += "\n" + error.localizedDescription }
-                            }
-                        }.disabled(busy)
+                        Button("Refresh diagnostics") { Task { await report() } }.disabled(busy)
                     case "read":
                         Button("Choose a text file (64 KB maximum)") { reading = true }.disabled(busy)
                     case "write":
@@ -91,6 +78,11 @@ struct ChatDeviceReview: View {
                 }
             }
             .navigationTitle("Device request")
+            .task {
+                guard result.isEmpty else { return }
+                if request.tool == "diagnostics" && autoStart { await report() }
+                if request.tool == "downloads" { inspect() }
+            }
             .toolbar { Button("Close") { dismiss() } }
             .onChange(of: model.toolDraft) { if $0 != nil { dismiss() } }
             .fileImporter(isPresented: $reading, allowedContentTypes: [.data]) { selection in
@@ -120,6 +112,17 @@ struct ChatDeviceReview: View {
                 catch { result = error.localizedDescription }
             }
         }
+    }
+
+    @AppStorage("device.autoStart") private var autoStart = true
+
+    @MainActor private func report() async {
+        guard !busy else { return }
+        busy = true
+        await CompanionSession.shared.refresh()
+        inspect()
+        result += "\n" + CompanionSession.shared.status
+        busy = false
     }
 
     private func inspect() {
