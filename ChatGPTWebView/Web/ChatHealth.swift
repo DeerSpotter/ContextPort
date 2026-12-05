@@ -24,6 +24,7 @@ enum ChatHealth {
 
     static func bind(_ web: WKWebView, _ profile: String) {
         guard let id = thread(web, profile) else {
+            DeveloperLiveInterceptorModel.native("permissions", "chat_denied", detail: "Not a saved ChatGPT conversation.", sessionID: profile)
             defaults.set("Open a saved ChatGPT conversation first.", forKey: "device.healthStatus")
             return
         }
@@ -32,12 +33,14 @@ enum ChatHealth {
             defaults.removeObject(forKey: "device.lastHealthRequest")
         }
         defaults.set(id, forKey: key)
+        DeveloperLiveInterceptorModel.native("permissions", "chat_granted", detail: "Saved conversation authorized.", sessionID: profile)
         defaults.set("Waiting for a diagnostics request.", forKey: "device.healthStatus")
     }
 
     // Independent native handshake. Works without a saved conversation or Python.
     static func manualReport(_ web: WKWebView, _ profile: String) async -> String {
         let requestID = UUID().uuidString
+        DeveloperLiveInterceptorModel.native("manual_test", "started", detail: "Independent local checks started.", sessionID: profile, requestID: requestID)
         let authorized = thread(web, profile).map { $0 == defaults.string(forKey: key) } ?? false
         let grant = defaults.data(forKey: ContextPortFileGrant.key).flatMap { ContextPortFileGrant.load($0) }
         let grantMatches = authorized && grant?.conversation == thread(web, profile)
@@ -67,6 +70,7 @@ enum ChatHealth {
             "folder_grant_matches": grantMatches,
             "transport": "contextport_native_manual"
         ]
+        DeveloperLiveInterceptorModel.native("manual_test", "completed", detail: "native_file_io_passed=\(native == "passed"); mcp_passed=\(CompanionSession.shared.sampleVerified); authorized=\(authorized); folder_granted=\(grantMatches); composer_ready=\(composer == "ready")", sessionID: profile, requestID: requestID)
         let data = (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data("{}".utf8)
         return "CONTEXTPORT_DEVICE_REPORT\nid=" + requestID + "\nresult_json:\n" + String(decoding: data, as: UTF8.self)
     }
@@ -126,9 +130,23 @@ enum ChatHealth {
     }
 
     static func scanOnce(_ web: WKWebView, _ profile: String, manual: Bool = true) async -> String {
-        guard !scanning else { return "A command scan is already running." }
+        let started = Date()
+        var correlation: String?
+        func trace(_ phase: String, _ detail: String, distinct: Bool = false) {
+            DeveloperLiveInterceptorModel.native("command", phase, detail: detail,
+                sessionID: profile, requestID: correlation,
+                durationMilliseconds: Date().timeIntervalSince(started) * 1000, distinct: distinct)
+        }
+        if manual { trace("scan_started", "Manual scan of latest assistant turn.") }
+        guard !scanning else {
+            if manual { trace("busy", "Executor already running.") }
+            return "A command scan is already running."
+        }
         guard let url = web.url, url.scheme == "https", url.host == "chatgpt.com",
-              web.window != nil, !web.isLoading else { return "Open the loaded ChatGPT conversation first." }
+              web.window != nil, !web.isLoading else {
+            trace("webview_unavailable", "Missing, loading, or non-ChatGPT WebView.", distinct: !manual)
+            return "Open the loaded ChatGPT conversation first."
+        }
         let id = thread(web, profile)
         let authorized = id != nil && id == defaults.string(forKey: key)
         guard manual || (authorized && enabled) else { return "Automatic commands are not authorized." }
@@ -140,21 +158,33 @@ enum ChatHealth {
         }
         let path = url.path
         do {
-            guard let message = try await web.callAsyncJavaScript(probe, arguments: ["path": path],
-                in: nil, contentWorld: .page) as? String, !message.isEmpty else {
-                return finish("No new command in the latest assistant message. Wait until its response is complete.")
+            let raw = try await web.callAsyncJavaScript(probe, arguments: ["path": path],
+                in: nil, contentWorld: .page) as? String
+            guard let raw, let result = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+                  let reason = result["reason"] as? String else {
+                trace("probe_invalid", "WebView returned no valid probe envelope.", distinct: !manual)
+                return finish("No valid command scan response from WebView.")
+            }
+            guard let message = result["message"] as? String, !message.isEmpty else {
+                trace("probe_empty", reason, distinct: !manual)
+                return finish("No new command: " + reason)
             }
             guard let request = try? JSONDecoder().decode(Request.self, from: Data(message.utf8)),
                   request.id.range(of: #"^[A-Za-z0-9._-]{1,96}$"#, options: .regularExpression) != nil,
                   ["diagnostics", "list_files", "read_file"].contains(request.operation) else {
+                trace("invalid", "Native decoder rejected command schema.", distinct: !manual)
                 return finish("Latest command is invalid or unsupported.")
             }
+            correlation = request.id
+            trace("detected", "operation=\(request.operation); source=\(manual ? "manual" : "automatic")")
             let requestKey = (id ?? profile + "|" + url.absoluteString) + "|" + request.id
             if defaults.string(forKey: "device.lastHealthRequest") == requestKey || lastManualRequest == requestKey {
+                trace("duplicate", "Request already submitted.", distinct: !manual)
                 return finish("No new command: the latest request has already been submitted.")
             }
             let grantData = defaults.data(forKey: ContextPortFileGrant.key)
             if request.operation != "diagnostics" && !authorized {
+                trace("permission_denied", "Saved conversation not authorized.")
                 return finish("Authorize this saved conversation and select a folder before running file commands.")
             }
             func stillAllowed() -> Bool {
@@ -164,7 +194,11 @@ enum ChatHealth {
                 return request.operation == "diagnostics" ||
                     (authorized && defaults.data(forKey: ContextPortFileGrant.key) == grantData)
             }
-            guard stillAllowed() else { return finish("Conversation or permissions changed.") }
+            guard stillAllowed() else {
+                trace("cancelled", "Conversation or permissions changed before execution.")
+                return finish("Conversation or permissions changed.")
+            }
+            trace("execution_started", "authorized=\(authorized); operation=\(request.operation)")
             status("Running latest command: " + request.operation)
             var passed = true
             let data: Data
@@ -196,22 +230,29 @@ enum ChatHealth {
                     data = try JSONEncoder().encode(result)
                 } catch {
                     passed = false
+                    trace("file_operation_failed", DeveloperLiveInterceptorModel.errorIdentity(error))
                     data = try JSONSerialization.data(withJSONObject: ["error": error.localizedDescription])
                 }
             }
-            guard stillAllowed() else { return finish("Command cancelled: conversation or permissions changed.") }
+            trace("execution_finished", "success=\(passed); result_bytes=\(data.count)")
+            guard stillAllowed() else {
+                trace("cancelled", "Conversation or permissions changed before composer insertion.")
+                return finish("Command cancelled: conversation or permissions changed.")
+            }
             let report = "GF_COMPLETE\nid=" + request.id +
                 "\nworkspace=contextport\ncapability=local." + request.operation + "\nstate=" +
                 (passed ? "succeeded" : "failed") + "\npolling_required=false\nresult_json:\n" + String(decoding: data, as: UTF8.self)
             let args = ["path": path, "message": message, "report": report]
             var result = try await web.callAsyncJavaScript(send, arguments: args,
                 in: nil, contentWorld: .page) as? String
+            trace("composer_insert", result ?? "No insertion result.")
             if result == "inserted" {
                 try await Task.sleep(nanoseconds: 350_000_000)
                 guard stillAllowed() else { return finish("Command cancelled: conversation or permissions changed.") }
                 result = try await web.callAsyncJavaScript(submit, arguments: args,
                     in: nil, contentWorld: .page) as? String
             }
+            trace("composer_submit", result ?? "No submission result.")
             guard result == "Requested submission. Check the conversation for delivery." else {
                 return finish(result ?? "Unable to submit result.")
             }
@@ -225,10 +266,17 @@ enum ChatHealth {
                 guard stillAllowed() else { break }
                 let delivered = (try await web.callAsyncJavaScript(confirm,
                     arguments: ["path": path, "report": report], in: nil, contentWorld: .page) as? Bool) == true
-                if delivered { return finish("Latest command result delivered: " + request.operation) }
+                if delivered {
+                    trace("delivery_confirmed", "Matching result visible in user message.")
+                    return finish("Latest command result delivered: " + request.operation)
+                }
             }
+            trace("delivery_unverified", "Matching result not visible after submission.")
             return finish("Submission requested, but delivery not verified. Use a new request ID if retrying.")
-        } catch { return finish("Scan failed: " + error.localizedDescription) }
+        } catch {
+            trace("failed", DeveloperLiveInterceptorModel.errorIdentity(error))
+            return finish("Scan failed: " + error.localizedDescription)
+        }
     }
 
     // Reuse a conservative composer search in both automatic and native paths.
@@ -335,7 +383,28 @@ enum ChatHealth {
       return id ? JSON.stringify({id,operation:'diagnostics',params:{}}) : '';
     }
     """
-    static let probe = checks + "\nreturn requestID();"
+    static let probe = checks + """
+
+    const message = requestID();
+    let reason = 'command_detected';
+    if (!message) {
+      if (location.origin !== 'https://chatgpt.com' || location.pathname !== path) reason = 'Conversation URL changed';
+      else if (document.visibilityState !== 'visible') reason = 'Web document not visible';
+      else if (document.querySelector('[data-testid="stop-button"]')) reason = 'Assistant response still streaming';
+      else {
+        const last = Array.from(document.querySelectorAll('[data-message-author-role]'))
+          .filter(node => !node.closest('[aria-hidden="true"]')).pop();
+        if (!last) reason = 'No message-role nodes found';
+        else if (last.dataset.messageAuthorRole !== 'assistant') reason = 'Latest turn is not an assistant response';
+        else {
+          const text = last.innerText || last.textContent || '';
+          const hasMarker = text.includes('[[CP_REQUEST]]') || text.includes('[[GFTASK]]') || text.includes('CONTEXTPORT_HEALTH_REQUEST');
+          reason = hasMarker ? 'Latest command marker found but incomplete, invalid, or not at end of response' : 'Latest assistant response contains no supported command marker';
+        }
+      }
+    }
+    return JSON.stringify({message, reason});
+    """
     static let confirm = """
     if (location.origin !== 'https://chatgpt.com' || location.pathname !== path) return false;
     return Array.from(document.querySelectorAll('[data-message-author-role="user"]'))

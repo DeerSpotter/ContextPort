@@ -21,9 +21,12 @@ final class CompanionSession: ObservableObject {
             self.token = ""
             self.path = ""
             self.status = "Checking local companion…"
+            DeveloperLiveInterceptorModel.native("mcp", "refresh_started", detail: "Embedded companion check.")
             do {
                 for attempt in 0...1 {
+                    DeveloperLiveInterceptorModel.native("mcp", "launcher_started", detail: "attempt=\(attempt + 1); restart=\(attempt == 1)")
                     let session = try await DeviceMCPLauncher.start(restart: attempt == 1)
+                    DeveloperLiveInterceptorModel.native("mcp", "launcher_ready", detail: "Local server handle returned; attempting handshake and sample read.")
                     do {
                         let sample = try await DeviceMCPClient(token: session.token)
                             .connectAndRead(path: session.testPath)
@@ -34,15 +37,18 @@ final class CompanionSession: ObservableObject {
                         self.token = session.token
                         self.sampleVerified = true
                         self.status = "Connected locally. Approved sample read passed."
+                        DeveloperLiveInterceptorModel.native("mcp", "sample_passed", detail: "Handshake and expected sample content verified.")
                         return
                     } catch where attempt == 0 {
                         // Recreate the actual listener on a stale token, dead socket or failed sample.
                         self.status = "Companion check failed; restarting: " + error.localizedDescription
+                        DeveloperLiveInterceptorModel.native("mcp", "retry", detail: DeveloperLiveInterceptorModel.errorIdentity(error))
                         continue
                     }
                 }
             } catch {
                 let detail = error as NSError
+                DeveloperLiveInterceptorModel.native("mcp", "failed", detail: DeveloperLiveInterceptorModel.errorIdentity(error))
                 self.status = "Local companion check failed: " + error.localizedDescription +
                     " (\(detail.domain) \(detail.code))"
             }
@@ -83,6 +89,7 @@ struct DeviceMCPView: View {
                     Button("Revoke folder access", role: .destructive) {
                         nativeGrant = Data()
                         grantStatus = "Folder access revoked."
+                        DeveloperLiveInterceptorModel.native("permissions", "folder_revoked", detail: "User revoked folder access.")
                     }
                 }
                 Button("Choose folder for this chat") {
@@ -179,6 +186,7 @@ struct DeviceMCPView: View {
                 }
                 let url = try result.get()
                 nativeGrant = try ContextPortFileGrant.select(url, conversation: grantConversation)
+                DeveloperLiveInterceptorModel.native("permissions", "folder_granted", detail: "Folder bookmark saved for authorized conversation; path excluded.")
                 grantStatus = "Folder access granted to this conversation."
             } catch { grantStatus = error.localizedDescription }
         }

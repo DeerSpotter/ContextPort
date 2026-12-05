@@ -84,6 +84,7 @@ struct AIChatTabView: View {
                 syncRibbonReadiness()
             }
             .onChange(of: scenePhase) { newPhase in
+                DeveloperLiveInterceptorModel.native("app", "scene_phase", detail: String(describing: newPhase))
                 guard newPhase == .inactive || newPhase == .background else { return }
                 persistAllLiveProfileSessions()
             }
@@ -267,6 +268,7 @@ struct AIChatTabView: View {
             webViewStore.scrollCurrentConversationToBottom()
             appModel.statusMessage = "Scrolled \(provider.displayName) to the bottom."
         case .scanLatestCommand:
+            DeveloperLiveInterceptorModel.native("ribbon", "scan_last_command", detail: "User tapped Scan Last Command.", sessionID: activeSessionID)
             guard provider.id == .chatGPT else {
                 appModel.statusMessage = "Command scanning currently supports ChatGPT."
                 return
@@ -279,6 +281,7 @@ struct AIChatTabView: View {
                 if activeSessionID == session { appModel.statusMessage = result }
             }
         case .connectDevice:
+            DeveloperLiveInterceptorModel.native("ribbon", "connect_test", detail: "User opened Connect & Test.", sessionID: activeSessionID)
             deviceReport = ""
             deviceStage = ""
             devicePanel = true

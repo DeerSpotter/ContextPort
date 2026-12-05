@@ -36,3 +36,7 @@ The native panel's Send connection test to chat button attempts insertion and su
 ## Scan Last Command
 
 Open the middle chat-action menu and tap Scan Last Command. The native executor examines only the latest assistant message and only its final command marker. It never searches earlier turns for commands. It refuses unfinished, invalid or already-submitted requests, shares the executor lock with automatic monitoring, and reports the outcome. Explicitly initiated diagnostic scans can run in Temporary Chat; file commands still require a saved authorized conversation and folder grant. A pending memory handoff retains the existing middle-button behavior until completed.
+
+## Live capture: native app diagnostics
+
+Start Dev → Live before using the chat. Native events share the timestamped live event buffer with WKWebView events. Filter Native App or search by request ID. The exported Memory ZIP contains these events and nativeEventCount in capture-summary.json. Native trace records app/build/OS, scene changes, permission decisions, command detection or rejection, execution, composer insertion, submission, delivery verification, MCP launch/retry/error identity and manual checks. Native payloads, local file paths, credentials, and unrestricted chat content are excluded. Repeated identical idle probe states are coalesced. Stop disables native collection; capture is bounded by the existing shared 2,000-event limit. This is app instrumentation, not an OS-wide process capture.
