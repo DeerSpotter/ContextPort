@@ -14,6 +14,7 @@ final class AppModel: ObservableObject {
     @Published var localMemorySearchResults: [LocalMemoryEntry] = []
     @Published var localRenderedContext = ""
     @Published var pendingLocalStartContext: String?
+    @Published var toolDraft: String?
     @Published var openChatGPTTabRequestID = UUID()
     @Published var diagnostics: [SupabaseDiagnosticResult] = []
     @Published private(set) var lastVirtualMCPResult: VirtualMCPSaveContextResult?
