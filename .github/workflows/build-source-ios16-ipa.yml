@@ -138,6 +138,7 @@ jobs:
 
           APP_NAME="$(basename "$APP_PATH")"
           ditto "$APP_PATH" "$ARTIFACTS_PATH/Payload/$APP_NAME"
+          cp ios-mcp/file_service.py "$ARTIFACTS_PATH/Payload/$APP_NAME/file_service.py"
           python3 ios-mcp/build_packages.py "$ARTIFACTS_PATH/Payload/$APP_NAME"
 
           SHORT_SHA="${SOURCE_SHA::7}"
