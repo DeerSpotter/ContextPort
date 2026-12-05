@@ -553,7 +553,7 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
 
     private static let downloadExtensions: Set<String> = [
         "ipa", "zip", "gz", "7z", "tar", "pdf", "ppt", "pptx", "pps", "ppsx",
-        "doc", "docx", "xls", "xlsx", "csv", "txt", "md"
+        "doc", "docx", "xls", "xlsx", "csv", "txt", "md", "deb", "json", "py", "swift", "sh", "rar"
     ]
     private var downloadDestinations: [WKDownload: URL] = [:]
 
@@ -650,12 +650,14 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
             return
         }
 
-        let isFileLink = navigationAction.navigationType == .linkActivated
-            && navigationAction.targetFrame?.isMainFrame != false
-            && ["https", "blob", "data"].contains(url.scheme?.lowercased() ?? "")
-            && Self.downloadExtensions.contains(url.pathExtension.lowercased())
-        if !isAuthPopup(webView), navigationAction.shouldPerformDownload || isFileLink {
-            decisionHandler(.download)
+        if !isAuthPopup(webView), Self.requestsDownload(navigationAction, url: url) {
+            if navigationAction.targetFrame == nil {
+                // A new window has no navigation delegate to receive the download.
+                startDownload(navigationAction.request, in: webView)
+                decisionHandler(.cancel)
+            } else {
+                decisionHandler(.download)
+            }
             return
         }
 
@@ -733,6 +735,14 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
             let message = "The file request returned HTTP \(http.statusCode). Try a fresh download link."
             showDownloadError(NSError(domain: "ContextPort.Download", code: http.statusCode,
                                       userInfo: [NSLocalizedDescriptionKey: message]))
+            return
+        }
+        if response.mimeType?.lowercased() == "text/html" &&
+            !(["html", "htm"].contains((suggestedFilename as NSString).pathExtension.lowercased())) {
+            completionHandler(nil)
+            showDownloadError(NSError(domain: "ContextPort.Download", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "The link returned a web page. Open the page, sign in if needed, and tap its download button."
+            ]))
             return
         }
         let invalidCharacters = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:"))
@@ -821,11 +831,35 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
         downloadPresenter?.present(alert, animated: true)
     }
 
+    private static func requestsDownload(_ action: WKNavigationAction, url: URL) -> Bool {
+        let scheme = url.scheme?.lowercased()
+        guard scheme == "https" || scheme == "blob" || scheme == "data" else { return false }
+        if action.shouldPerformDownload { return true }
+        guard action.targetFrame?.isMainFrame != false else { return false }
+        if scheme == "blob" { return true }
+        let host = url.host?.lowercased() ?? ""
+        let path = url.path
+        if scheme == "https" {
+            if host.hasSuffix(".oaiusercontent.com") && path.hasSuffix("/raw") { return true }
+            if host == "release-assets.githubusercontent.com" { return true }
+            if host == "chatgpt.com" && path.hasPrefix("/backend-api/files/") &&
+                path.hasSuffix("/content") { return true }
+        }
+        return (action.navigationType == .linkActivated || action.navigationType == .other)
+            && downloadExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    private func startDownload(_ request: URLRequest, in webView: WKWebView) {
+        webView.startDownload(using: request) { [weak self] download in
+            download.delegate = self
+        }
+    }
+
     func webView(_ webView: WKWebView,
                  contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
                  completionHandler: @escaping (UIContextMenuConfiguration?) -> Void) {
         guard !isAuthPopup(webView), let url = elementInfo.linkURL,
-              url.scheme?.lowercased() == "https" else {
+              ["https", "blob", "data"].contains(url.scheme?.lowercased() ?? "") else {
             completionHandler(UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { actions in
                 UIMenu(children: actions)
             })
@@ -835,9 +869,7 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
         completionHandler(UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self, weak webView] actions in
             let save = UIAction(title: "Download to Files", image: UIImage(systemName: "arrow.down.circle")) { _ in
                 guard let self, let webView else { return }
-                webView.startDownload(using: URLRequest(url: url)) { download in
-                    download.delegate = self
-                }
+                self.startDownload(URLRequest(url: url), in: webView)
             }
             return UIMenu(children: [save] + actions)
         })
@@ -849,6 +881,11 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
                  windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard navigationAction.targetFrame == nil,
               let url = navigationAction.request.url else {
+            return nil
+        }
+
+        if !isAuthPopup(webView), Self.requestsDownload(navigationAction, url: url) {
+            startDownload(navigationAction.request, in: webView)
             return nil
         }
 
