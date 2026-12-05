@@ -114,22 +114,36 @@ struct AIChatTabView: View {
                                 UIPasteboard.general.string = deviceReport
                                 deviceStage = "Copied. Paste and send in the current chat."
                             }.disabled(deviceReport.isEmpty)
-                            Button("Put report in chat") {
+                            Button("Send connection test to chat") {
                                 let report = deviceReport
                                 let session = activeSessionID
+                                let web = webViewStore.webView
+                                guard let url = web.url else {
+                                    deviceStage = "No chat page is loaded."
+                                    return
+                                }
                                 devicePanel = false
                                 Task { @MainActor in
                                     guard activeSessionID == session else { return }
-                                    let inserted = await ChatHealth.insertManualReport(report, in: webViewStore.webView)
-                                    if !inserted {
+                                    let result = await ChatHealth.sendManualReport(report, in: web, expectedURL: url)
+                                    guard activeSessionID == session else { return }
+                                    switch result {
+                                    case .delivered:
+                                        appModel.statusMessage = "Connection test delivered to this chat."
+                                    case .submittedUnverified:
+                                        deviceStage = "Submission could not be verified. Check this chat before retrying."
+                                        devicePanel = true
+                                    case .draftReady:
+                                        deviceStage = "Report inserted. Tap Send in the chat."
+                                        appModel.statusMessage = deviceStage
+                                    case .unavailable:
                                         UIPasteboard.general.string = report
                                         deviceStage = "Composer not ready or contains a draft. Report copied; paste manually."
                                         devicePanel = true
-                                    } else {
-                                        appModel.statusMessage = "Device report inserted. Review and send."
                                     }
                                 }
-                            }.disabled(deviceReport.isEmpty || deviceBusy)
+                            }.disabled(deviceReport.isEmpty || deviceBusy || provider.id != .chatGPT)
+                            Text("Sends only the displayed diagnostic report, not your files.")
                         }
                         Section("Local tools") {
                             NavigationLink("Folder permissions and MCP settings") {

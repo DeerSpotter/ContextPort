@@ -30,3 +30,5 @@ On a physical iPhone, verify authorization, folder selection, list and read resp
 
 Tap the external-drive icon in the bottom ribbon. Connect & Test independently checks native temporary-file write/read, composer readiness, and the embedded MCP sample. The report has a unique ID. Copy it or insert it into an empty ChatGPT composer, then review and send it. This provides a return path even when request marker detection, saved conversation authorization, or automatic composer submission fails. Never equate a local sample pass with end-to-end chat delivery. Persistent file grants still require a saved conversation.
 
+
+The native panel's Send connection test to chat button attempts insertion and submission only when the active ChatGPT URL is unchanged, the composer is empty, and no attachments are present. It checks for the matching report in the visible conversation after submission. If the send control is unavailable, it leaves the report in the composer for manual send; if insertion fails, it copies the report for manual paste. An unverified submission is not automatically resent.

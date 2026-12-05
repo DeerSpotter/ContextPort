@@ -71,13 +71,38 @@ enum ChatHealth {
         return "CONTEXTPORT_DEVICE_REPORT\nid=" + requestID + "\nresult_json:\n" + String(decoding: data, as: UTF8.self)
     }
 
-    static func insertManualReport(_ report: String, in web: WKWebView) async -> Bool {
-        guard report.hasPrefix("CONTEXTPORT_DEVICE_REPORT\n"), web.url?.scheme == "https",
-              web.url?.host == "chatgpt.com", !web.isLoading else { return false }
+    enum ManualDelivery {
+        case delivered
+        case submittedUnverified
+        case draftReady
+        case unavailable
+    }
+
+    static func sendManualReport(_ report: String, in web: WKWebView,
+                                 expectedURL: URL) async -> ManualDelivery {
+        guard report.hasPrefix("CONTEXTPORT_DEVICE_REPORT\n"), expectedURL.scheme == "https",
+              expectedURL.host == "chatgpt.com", web.url == expectedURL,
+              !web.isLoading else { return .unavailable }
+        let args = ["report": report, "expectedURL": expectedURL.absoluteString]
         do {
-            return (try await web.callAsyncJavaScript(manualInsert, arguments: ["report": report],
+            let inserted = (try await web.callAsyncJavaScript(manualInsert, arguments: args,
                 in: nil, contentWorld: .page) as? Bool) == true
-        } catch { return false }
+            guard inserted else { return .unavailable }
+            try await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled, web.url == expectedURL else { return .draftReady }
+            let clicked = (try await web.callAsyncJavaScript(manualSubmit, arguments: args,
+                in: nil, contentWorld: .page) as? Bool) == true
+            guard clicked else { return .draftReady }
+            // A new chat may acquire its permanent URL when the first message is sent.
+            for _ in 0..<12 {
+                try await Task.sleep(nanoseconds: 500_000_000)
+                guard !Task.isCancelled, web.url?.host == "chatgpt.com" else { break }
+                let delivered = (try await web.callAsyncJavaScript(manualConfirm,
+                    arguments: ["report": report], in: nil, contentWorld: .page) as? Bool) == true
+                if delivered { return .delivered }
+            }
+            return .submittedUnverified
+        } catch { return .submittedUnverified }
     }
 
     private struct Request: Decodable {
@@ -245,8 +270,26 @@ enum ChatHealth {
     """
     static let manualInsert = composerHelpers + """
     
-    if (location.origin !== 'https://chatgpt.com' || document.querySelector('[data-testid="stop-button"]')) return false;
+    if (location.href !== expectedURL || location.origin !== 'https://chatgpt.com' ||
+        document.querySelector('[data-testid="stop-button"]')) return false;
     return insertReport(findEditor(), report);
+    """
+    static let manualSubmit = composerHelpers + """
+
+    if (location.href !== expectedURL || location.origin !== 'https://chatgpt.com' ||
+        document.querySelector('[data-testid="stop-button"]')) return false;
+    const editor = findEditor();
+    const scope = scopeFor(editor);
+    const button = scope?.querySelector('[data-testid="send-button"],#composer-submit-button[aria-label*="Send"],button[aria-label="Send prompt"],button[aria-label="Send message"]');
+    if (!editor || editorText(editor) !== report.trim() || hasAttachments(scope) ||
+        !visible(button) || button.disabled || button.getAttribute('aria-disabled') === 'true') return false;
+    button.click();
+    return true;
+    """
+    static let manualConfirm = """
+    if (location.origin !== 'https://chatgpt.com') return false;
+    return Array.from(document.querySelectorAll('[data-message-author-role="user"]'))
+      .some(node => node.innerText.trim() === report.trim());
     """
 
     static let checks = """
