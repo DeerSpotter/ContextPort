@@ -681,6 +681,7 @@ private struct SettingsView: View {
                 }
 
                 Section("Tools") {
+                    NavigationLink("Device Permissions") { DevicePermissions() }
                     NavigationLink("Tools and IPA Builds") { ContextPortToolsView() }
                 }
 

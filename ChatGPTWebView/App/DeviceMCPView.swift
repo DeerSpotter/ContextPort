@@ -266,7 +266,8 @@ enum DeviceMCPLauncher {
             String(format: "%02x", UInt8.random(in: .min ... .max, using: &generator))
         }.joined()
 
-        let source = try LocalTools.load().active["file_service.py"] ?? String(contentsOfFile: script, encoding: .utf8)
+        let custom = UserDefaults.standard.bool(forKey: "device.python") ? try LocalTools.load().active["file_service.py"] : nil
+        let source = try custom ?? String(contentsOfFile: script, encoding: .utf8)
         if let error = CPInvoke(source, "service", token, grants.path(percentEncoded: false))["error"] {
             throw DeviceMCPError(message: error)
         }

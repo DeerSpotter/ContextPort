@@ -28,6 +28,7 @@ struct LocalTools: Codable {
 
 struct LocalToolsView: View {
     @EnvironmentObject private var model: AppModel
+    @AppStorage("device.python") private var allowed = false
     @State private var tools = LocalTools()
     @State private var picking = false
     @State private var name = ""
@@ -52,7 +53,8 @@ struct LocalToolsView: View {
             Section("Python updates") {
                 Text("Only install trusted code. It runs with the app’s permissions, including file and network access. A faulty tool can crash the app.")
                 Text("Tools define main(text) and return text. Import the same filename to replace a tool. file_service.py replaces the companion after a full app restart.")
-                Button("Import Python file") { picking = true }
+                Text("Enable trusted Python extensions in Settings → Device Permissions before installing or running tools.")
+                Button("Import Python file") { picking = true }.disabled(!allowed)
                 ForEach(Set(tools.active.keys).union(tools.previous.keys).sorted(), id: \.self) { key in
                     Button(key + (tools.active[key] == nil ? " (removed)" : "")) {
                         select(key, tools.active[key] ?? "")
@@ -81,7 +83,7 @@ struct LocalToolsView: View {
                 if installed && !service {
                     Section("Run locally") {
                         TextEditor(text: $input).frame(minHeight: 90)
-                        Button("Run tool") { invoke("run") }
+                        Button("Run tool") { invoke("run") }.disabled(!allowed)
                     }
                 }
             }
@@ -140,6 +142,7 @@ struct LocalToolsView: View {
     }
 
     private func invoke(_ mode: String) {
+        guard allowed else { status = "Python extensions disabled in Device Permissions."; return }
         guard !input.utf8.contains(0) else { status = "Input contains a NUL character."; return }
         busy = true
         status = ""
