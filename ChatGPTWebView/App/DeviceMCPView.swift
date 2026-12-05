@@ -69,7 +69,7 @@ struct DeviceMCPView: View {
         Task { @MainActor in
             defer { isBusy = false }
             do {
-                let launch = try DeviceMCPLauncher.start()
+                let launch = try await DeviceMCPLauncher.start()
                 token = launch.token
                 path = launch.testPath
                 let client = DeviceMCPClient(token: launch.token)
@@ -211,28 +211,19 @@ private struct DeviceMCPError: LocalizedError {
 
 
 private enum DeviceMCPLauncher {
-    private static let interpreters = [
-        "/var/jb/usr/local/bin/python3.14",
-        "/var/jb/usr/bin/python3",
-        "/usr/bin/python3"
-    ]
-
-    private static var scripts: [String] {
-        var paths = [
-            "/var/jb/usr/share/contextport-ios-mcp/file_service.py",
-            "/usr/share/contextport-ios-mcp/file_service.py"
-        ]
-        if let bundled = Bundle.main.path(forResource: "file_service", ofType: "py") {
-            paths.insert(bundled, at: 0)
-        }
-        return paths
-    }
+    private static let queue = DispatchQueue(label: "ContextPort.Python")
+    private static var running: (token: String, testPath: String)?
 
     static func diagnostics() -> String {
-        var lines = [ProcessInfo.processInfo.operatingSystemVersionString, "Effective UID: \(geteuid())"]
-        lines.append(contentsOf: interpreters.map { check($0, mode: X_OK) })
-        lines.append(contentsOf: scripts.map { check($0, mode: R_OK) })
-        return lines.joined(separator: "\n")
+        ["Frameworks/Python.framework/Python", "python/lib/python3.14", "file_service.py"]
+            .map { check(Bundle.main.bundlePath + "/" + $0, mode: R_OK) }
+            .joined(separator: "\n")
+    }
+
+    static func start() async throws -> (token: String, testPath: String) {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { continuation.resume(with: Result { try launch() }) }
+        }
     }
 
     static func check(_ path: String, mode: Int32) -> String {
@@ -244,13 +235,12 @@ private enum DeviceMCPLauncher {
         return path + " — " + String(cString: strerror(code)) + " (errno \(code))"
     }
 
-    static func start() throws -> (token: String, testPath: String) {
+    private static func launch() throws -> (token: String, testPath: String) {
+        if let running { return running }
         let files = FileManager.default
-        guard let python = interpreters.first(where: { files.isExecutableFile(atPath: $0) }),
-              let script = scripts.first(where: { files.isReadableFile(atPath: $0) }) else {
+        guard let script = Bundle.main.path(forResource: "file_service", ofType: "py") else {
             throw DeviceMCPError(message: diagnostics())
         }
-
         let folder = try files.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                    appropriateFor: nil, create: true)
             .resolvingSymlinksInPath().appendingPathComponent("Device MCP", isDirectory: true)
@@ -265,40 +255,14 @@ private enum DeviceMCPLauncher {
             String(format: "%02x", UInt8.random(in: .min ... .max, using: &generator))
         }.joined()
 
-        let argumentStrings: [String] = [python, "-I", script, grants.path(percentEncoded: false)]
-        let environmentStrings = ["CONTEXTPORT_MCP_TOKEN=" + token]
-        var arguments: [UnsafeMutablePointer<CChar>?] = argumentStrings.map { value in
-            value.withCString { strdup($0) }
+        if let error = CPStart(script, token, grants.path(percentEncoded: false)) {
+            throw DeviceMCPError(message: error)
         }
-        var environment: [UnsafeMutablePointer<CChar>?] = environmentStrings.map { value in
-            value.withCString { strdup($0) }
-        }
-        arguments.append(nil)
-        environment.append(nil)
-        defer {
-            arguments.forEach { free($0) }
-            environment.forEach { free($0) }
-        }
-        guard arguments.dropLast().allSatisfy({ $0 != nil }),
-              environment.dropLast().allSatisfy({ $0 != nil }) else {
-            throw DeviceMCPError(message: "Could not prepare the companion process.")
-        }
-
-        var process: pid_t = 0
-        let result = python.withCString { executable in
-            posix_spawn(&process, executable, nil, nil, &arguments, &environment)
-        }
-        guard result == 0 else {
-            throw DeviceMCPError(message: "iOS could not start the companion: \(String(cString: strerror(result))).")
-        }
-        let child = process
-        DispatchQueue.global(qos: .utility).async {
-            while waitpid(child, nil, 0) == -1 && errno == EINTR {}
-        }
-        return (token, sample.path(percentEncoded: false))
+        let session = (token, sample.path(percentEncoded: false))
+        running = session
+        return session
     }
 }
-
 
 private struct DeviceConsole: View {
     @State private var command = ""

@@ -103,6 +103,7 @@ jobs:
         run: |
           set -euo pipefail
           exec > >(tee -a "$RUNNER_TEMP/contextport-build.log") 2>&1
+          bash prepare-python.sh
           xcodegen generate
           test -f "$PROJECT_PATH/project.pbxproj"
 

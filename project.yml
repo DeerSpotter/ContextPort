@@ -18,9 +18,27 @@ targets:
     sources:
       - path: ChatGPTWebView
       - path: AppMemory
+      - path: ios-mcp/file_service.py
+        buildPhase: resources
+    dependencies:
+      - framework: Python.xcframework
+        embed: true
+        codeSign: false
+    postBuildScripts:
+      - name: Install Python standard library
+        shell: /bin/bash
+        script: |
+          set -eo pipefail
+          export CODESIGNING_FOLDER_PATH="$TARGET_BUILD_DIR/$WRAPPER_NAME"
+          export EXPANDED_CODE_SIGN_IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:--}"
+          source Python.xcframework/build/utils.sh
+          install_python Python.xcframework
+          test -f "$CODESIGNING_FOLDER_PATH/python/lib/python3.14/encodings/__init__.py"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.deerspotter.ChatGPTWebView
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        SWIFT_OBJC_BRIDGING_HEADER: ChatGPTWebView/App/Embedded.h
         PRODUCT_NAME: ContextPort
         INFOPLIST_FILE: ChatGPTWebView/Resources/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

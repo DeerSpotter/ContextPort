@@ -157,17 +157,31 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(200, {**envelope, "result": result})
 
 
-def main():
-    token = os.environ["CONTEXTPORT_MCP_TOKEN"]
+def create_server(token, path):
     if len(token) < 32:
         raise ValueError("Use a random token of at least 32 characters")
-    with open(sys.argv[1], encoding="utf-8") as config:
+    with open(path, encoding="utf-8") as config:
         grants = {components(path): access for path, access in json.load(config).items()}
     if any(access not in ("read", "read-write") for access in grants.values()):
         raise ValueError("Unknown grant mode")
-    with HTTPServer(("127.0.0.1", 8091), Handler) as server:
-        server.grants = grants
-        server.authorization = ("Bearer " + token).encode("utf-8")
+    server = HTTPServer(("127.0.0.1", 8091), Handler)
+    server.grants = grants
+    server.authorization = ("Bearer " + token).encode("utf-8")
+    return server
+
+
+def start_embedded(token, path):
+    from threading import Thread
+    server = create_server(token, path)
+    try:
+        Thread(target=server.serve_forever, daemon=True).start()
+    except Exception:
+        server.server_close()
+        raise
+
+
+def main():
+    with create_server(os.environ["CONTEXTPORT_MCP_TOKEN"], sys.argv[1]) as server:
         server.serve_forever()
 
 
