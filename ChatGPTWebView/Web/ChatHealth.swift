@@ -181,12 +181,12 @@ enum ChatHealth {
         do {
             let raw = try await web.callAsyncJavaScript(probe, arguments: ["path": path],
                 in: nil, contentWorld: .page) as? String
-            guard let raw, let result = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
-                  let reason = result["reason"] as? String else {
+            guard let raw, let probeEnvelope = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+                  let reason = probeEnvelope["reason"] as? String else {
                 trace("probe_invalid", "WebView returned no valid probe envelope.", distinct: !manual)
                 return finish("No valid command scan response from WebView.")
             }
-            guard let message = result["message"] as? String, !message.isEmpty else {
+            guard let message = probeEnvelope["message"] as? String, !message.isEmpty else {
                 trace("probe_empty", reason, distinct: !manual)
                 return finish("No new command: " + reason)
             }

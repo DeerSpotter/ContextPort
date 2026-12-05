@@ -201,8 +201,35 @@ jobs:
             if (process.env.BUILD_STATUS === 'failure') {
               const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
               const lines = log.split(/\r?\n/);
-              const errors = lines.filter(line => /error:|fatal:|failed|no app bundle/i.test(line));
-              const details = [...errors.slice(-25), ...lines.slice(-45)].join('\n').slice(-9000);
+              // Prioritize actual diagnostics, not giant compiler invocations or archive summaries.
+              // Preserve the first actionable error and nearby source/caret/note lines.
+              const clean = line => line.replace(/\x1b\[[0-9;]*m/g, '').trimEnd();
+              const primary = /(?:^|\s)(?:fatal error|error):\s|^Traceback \(most recent call last\):|^\w+(?:Error|Exception):|^ld:|^Undefined symbols|^clang: error:|no app bundle was found/i;
+              const secondary = /(?:^|\s)(?:fatal:|failed:|permission denied|command not found|no such file or directory)|\*\* ARCHIVE FAILED \*\*/i;
+              const selected = new Set();
+              const diagnostics = [];
+              const add = (line) => {
+                const value = clean(line);
+                if (!value.trim() || selected.has(value)) return;
+                selected.add(value);
+                diagnostics.push(value.length > 1000 ? value.slice(0, 1000) + ' … [line truncated]' : value);
+              };
+              for (let i = 0; i < lines.length; i++) {
+                const line = clean(lines[i]);
+                if (line.length > 2500 || !primary.test(line)) continue;
+                add(line);
+                for (let j = i + 1; j <= Math.min(i + 4, lines.length - 1); j++) {
+                  const next = clean(lines[j]);
+                  if (next.length <= 500 && /(?:note:|^\s*\d+\s*\||^\s*\||^\s*[\^~]|^\s*File ")/.test(next)) add(next);
+                }
+              }
+              for (const line of lines) {
+                if (line.length <= 1500 && secondary.test(clean(line))) add(line);
+              }
+              if (!diagnostics.length) {
+                for (const line of lines.filter(line => line.trim() && line.length <= 1000).slice(-20)) add(line);
+              }
+              const details = diagnostics.join('\n').slice(0, 9000);
               body = `${marker}\n**iOS build failed.** [Open the run](${run}).\n\n` +
                 (details.trim() ? details.split('\n').map(line => '    ' + line).join('\n') :
                   'The build did not produce a compiler or packaging log. Check the failed step in the run.');
