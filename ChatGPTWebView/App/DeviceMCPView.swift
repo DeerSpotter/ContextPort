@@ -8,13 +8,17 @@ final class CompanionSession: ObservableObject {
     static let shared = CompanionSession()
     @Published private(set) var status = "Local companion has not been checked."
     @Published private(set) var token = ""
-    private(set) var path = ""
+    @Published private(set) var sampleVerified = false
+    @Published private(set) var path = ""
     private var checking: Task<Void, Never>?
 
     func refresh() async {
         if let checking { await checking.value; return }
         let task = Task { @MainActor in
             defer { self.checking = nil }
+            self.sampleVerified = false
+            self.token = ""
+            self.path = ""
             self.status = "Checking local companion…"
             do {
                 for attempt in 0...1 {
@@ -22,18 +26,22 @@ final class CompanionSession: ObservableObject {
                     do {
                         let sample = try await DeviceMCPClient(token: session.token)
                             .connectAndRead(path: session.testPath)
+                        guard sample == "Hello from ContextPort.\n" else {
+                            throw DeviceMCPError(message: "MCP sample read returned unexpected contents.")
+                        }
                         self.path = session.testPath
                         self.token = session.token
-                        self.status = sample == "Hello from ContextPort.\n"
-                            ? "Connected locally. Approved sample read passed."
-                            : "Connected locally. Unexpected sample contents."
+                        self.sampleVerified = true
+                        self.status = "Connected locally. Approved sample read passed."
                         return
                     } catch let error as URLError where error.code == .cannotConnectToHost && attempt == 0 {
                         continue
                     }
                 }
             } catch {
-                self.status = "Local companion check failed: " + error.localizedDescription
+                let detail = error as NSError
+                self.status = "Local companion check failed: " + error.localizedDescription +
+                    " (\(detail.domain) \(detail.code))"
             }
         }
         checking = task
@@ -57,6 +65,10 @@ struct DeviceMCPView: View {
     var body: some View {
         Form {
             NavigationLink("Local Updates & Tools") { LocalToolsView() }
+            Section("Connection scope") {
+                Text(companion.sampleVerified ? "Verified local MCP: handshake and sample read passed." : "Local MCP is not currently verified.")
+                Text("The service stays on this iPhone. Chat access uses the request/result bridge, not a native provider MCP connector.")
+            }
             Section("Automatic ChatGPT reports") {
                 Text("Allow the current saved ChatGPT conversation to request and automatically send app build, sample read status and download counts while open. Any assistant reply ending with CONTEXTPORT_HEALTH_REQUEST can trigger this. Keep automatic startup on.")
                 Button("Allow automatic reports in current chat") {
