@@ -12,6 +12,11 @@ struct DeviceMCPView: View {
 
     var body: some View {
         Form {
+            Section("Troubleshooting") {
+                NavigationLink("Device Console") {
+                    DeviceConsole()
+                }
+            }
             Section("Connection") {
                 SecureField("Companion token", text: $token)
                     .textInputAutocapitalization(.never)
@@ -203,16 +208,35 @@ private struct DeviceMCPError: LocalizedError {
 
 
 private enum DeviceMCPLauncher {
+    static let installations = [
+        ("/var/jb/usr/bin/python3", "/var/jb/usr/share/contextport-ios-mcp/file_service.py"),
+        ("/usr/bin/python3", "/usr/share/contextport-ios-mcp/file_service.py")
+    ]
+
+    static func diagnostics() -> String {
+        var lines = [ProcessInfo.processInfo.operatingSystemVersionString, "Effective UID: \(geteuid())"]
+        for (python, script) in installations {
+            lines.append(check(python, mode: X_OK))
+            lines.append(check(script, mode: R_OK))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static func check(_ path: String, mode: Int32) -> String {
+        let result = path.withCString { access($0, mode) }
+        let code = errno
+        if result == 0 {
+            return path + (mode == X_OK ? " — executable" : " — readable")
+        }
+        return path + " — " + String(cString: strerror(code)) + " (errno \(code))"
+    }
+
     static func start() throws -> (token: String, testPath: String) {
         let files = FileManager.default
-        let installations = [
-            ("/var/jb/usr/bin/python3", "/var/jb/usr/share/contextport-ios-mcp/file_service.py"),
-            ("/usr/bin/python3", "/usr/share/contextport-ios-mcp/file_service.py")
-        ]
         guard let (python, script) = installations.first(where: {
             files.isExecutableFile(atPath: $0.0) && files.isReadableFile(atPath: $0.1)
         }) else {
-            throw DeviceMCPError(message: "ContextPort could not access the installed Device MCP package and Python 3.")
+            throw DeviceMCPError(message: diagnostics())
         }
 
         let folder = try files.url(for: .applicationSupportDirectory, in: .userDomainMask,
@@ -260,5 +284,52 @@ private enum DeviceMCPLauncher {
             while waitpid(child, nil, 0) == -1 && errno == EINTR {}
         }
         return (token, sample.path(percentEncoded: false))
+    }
+}
+
+
+private struct DeviceConsole: View {
+    @State private var command = ""
+    @State private var output = DeviceMCPLauncher.diagnostics()
+
+    var body: some View {
+        Form {
+            Section("App access") {
+                Text(output)
+                    .font(.system(.footnote, design: .monospaced))
+                    .textSelection(.enabled)
+                Button("Copy Report for Chat") {
+                    UIPasteboard.general.string = output
+                }
+            }
+            Section("Local commands") {
+                TextField("check, id, pwd, or clear", text: $command)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .onSubmit(run)
+                Button("Run", action: run)
+                Button("Run Diagnostics") {
+                    output = DeviceMCPLauncher.diagnostics()
+                }
+            }
+        }
+        .navigationTitle("Device Console")
+    }
+
+    private func run() {
+        let input = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        command = ""
+        switch input {
+        case "check":
+            output = DeviceMCPLauncher.diagnostics()
+        case "id":
+            output = "uid=\(getuid()) euid=\(geteuid()) gid=\(getgid())"
+        case "pwd":
+            output = FileManager.default.currentDirectoryPath
+        case "clear":
+            output = ""
+        default:
+            output = "Available commands: check, id, pwd, clear"
+        }
     }
 }
