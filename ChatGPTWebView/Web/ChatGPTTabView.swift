@@ -266,6 +266,18 @@ struct AIChatTabView: View {
         case .scrollToBottom:
             webViewStore.scrollCurrentConversationToBottom()
             appModel.statusMessage = "Scrolled \(provider.displayName) to the bottom."
+        case .scanLatestCommand:
+            guard provider.id == .chatGPT else {
+                appModel.statusMessage = "Command scanning currently supports ChatGPT."
+                return
+            }
+            let web = webViewStore.webView
+            let session = activeSessionID
+            appModel.statusMessage = "Scanning the latest assistant message…"
+            Task { @MainActor in
+                let result = await ChatHealth.scanOnce(web, session)
+                if activeSessionID == session { appModel.statusMessage = result }
+            }
         case .connectDevice:
             deviceReport = ""
             deviceStage = ""

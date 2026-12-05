@@ -8,6 +8,7 @@ enum ChatRibbonAction {
     case stop
     case scrollToBottom
     case connectDevice
+    case scanLatestCommand
 }
 
 final class ChatActionBridge: ObservableObject {
@@ -296,6 +297,12 @@ private struct ChatActionRibbonControl: View {
                     }
 
                     Button {
+                        bridge.request(.scanLatestCommand)
+                    } label: {
+                        Label("Scan Last Command", systemImage: "text.magnifyingglass")
+                    }
+
+                    Button {
                         bridge.request(.refresh)
                     } label: {
                         Label("Refresh", systemImage: "arrow.clockwise")
@@ -318,7 +325,7 @@ private struct ChatActionRibbonControl: View {
                     actionCircle(isReady: false)
                 }
                 .accessibilityLabel("Chat actions")
-                .accessibilityHint("Opens Save Context, refresh, stop, and scroll actions")
+                .accessibilityHint("Opens Save Context, Scan Last Command, refresh, stop, and scroll actions")
             }
         }
         .buttonStyle(.plain)

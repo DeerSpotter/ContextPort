@@ -32,3 +32,7 @@ Tap the external-drive icon in the bottom ribbon. Connect & Test independently c
 
 
 The native panel's Send connection test to chat button attempts insertion and submission only when the active ChatGPT URL is unchanged, the composer is empty, and no attachments are present. It checks for the matching report in the visible conversation after submission. If the send control is unavailable, it leaves the report in the composer for manual send; if insertion fails, it copies the report for manual paste. An unverified submission is not automatically resent.
+
+## Scan Last Command
+
+Open the middle chat-action menu and tap Scan Last Command. The native executor examines only the latest assistant message and only its final command marker. It never searches earlier turns for commands. It refuses unfinished, invalid or already-submitted requests, shares the executor lock with automatic monitoring, and reports the outcome. Explicitly initiated diagnostic scans can run in Temporary Chat; file commands still require a saved authorized conversation and folder grant. A pending memory handoff retains the existing middle-button behavior until completed.
