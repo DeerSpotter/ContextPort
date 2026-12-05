@@ -20,12 +20,24 @@ NSDictionary<NSString *, NSString *> *CPInvoke(NSString *source, NSString *mode,
         PyEval_SaveThread();
     }
     PyGILState_STATE state = PyGILState_Ensure();
-    PyObject *scope = Py_BuildValue("{s:s,s:s,s:s,s:s,s:s}", "script", script.UTF8String,
-        "source", source.UTF8String, "mode", mode.UTF8String, "value", value.UTF8String,
-        "grants", grants.UTF8String);
-    PyObject *result = scope ? PyRun_String(
-        "__import__('runpy').run_path(script)['invoke'](source, mode, value, grants)",
-        Py_eval_input, scope, scope) : NULL;
+    // Keep one Python callable (and its module globals) alive for the service lifetime.
+    // Re-running runtime_tools.py for each call lost the previous server handle.
+    static PyObject *invoke = NULL;
+    if (!invoke) {
+        PyObject *scope = Py_BuildValue("{s:s}", "script", script.UTF8String);
+        PyObject *loaded = scope ? PyRun_String(
+            "__import__('runpy').run_path(script)['invoke']",
+            Py_eval_input, scope, scope) : NULL;
+        if (loaded && PyCallable_Check(loaded)) {
+            invoke = loaded;
+        } else {
+            Py_XDECREF(loaded);
+            if (!PyErr_Occurred()) PyErr_SetString(PyExc_RuntimeError, "Missing runtime invoke callable");
+        }
+        Py_XDECREF(scope);
+    }
+    PyObject *result = invoke ? PyObject_CallFunction(invoke, "ssss",
+        source.UTF8String, mode.UTF8String, value.UTF8String, grants.UTF8String) : NULL;
     NSDictionary *answer = nil;
     if (result && PyDict_Check(result)) {
         for (NSString *key in @[@"error", @"ok"]) {
@@ -44,7 +56,6 @@ NSDictionary<NSString *, NSString *> *CPInvoke(NSString *source, NSString *mode,
         PyErr_Clear();
     }
     Py_XDECREF(result);
-    Py_XDECREF(scope);
     PyGILState_Release(state);
     return answer;
 }

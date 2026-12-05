@@ -27,6 +27,10 @@ enum ChatHealth {
             defaults.set("Open a saved ChatGPT conversation first.", forKey: "device.healthStatus")
             return
         }
+        if defaults.string(forKey: key) != id {
+            defaults.removeObject(forKey: ContextPortFileGrant.key)
+            defaults.removeObject(forKey: "device.lastHealthRequest")
+        }
         defaults.set(id, forKey: key)
         defaults.set("Waiting for a diagnostics request.", forKey: "device.healthStatus")
     }

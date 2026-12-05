@@ -35,7 +35,9 @@ final class CompanionSession: ObservableObject {
                         self.sampleVerified = true
                         self.status = "Connected locally. Approved sample read passed."
                         return
-                    } catch let error as URLError where error.code == .cannotConnectToHost && attempt == 0 {
+                    } catch where attempt == 0 {
+                        // Recreate the actual listener on a stale token, dead socket or failed sample.
+                        self.status = "Companion check failed; restarting: " + error.localizedDescription
                         continue
                     }
                 }
@@ -343,7 +345,13 @@ enum DeviceMCPLauncher {
     static func start(restart: Bool = false) async throws -> (token: String, testPath: String) {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
-                if restart { running = nil }
+                if restart {
+                    if let error = CPInvoke("", "stop_service", "", "")["error"] {
+                        continuation.resume(throwing: DeviceMCPError(message: error))
+                        return
+                    }
+                    running = nil
+                }
                 continuation.resume(with: Result { try launch() })
             }
         }

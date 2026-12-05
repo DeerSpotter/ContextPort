@@ -183,7 +183,9 @@ def start_embedded(token, path):
     from threading import Thread
     server = create_server(token, path)
     try:
-        Thread(target=server.serve_forever, daemon=True).start()
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        return server, thread
     except Exception:
         server.server_close()
         raise

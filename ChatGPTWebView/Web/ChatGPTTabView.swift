@@ -9,6 +9,7 @@ struct AIChatTabView: View {
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var actionBridge: ChatActionBridge
     @AppStorage("device.healthThread") private var healthThread = ""
+    @AppStorage("device.nativeFileGrant") private var nativeFileGrant = Data()
     @AppStorage("device.autoStart") private var automaticCompanion = true
     @State private var isSavingContext = false
     @State private var isPastingContext = false
@@ -35,7 +36,8 @@ struct AIChatTabView: View {
             .onReceive(NotificationCenter.default.publisher(for: ChatHealth.authorize)) { _ in
                 ChatHealth.bind(webViewStore.webView, activeSessionID)
             }
-            .task(id: [activeSessionID, healthThread, String(scenePhase == .active && automaticCompanion)]) {
+            .task(id: [activeSessionID, healthThread, nativeFileGrant.base64EncodedString(),
+                       String(scenePhase == .active && automaticCompanion)]) {
                 guard scenePhase == .active, automaticCompanion, !healthThread.isEmpty,
                       provider.id == .chatGPT else { return }
                 await ChatHealth.monitor(webViewStore.webView, activeSessionID)

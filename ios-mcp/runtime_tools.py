@@ -3,8 +3,29 @@ import ast
 import traceback
 
 
+_service = None
+
+
+def stop_service():
+    global _service
+    if _service is None:
+        return
+    server, thread = _service
+    if thread.is_alive():
+        server.shutdown()
+        thread.join(timeout=6)
+        if thread.is_alive():
+            raise RuntimeError("Previous companion thread did not stop")
+    server.server_close()
+    _service = None
+
+
 def invoke(source, mode, value, grants):
+    global _service
     try:
+        if mode == "stop_service":
+            stop_service()
+            return {"ok": "Stopped"}
         tree = ast.parse(source, filename="<ContextPort tool>")
         entry = "start_embedded" if mode.endswith("service") else "main"
         if not any(isinstance(node, ast.FunctionDef) and node.name == entry
@@ -16,7 +37,11 @@ def invoke(source, mode, value, grants):
         scope = {"__name__": "contextport_extension"}
         exec(code, scope)
         if mode == "service":
-            scope[entry](value, grants)
+            stop_service()
+            handle = scope[entry](value, grants)
+            if not isinstance(handle, tuple) or len(handle) != 2:
+                raise RuntimeError("Service extension must return (server, thread); quit the app before restarting a legacy extension")
+            _service = handle
             return {"ok": "Started"}
         result = scope[entry](value)
         if not isinstance(result, str):
