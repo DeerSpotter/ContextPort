@@ -1,0 +1,35 @@
+
+let command = "[[CP_REQUEST]]\n{\"id\":\"local-1\",\"workspace\":\"contextport\",\"operation\":\"diagnostics\",\"params\":{}}\n[[/CP_REQUEST]]"
+func turn(_ content: String, role: String = "assistant", complete: Bool = true, id: String = "a1") -> ChatGPTLatestTurn {
+    ChatGPTLatestTurn(id: id, role: role, content: content, complete: complete)
+}
+let cases: [(String, ChatGPTLatestTurn, Bool)] = [
+    ("valid command", turn(command), true),
+    ("DIL wrapper", turn("<escape>" + command + "</escape>"), true),
+    ("fenced command", turn(command + "\n" + String(repeating: Character(UnicodeScalar(96)!), count: 3)), true),
+    ("user role", turn(command, role: "user"), false),
+    ("unfinished", turn(command, complete: false), false),
+    ("missing ID", turn(command, id: ""), false),
+    ("last command incomplete", turn(command + "\n[[CP_REQUEST]]"), false),
+    ("trailing prose", turn(command + "\nMore text"), false),
+    ("invalid JSON", turn("[[CP_REQUEST]]{[[/CP_REQUEST]]"), false),
+    ("other workspace", turn(command.replacingOccurrences(of: "contextport", with: "other")), false),
+    ("unknown operation", turn(command.replacingOccurrences(of: "diagnostics", with: "shell")), false),
+    ("invalid ID", turn(command.replacingOccurrences(of: "local-1", with: "bad id")), false),
+    ("unknown parameter", turn(command.replacingOccurrences(of: "{}", with: "{\"secret\":true}")), false),
+    ("legacy diagnostic", turn("CONTEXTPORT_HEALTH_REQUEST"), true),
+    ("last complete command", turn(command + "\n" + command.replacingOccurrences(of: "local-1", with: "local-2")), true)
+]
+for (name, value, expected) in cases {
+    let actual = ParserFixture.parse(value)
+    if (actual != nil) != expected {
+        print("error: Swift parser regression: " + name)
+        exit(1)
+    }
+    if name == "last complete command" && actual?.contains("local-2") != true {
+        print("error: Swift parser selected historical command")
+        exit(1)
+    }
+    print("PASS parser: " + name)
+}
+print("Swift parser fixtures: \(cases.count) passed")

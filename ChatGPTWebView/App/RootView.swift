@@ -367,6 +367,7 @@ private struct ChatActionRibbonControl: View {
                     actionCircle(isReady: false)
                 }
                 .accessibilityLabel("Chat actions")
+                .accessibilityIdentifier("contextPortChatActions")
                 .accessibilityHint("Opens Save Context, Scan Last Command, refresh, stop, and scroll actions")
             }
         }

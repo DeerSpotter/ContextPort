@@ -162,7 +162,10 @@ enum ChatHealth {
         let body = Data(text[last.0.upperBound..<close.lowerBound].utf8)
         guard let value = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
               value["workspace"] as? String == "contextport",
-              let id = value["id"] as? String, let operation = value["operation"] as? String,
+              let id = value["id"] as? String,
+              id.range(of: #"^[A-Za-z0-9._-]{1,96}$"#, options: .regularExpression) != nil,
+              let operation = value["operation"] as? String,
+              ["diagnostics", "list_files", "read_file"].contains(operation),
               let params = value["params"] as? [String: Any],
               Set(params.keys).isSubset(of: ["path", "offset", "limit"]),
               let data = try? JSONSerialization.data(withJSONObject: ["id": id, "operation": operation, "params": params], options: [.sortedKeys])

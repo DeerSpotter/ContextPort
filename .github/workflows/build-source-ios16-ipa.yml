@@ -59,6 +59,12 @@ jobs:
       - name: Record source commit
         run: echo "SOURCE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
+      - name: Run command bridge regression fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 Tests/test_command_bridge.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+
       - name: Restore an IPA already built for this commit
         id: ipa_cache
         uses: actions/cache/restore@v4
