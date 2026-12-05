@@ -129,6 +129,11 @@ struct RootView: View {
             )
             .zIndex(4)
         }
+        .onChange(of: appModel.toolDraft) { draft in
+            guard draft != nil else { return }
+            selectedTab = .assistant
+            isShowingSettings = false
+        }
         .onChange(of: appModel.openChatGPTTabRequestID) { _ in
             selectedTab = .assistant
             isShowingProfiles = false
@@ -665,6 +670,10 @@ private struct SettingsView: View {
                     Text("Developer")
                 } footer: {
                     Text("Adds a Dev tab with separate Static source capture and Live WKWebView interception. Static indexing remains manual. Live capture runs only after Start Live Capture is pressed and continues while you return to an AI tab until explicitly stopped.")
+                }
+
+                Section("Tools") {
+                    NavigationLink("Tools and IPA Builds") { ContextPortToolsView() }
                 }
 
                 Section("Device MCP") {
