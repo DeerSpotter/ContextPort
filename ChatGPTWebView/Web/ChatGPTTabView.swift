@@ -37,6 +37,7 @@ struct AIChatTabView: View {
                 lastProfileID = activeProfile.id
                 handleActiveSessionAppearance()
                 handlePendingMemoryStart()
+                acceptToolDraft()
                 syncRibbonReadiness()
             }
             .onChange(of: activeSessionID) { _ in
@@ -55,10 +56,15 @@ struct AIChatTabView: View {
             .onChange(of: actionBridge.actionRequestID) { _ in
                 handleRibbonActionRequest()
             }
+            .onChange(of: appModel.toolDraft) { _ in
+                acceptToolDraft()
+            }
             .onChange(of: pendingPasteContextText) { _ in
+                acceptToolDraft()
                 syncRibbonReadiness()
             }
             .onChange(of: pendingAttachFileURLs) { _ in
+                acceptToolDraft()
                 syncRibbonReadiness()
             }
             .onChange(of: scenePhase) { newPhase in
@@ -278,6 +284,15 @@ struct AIChatTabView: View {
             pendingPasteContextText = nil
             appModel.statusMessage = "Files are ready. Tap the pulsing ribbon button to attach them to \(destination)."
         }
+    }
+
+    private func acceptToolDraft() {
+        guard pendingPasteContextText == nil, pendingAttachFileURLs.isEmpty,
+              let draft = appModel.toolDraft else { return }
+        pendingPasteContextID = UUID()
+        pendingPasteContextText = draft
+        appModel.toolDraft = nil
+        appModel.statusMessage = "Tap the pulsing ribbon button to paste the tool result."
     }
 
     private func pastePendingContext(_ text: String) {
