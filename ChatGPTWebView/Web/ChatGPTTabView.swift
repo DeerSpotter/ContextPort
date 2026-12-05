@@ -8,6 +8,8 @@ struct AIChatTabView: View {
     @EnvironmentObject private var sessionPool: ChatGPTProfileSessionPool
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var actionBridge: ChatActionBridge
+    @AppStorage("device.healthThread") private var healthThread = ""
+    @AppStorage("device.autoStart") private var automaticCompanion = true
     @State private var isSavingContext = false
     @State private var isPastingContext = false
     @State private var isAttachingFiles = false
@@ -30,6 +32,14 @@ struct AIChatTabView: View {
     var body: some View {
         SecureChatGPTWebView(store: webViewStore)
             .id(activeSessionID)
+            .onReceive(NotificationCenter.default.publisher(for: ChatHealth.authorize)) { _ in
+                ChatHealth.bind(webViewStore.webView, activeSessionID)
+            }
+            .task(id: [activeSessionID, healthThread, String(scenePhase == .active && automaticCompanion)]) {
+                guard scenePhase == .active, automaticCompanion, !healthThread.isEmpty,
+                      provider.id == .chatGPT else { return }
+                await ChatHealth.monitor(webViewStore.webView, activeSessionID)
+            }
             .ignoresSafeArea(.container, edges: .bottom)
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .onAppear {

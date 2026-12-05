@@ -44,6 +44,8 @@ final class CompanionSession: ObservableObject {
 struct DeviceMCPView: View {
     @ObservedObject private var companion = CompanionSession.shared
     @AppStorage("device.autoStart") private var autoStart = true
+    @AppStorage("device.healthThread") private var healthThread = ""
+    @AppStorage("device.healthStatus") private var healthStatus = ""
     @State private var manual = false
     @EnvironmentObject private var appModel: AppModel
     @State private var token = ""
@@ -55,6 +57,20 @@ struct DeviceMCPView: View {
     var body: some View {
         Form {
             NavigationLink("Local Updates & Tools") { LocalToolsView() }
+            Section("Automatic ChatGPT reports") {
+                Text("Allow the current saved ChatGPT conversation to request and automatically send app build, sample read status and download counts while open. Any assistant reply ending with CONTEXTPORT_HEALTH_REQUEST can trigger this. Keep automatic startup on.")
+                Button("Allow automatic reports in current chat") {
+                    NotificationCenter.default.post(name: ChatHealth.authorize, object: nil)
+                }.disabled(!autoStart)
+                if !healthThread.isEmpty {
+                    Text("Allowed conversation " + String(healthThread.split(separator: "|").last ?? ""))
+                    Button("Revoke automatic reports", role: .destructive) {
+                        healthThread = ""
+                        healthStatus = ""
+                    }
+                }
+                Text(healthStatus)
+            }
             Section("Chat access") {
                 ForEach(ChatDeviceRequest.tools, id: \.self) { tool in
                     NavigationLink(tool.capitalized) {
