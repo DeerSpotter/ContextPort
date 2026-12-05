@@ -35,6 +35,51 @@ enum ChatHealth {
         defaults.set("Waiting for a diagnostics request.", forKey: "device.healthStatus")
     }
 
+    // Independent native handshake. Works without a saved conversation or Python.
+    static func manualReport(_ web: WKWebView, _ profile: String) async -> String {
+        let requestID = UUID().uuidString
+        let authorized = thread(web, profile).map { $0 == defaults.string(forKey: key) } ?? false
+        let grant = defaults.data(forKey: ContextPortFileGrant.key).flatMap { ContextPortFileGrant.load($0) }
+        let grantMatches = authorized && grant?.conversation == thread(web, profile)
+        var native = "passed"
+        do {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ContextPort-probe-" + requestID, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let file = folder.appendingPathComponent("probe.txt")
+            let sample = Data(requestID.utf8)
+            try sample.write(to: file, options: .atomic)
+            if try Data(contentsOf: file) != sample { native = "failed: sample mismatch" }
+        } catch { native = "failed: " + error.localizedDescription }
+        var composer = "unavailable"
+        do {
+            composer = (try await web.callAsyncJavaScript(composerProbe, arguments: [:], in: nil, contentWorld: .page) as? String) ?? "no result"
+        } catch { composer = "failed: " + error.localizedDescription }
+        await CompanionSession.shared.refresh()
+        let payload: [String: Any] = [
+            "app_version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
+            "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
+            "native_file_io": native,
+            "local_mcp_sample_read": CompanionSession.shared.sampleVerified,
+            "composer": composer,
+            "automatic_requests_enabled": enabled,
+            "saved_conversation_authorized": authorized,
+            "folder_grant_matches": grantMatches,
+            "transport": "contextport_native_manual"
+        ]
+        let data = (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data("{}".utf8)
+        return "CONTEXTPORT_DEVICE_REPORT\nid=" + requestID + "\nresult_json:\n" + String(decoding: data, as: UTF8.self)
+    }
+
+    static func insertManualReport(_ report: String, in web: WKWebView) async -> Bool {
+        guard report.hasPrefix("CONTEXTPORT_DEVICE_REPORT\n"), web.url?.scheme == "https",
+              web.url?.host == "chatgpt.com", !web.isLoading else { return false }
+        do {
+            return (try await web.callAsyncJavaScript(manualInsert, arguments: ["report": report],
+                in: nil, contentWorld: .page) as? Bool) == true
+        } catch { return false }
+    }
+
     private struct Request: Decodable {
         let id: String
         let operation: String
@@ -147,13 +192,71 @@ enum ChatHealth {
         }
     }
 
+    // Reuse a conservative composer search in both automatic and native paths.
+    // No replacement of page APIs, no cookie extraction, and never overwrite a draft.
+    static let composerHelpers = #"""
+    function visible(el) {
+      if (!el || !el.isConnected) return false;
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      return r.width > 40 && r.height > 8 && s.visibility !== 'hidden' && s.display !== 'none';
+    }
+    function findEditor() {
+      const selectors = ['#prompt-textarea', '[data-testid="composer"] [contenteditable="true"]',
+        '[data-testid="composer"] textarea', '#composer-background [contenteditable="true"]',
+        '#composer-background textarea', 'form [contenteditable="true"][role="textbox"]',
+        'form textarea'];
+      for (const selector of selectors) {
+        const matches = Array.from(document.querySelectorAll(selector)).filter(el =>
+          visible(el) && (el.tagName === 'TEXTAREA' || el.isContentEditable));
+        if (matches.length === 1) return matches[0];
+      }
+      return null;
+    }
+    function editorText(el) {
+      return (el.tagName === 'TEXTAREA' ? el.value : el.innerText || el.textContent || '').replace(/\r\n/g, '\n').trim();
+    }
+    function scopeFor(el) {
+      return el?.closest('form') || el?.closest('#composer-background') || el?.closest('[data-testid="composer"]');
+    }
+    function hasAttachments(scope) {
+      return !scope || !!scope.querySelector('img,video,audio,[data-testid*="attachment"],[aria-label*="Remove"]') ||
+        Array.from(scope.querySelectorAll('input[type=file]')).some(el => el.files.length);
+    }
+    function insertReport(editor, report) {
+      if (!editor || editorText(editor) || hasAttachments(scopeFor(editor))) return false;
+      editor.focus();
+      if (editor.tagName === 'TEXTAREA') {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+        if (!setter) return false;
+        setter.call(editor, report);
+        editor.dispatchEvent(new Event('input', {bubbles:true}));
+      } else {
+        if (!document.execCommand('insertText', false, report)) return false;
+      }
+      return editorText(editor) === report.trim();
+    }
+    """#
+    static let composerProbe = composerHelpers + """
+    
+    const editor = findEditor();
+    return !editor ? 'not found' : hasAttachments(scopeFor(editor)) ? 'attachments present' :
+        editorText(editor) ? 'draft present' : 'ready';
+    """
+    static let manualInsert = composerHelpers + """
+    
+    if (location.origin !== 'https://chatgpt.com' || document.querySelector('[data-testid="stop-button"]')) return false;
+    return insertReport(findEditor(), report);
+    """
+
     static let checks = """
     function requestID() {
       if (location.origin !== 'https://chatgpt.com' || location.pathname !== path ||
           document.visibilityState !== 'visible' || document.querySelector('[data-testid="stop-button"]')) return '';
-      const last = Array.from(document.querySelectorAll('[data-message-author-role]')).pop();
+      const messages = Array.from(document.querySelectorAll('[data-message-author-role]'));
+      const last = messages.filter(node => !node.closest('[aria-hidden="true"]')).pop();
       if (!last || last.dataset.messageAuthorRole !== 'assistant') return '';
-      const text = last.innerText.trim();
+      const text = (last.innerText || last.textContent || '').replace(/\\u00a0/g, ' ').trim();
       const match = text.match(/\\[\\[(CP_REQUEST|GFTASK)\\]\\]\\s*([\\s\\S]*?)\\s*\\[\\[\\/\\1\\]\\](?:\\s*\\x60{3})?\\s*$/);
       if (match) {
         try {
@@ -178,29 +281,27 @@ enum ChatHealth {
     return Array.from(document.querySelectorAll('[data-message-author-role="user"]'))
       .some(node => node.innerText.trim() === report.trim());
     """
-    static let composer = checks + """
+    static let composer = checks + composerHelpers + """
 
-    const editor = document.querySelector('#prompt-textarea[contenteditable="true"]');
-    const form = editor?.closest('form') || editor?.closest('#composer-background');
+    const editor = findEditor();
+    const form = scopeFor(editor);
     function clearToSend() {
-      return requestID() === message && form && editor.isConnected &&
-        !form.querySelector('img,video,audio,[data-testid*="attachment"],[aria-label*="Remove"]') &&
-        !Array.from(form.querySelectorAll('input[type=file]')).some(x => x.files.length);
+      return requestID() === message && editor && editor.isConnected && !hasAttachments(form);
     }
     """
     static let send = composer + """
 
     if (!editor || !form) return 'Waiting: chat composer unavailable.';
-    if (editor.innerText.trim()) return 'Waiting: clear the existing draft.';
+    if (editorText(editor) === report.trim() && clearToSend()) return 'inserted';
+    if (editorText(editor)) return 'Waiting: clear the existing draft.';
     if (!clearToSend()) return 'Waiting: check for attachments or a changed conversation.';
-    editor.focus();
-    if (!document.execCommand('insertText', false, report)) return 'Could not insert report. Use manual diagnostics.';
-    return "inserted";
+    if (!insertReport(editor, report)) return 'Could not insert report. Open Connect & Test for the manual report.';
+    return 'inserted';
     """
     static let submit = composer + """
 
-    const button = form?.querySelector('[data-testid="send-button"],#composer-submit-button[aria-label*="Send"]');
-    if (!clearToSend() || editor.innerText.trim() !== report || !button || button.disabled)
+    const button = form?.querySelector('[data-testid="send-button"],#composer-submit-button[aria-label*="Send"],button[aria-label="Send prompt"],button[aria-label="Send message"]');
+    if (!clearToSend() || editorText(editor) !== report.trim() || !visible(button) || button.disabled || button.getAttribute('aria-disabled') === 'true')
       return 'Review the draft and send manually.';
     button.click();
     return 'Requested submission. Check the conversation for delivery.';

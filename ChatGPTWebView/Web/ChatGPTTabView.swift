@@ -11,6 +11,10 @@ struct AIChatTabView: View {
     @AppStorage("device.healthThread") private var healthThread = ""
     @AppStorage("device.nativeFileGrant") private var nativeFileGrant = Data()
     @AppStorage("device.autoStart") private var automaticCompanion = true
+    @State private var devicePanel = false
+    @State private var deviceReport = ""
+    @State private var deviceStage = ""
+    @State private var deviceBusy = false
     @State private var isSavingContext = false
     @State private var isPastingContext = false
     @State private var isAttachingFiles = false
@@ -88,6 +92,57 @@ struct AIChatTabView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
                 setTypingPriority(false)
+            }
+            .sheet(isPresented: $devicePanel) {
+                NavigationStack {
+                    Form {
+                        Section("Connection") {
+                            Text(deviceStage.isEmpty ? "Run the local checks independently of chat request detection." : deviceStage)
+                            if deviceBusy { ProgressView() }
+                            Button("Run local checks") { Task { await testDevice() } }.disabled(deviceBusy)
+                            Button("Authorize this saved chat for automatic requests") {
+                                ChatHealth.bind(webViewStore.webView, activeSessionID)
+                                deviceStage = UserDefaults.standard.string(forKey: "device.healthStatus") ?? ""
+                            }.disabled(deviceBusy || provider.id != .chatGPT)
+                            Text("Temporary chats support the manual diagnostic report below. Persistent automatic file access requires an authorized saved conversation and a separately selected folder.")
+                        }
+                        Section("Report") {
+                            Text(deviceReport.isEmpty ? "No checks yet." : deviceReport)
+                                .font(.system(.footnote, design: .monospaced))
+                                .textSelection(.enabled)
+                            Button("Copy report") {
+                                UIPasteboard.general.string = deviceReport
+                                deviceStage = "Copied. Paste and send in the current chat."
+                            }.disabled(deviceReport.isEmpty)
+                            Button("Put report in chat") {
+                                let report = deviceReport
+                                let session = activeSessionID
+                                devicePanel = false
+                                Task { @MainActor in
+                                    guard activeSessionID == session else { return }
+                                    let inserted = await ChatHealth.insertManualReport(report, in: webViewStore.webView)
+                                    if !inserted {
+                                        UIPasteboard.general.string = report
+                                        deviceStage = "Composer not ready or contains a draft. Report copied; paste manually."
+                                        devicePanel = true
+                                    } else {
+                                        appModel.statusMessage = "Device report inserted. Review and send."
+                                    }
+                                }
+                            }.disabled(deviceReport.isEmpty || deviceBusy)
+                        }
+                        Section("Local tools") {
+                            NavigationLink("Folder permissions and MCP settings") {
+                                DeviceMCPView().environmentObject(appModel)
+                            }
+                        }
+                    }
+                    .navigationTitle("Connect & Test")
+                    .toolbar { Button("Done") { devicePanel = false } }
+                    .task {
+                        if deviceReport.isEmpty && !deviceBusy { await testDevice() }
+                    }
+                }
             }
             .confirmationDialog(
                 "Save Context",
@@ -197,7 +252,20 @@ struct AIChatTabView: View {
         case .scrollToBottom:
             webViewStore.scrollCurrentConversationToBottom()
             appModel.statusMessage = "Scrolled \(provider.displayName) to the bottom."
+        case .connectDevice:
+            deviceReport = ""
+            deviceStage = ""
+            devicePanel = true
         }
+    }
+
+    @MainActor private func testDevice() async {
+        guard !deviceBusy else { return }
+        deviceBusy = true
+        defer { deviceBusy = false }
+        deviceStage = "Checking local file I/O, WebView and embedded MCP…"
+        deviceReport = await ChatHealth.manualReport(webViewStore.webView, activeSessionID)
+        deviceStage = "Local checks completed. Send the report to verify the return path."
     }
 
     private func setTypingPriority(_ isTyping: Bool) {

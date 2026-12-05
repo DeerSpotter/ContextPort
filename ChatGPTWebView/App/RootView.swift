@@ -7,6 +7,7 @@ enum ChatRibbonAction {
     case refresh
     case stop
     case scrollToBottom
+    case connectDevice
 }
 
 final class ChatActionBridge: ObservableObject {
@@ -222,6 +223,18 @@ private struct CompactBottomSwitcher: View {
             }
 
             ChatActionRibbonControl(bridge: actionBridge)
+
+            Button {
+                selectedTab = .assistant
+                actionBridge.request(.connectDevice)
+            } label: {
+                Image(systemName: "externaldrive.badge.checkmark")
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(width: 38, height: 32)
+                    .foregroundColor(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Connect and test device")
 
             if developerModeEnabled {
                 CompactTabButton(

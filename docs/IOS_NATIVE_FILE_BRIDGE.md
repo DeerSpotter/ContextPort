@@ -24,3 +24,9 @@ The native host retains the runtime callable, so service state persists across i
 ## Device verification
 
 On a physical iPhone, verify authorization, folder selection, list and read responses in the same conversation, denied paths, revocation, and a companion reconnect. A successful IPA build or local sample alone is not evidence of end-to-end chat delivery.
+
+
+## Native connection handshake (no saved chat needed)
+
+Tap the external-drive icon in the bottom ribbon. Connect & Test independently checks native temporary-file write/read, composer readiness, and the embedded MCP sample. The report has a unique ID. Copy it or insert it into an empty ChatGPT composer, then review and send it. This provides a return path even when request marker detection, saved conversation authorization, or automatic composer submission fails. Never equate a local sample pass with end-to-end chat delivery. Persistent file grants still require a saved conversation.
+
