@@ -185,7 +185,8 @@ enum ChatHealth {
         }
     }
 
-    static func scanOnce(_ web: WKWebView, _ profile: String, manual: Bool = true) async -> String {
+    static func scanOnce(_ web: WKWebView, _ profile: String, manual: Bool = true,
+                         onProgress: ((String) -> Void)? = nil) async -> String {
         let started = Date()
         var correlation: String?
         func trace(_ phase: String, _ detail: String, distinct: Bool = false) {
@@ -194,9 +195,19 @@ enum ChatHealth {
                 durationMilliseconds: Date().timeIntervalSince(started) * 1000, distinct: distinct)
         }
         if manual { trace("scan_started", "Manual scan of latest assistant turn.") }
+        if manual && scanning {
+            trace("waiting", "Waiting for the automatic scan to release the executor.")
+            onProgress?("Waiting for the current automatic scan…")
+            for _ in 0..<150 {
+                if !scanning || Task.isCancelled { break }
+                do { try await Task.sleep(nanoseconds: 100_000_000) }
+                catch { return "Command scan cancelled." }
+            }
+        }
+        guard !Task.isCancelled else { return "Command scan cancelled." }
         guard !scanning else {
-            if manual { trace("busy", "Executor already running.") }
-            return "A command scan is already running."
+            if manual { trace("busy", "Executor still busy after bounded wait.") }
+            return "Automatic scan is still busy. Tap Scan Last Command again."
         }
         guard let url = web.url, url.scheme == "https", url.host == "chatgpt.com",
               web.window != nil, !web.isLoading else {
@@ -217,7 +228,9 @@ enum ChatHealth {
             let message: String
             let mappedTurn: ChatGPTLatestTurn?
             if id != nil {
+                onProgress?("Reading current conversation from Save Context transport…")
                 let capture = try await ChatGPTConversationMapCapture.captureLatest(from: web)
+                guard !Task.isCancelled else { return finish("Command scan cancelled.") }
                 trace("capture", "source=\(capture.strategy); latest_role=\(capture.latest?.role ?? "none"); complete=\(capture.latest?.complete ?? false); reason=\(capture.reason)", distinct: !manual)
                 guard let turn = capture.latest, let parsed = mapCommand(turn) else {
                     let reason = capture.latest == nil ? capture.reason :
@@ -273,6 +286,7 @@ enum ChatHealth {
             }
             trace("execution_started", "authorized=\(authorized); operation=\(request.operation)")
             status("Running latest command: " + request.operation)
+            onProgress?("Running " + request.operation + "…")
             var passed = true
             let data: Data
             if request.operation == "diagnostics" {
@@ -322,6 +336,7 @@ enum ChatHealth {
             let report = "GF_COMPLETE\nid=" + request.id +
                 "\nworkspace=contextport\ncapability=local." + request.operation + "\nstate=" +
                 (passed ? "succeeded" : "failed") + "\npolling_required=false\nresult_json:\n" + String(decoding: data, as: UTF8.self)
+            onProgress?("Returning command result to chat…")
             let args: [String: Any] = ["path": path, "message": message, "report": report, "mapVerified": mappedTurn != nil]
             var result = try await web.callAsyncJavaScript(send, arguments: args,
                 in: nil, contentWorld: .page) as? String
@@ -364,7 +379,7 @@ enum ChatHealth {
             return finish("Submission requested, but delivery not verified. Use a new request ID if retrying.")
         } catch {
             trace("failed", DeveloperLiveInterceptorModel.errorIdentity(error))
-            return finish("Scan failed: " + error.localizedDescription)
+            return finish(Task.isCancelled ? "Command scan cancelled." : "Scan failed: " + error.localizedDescription)
         }
     }
 

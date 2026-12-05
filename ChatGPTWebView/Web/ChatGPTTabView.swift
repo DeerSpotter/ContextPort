@@ -8,6 +8,8 @@ struct AIChatTabView: View {
     @EnvironmentObject private var sessionPool: ChatGPTProfileSessionPool
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var actionBridge: ChatActionBridge
+    let isChatActive: Bool
+    @State private var manualScanTask: Task<Void, Never>?
     @AppStorage("device.healthThread") private var healthThread = ""
     @AppStorage("device.nativeFileGrant") private var nativeFileGrant = Data()
     @AppStorage("device.autoStart") private var automaticCompanion = true
@@ -41,8 +43,9 @@ struct AIChatTabView: View {
                 ChatHealth.bind(webViewStore.webView, activeSessionID)
             }
             .task(id: [activeSessionID, healthThread, nativeFileGrant.base64EncodedString(),
-                       String(scenePhase == .active && automaticCompanion)]) {
-                guard scenePhase == .active, automaticCompanion, !healthThread.isEmpty,
+                       String(scenePhase == .active && automaticCompanion && isChatActive && !actionBridge.scanInProgress && !devicePanel)]) {
+                guard scenePhase == .active, automaticCompanion, isChatActive,
+                      !actionBridge.scanInProgress, !devicePanel, !healthThread.isEmpty,
                       provider.id == .chatGPT else { return }
                 await ChatHealth.monitor(webViewStore.webView, activeSessionID)
             }
@@ -57,6 +60,7 @@ struct AIChatTabView: View {
                 syncRibbonReadiness()
             }
             .onChange(of: activeSessionID) { _ in
+                manualScanTask?.cancel()
                 let previousProviderID = lastProviderID
                 let previousProfileID = lastProfileID
                 lastProviderID = provider.id
@@ -71,6 +75,9 @@ struct AIChatTabView: View {
             }
             .onChange(of: actionBridge.actionRequestID) { _ in
                 handleRibbonActionRequest()
+            }
+            .onChange(of: isChatActive) { active in
+                if !active { manualScanTask?.cancel() }
             }
             .onChange(of: appModel.toolDraft) { _ in
                 acceptToolDraft()
@@ -270,15 +277,27 @@ struct AIChatTabView: View {
         case .scanLatestCommand:
             DeveloperLiveInterceptorModel.native("ribbon", "scan_last_command", detail: "User tapped Scan Last Command.", sessionID: activeSessionID)
             guard provider.id == .chatGPT else {
-                appModel.statusMessage = "Command scanning currently supports ChatGPT."
+                actionBridge.scanStatus = "Command scanning currently supports ChatGPT."
+                return
+            }
+            guard !actionBridge.scanInProgress else {
+                actionBridge.scanStatus = "Command scan is in progress…"
                 return
             }
             let web = webViewStore.webView
             let session = activeSessionID
-            appModel.statusMessage = "Scanning the latest assistant message…"
-            Task { @MainActor in
-                let result = await ChatHealth.scanOnce(web, session)
-                if activeSessionID == session { appModel.statusMessage = result }
+            actionBridge.scanInProgress = true
+            actionBridge.scanStatus = "Reading latest assistant response…"
+            manualScanTask = Task { @MainActor in
+                defer {
+                    actionBridge.scanInProgress = false
+                    manualScanTask = nil
+                }
+                let result = await ChatHealth.scanOnce(web, session, onProgress: { message in
+                    actionBridge.scanStatus = message
+                })
+                actionBridge.scanStatus = result
+                appModel.statusMessage = result
             }
         case .connectDevice:
             DeveloperLiveInterceptorModel.native("ribbon", "connect_test", detail: "User opened Connect & Test.", sessionID: activeSessionID)

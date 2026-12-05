@@ -16,6 +16,8 @@ final class ChatActionBridge: ObservableObject {
     @Published private(set) var hasPendingAttachments = false
     @Published private(set) var actionRequestID = UUID()
     private(set) var requestedAction: ChatRibbonAction?
+    @Published var scanStatus = ""
+    @Published var scanInProgress = false
 
     var hasReadyHandoff: Bool {
         hasPendingPasteContext || hasPendingAttachments
@@ -61,7 +63,27 @@ struct RootView: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             ZStack {
-                AIChatTabView(actionBridge: chatActions)
+                AIChatTabView(actionBridge: chatActions,
+                              isChatActive: selectedTab == .assistant && !isShowingSettings && deviceRequest == nil)
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if !chatActions.scanStatus.isEmpty {
+                            HStack(spacing: 8) {
+                                if chatActions.scanInProgress { ProgressView().controlSize(.small) }
+                                Text(chatActions.scanStatus)
+                                    .font(.footnote)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .accessibilityIdentifier("commandScanStatus")
+                                Button {
+                                    chatActions.scanStatus = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                                }
+                                .accessibilityLabel("Dismiss scan status")
+                            }
+                            .padding(8)
+                            .background(.regularMaterial)
+                        }
+                    }
                     .opacity(selectedTab == .assistant ? 1 : 0)
                     .allowsHitTesting(selectedTab == .assistant)
                     .accessibilityHidden(selectedTab != .assistant)
@@ -83,6 +105,8 @@ struct RootView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.bottom, 34)
+            .allowsHitTesting(!isShowingSettings)
+            .accessibilityHidden(isShowingSettings)
 
             if isShowingProfiles {
                 Color.black.opacity(0.001)
@@ -124,15 +148,34 @@ struct RootView: View {
                 provider: providerManager.activeProvider,
                 developerModeEnabled: developerModeEnabled,
                 actionBridge: chatActions,
+                onScan: {
+                    selectedTab = .assistant
+                    isShowingProfiles = false
+                    chatActions.request(.scanLatestCommand)
+                },
                 onProfiles: {
                     isShowingProfiles.toggle()
                 },
                 onSettings: {
                     isShowingProfiles = false
                     isShowingSettings = true
+                    DeveloperLiveInterceptorModel.native("settings", "opened", detail: "Native settings route opened.")
                 }
             )
+            .allowsHitTesting(!isShowingSettings)
+            .accessibilityHidden(isShowingSettings)
             .zIndex(4)
+
+            // Use an explicit native route instead of competing sheet presenters.
+            if isShowingSettings {
+                SettingsView(updateChecker: updateChecker, onDone: {
+                    isShowingSettings = false
+                    DeveloperLiveInterceptorModel.native("settings", "closed", detail: "Native settings route closed.")
+                })
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(uiColor: .systemBackground))
+                .zIndex(5)
+            }
         }
         .task(id: autoStart && companionPhase == .active) {
             if autoStart && companionPhase == .active {
@@ -159,10 +202,6 @@ struct RootView: View {
             if !isEnabled && selectedTab == .developer {
                 selectedTab = .assistant
             }
-        }
-        .sheet(isPresented: $isShowingSettings) {
-            SettingsView(updateChecker: updateChecker)
-                .presentationDetents([.medium, .large])
         }
         .alert(item: $updateChecker.availableUpdate) { update in
             Alert(
@@ -202,6 +241,7 @@ private struct CompactBottomSwitcher: View {
     let provider: AIProvider
     let developerModeEnabled: Bool
     @ObservedObject var actionBridge: ChatActionBridge
+    let onScan: () -> Void
     let onProfiles: () -> Void
     let onSettings: () -> Void
 
@@ -223,7 +263,7 @@ private struct CompactBottomSwitcher: View {
                 selectedTab = .memory
             }
 
-            ChatActionRibbonControl(bridge: actionBridge)
+            ChatActionRibbonControl(bridge: actionBridge, onScan: onScan)
 
             Button {
                 selectedTab = .assistant
@@ -264,6 +304,7 @@ private struct CompactBottomSwitcher: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Settings")
+            .accessibilityIdentifier("contextPortSettings")
         }
         .frame(height: 34)
         .frame(maxWidth: .infinity)
@@ -274,6 +315,7 @@ private struct CompactBottomSwitcher: View {
 
 private struct ChatActionRibbonControl: View {
     @ObservedObject var bridge: ChatActionBridge
+    let onScan: () -> Void
     @State private var pulse = false
 
     var body: some View {
@@ -297,7 +339,7 @@ private struct ChatActionRibbonControl: View {
                     }
 
                     Button {
-                        bridge.request(.scanLatestCommand)
+                        onScan()
                     } label: {
                         Label("Scan Last Command", systemImage: "text.magnifyingglass")
                     }
@@ -538,6 +580,7 @@ private struct CompactTabButton: View {
 
 private struct SettingsView: View {
     @ObservedObject var updateChecker: AppUpdateChecker
+    let onDone: () -> Void
     @EnvironmentObject private var providerManager: AIProviderManager
     @EnvironmentObject private var profileSessionPool: ChatGPTProfileSessionPool
     @EnvironmentObject private var launchSettings: MemoryLaunchSettings
@@ -545,7 +588,6 @@ private struct SettingsView: View {
     @AppStorage(ChatGPTProfileSessionPool.restoreLastChatDefaultsKey) private var restoreLastChatEnabled = true
     @AppStorage("StartChatGPTChatsAsTemporary") private var startChatGPTChatsAsTemporary = true
     @AppStorage("developerModeEnabled") private var developerModeEnabled = false
-    @Environment(\.dismiss) private var dismiss
     @State private var showingRestartNotice = false
 
     private let developerSupportURL = URL(string: "https://buymeacoffee.com/spotterdeer")!
@@ -754,15 +796,12 @@ private struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Done") {
-                        dismiss()
-                    }
+                    Button("Done", action: onDone)
+                        .accessibilityIdentifier("contextPortSettingsDone")
                 }
             }
             .alert("Settings Saved", isPresented: $showingRestartNotice) {
-                Button("Close Settings") {
-                    dismiss()
-                }
+                Button("Close Settings", action: onDone)
                 Button("Keep Adjusting", role: .cancel) {}
             } message: {
                 Text("Fully close ContextPort from the app switcher, then reopen it to test the selected access, follow, rendering, and media controls from a clean start.")

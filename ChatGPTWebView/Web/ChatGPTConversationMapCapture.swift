@@ -29,8 +29,22 @@ enum ChatGPTConversationMapCapture {
               url.port == nil, let id = conversationID(from: url) else {
             throw NativeFileError("A saved ChatGPT conversation is required for provider-map scanning.")
         }
-        let raw = try await callAsyncJavaScript(captureScript,
-            arguments: ["conversationID": id, "latestOnly": true, "expectedPath": url.path], in: webView)
+        let raw: Any = try await withCheckedThrowingContinuation { continuation in
+            // WebKit callbacks can stall during navigation. Release the executor even
+            // if the page never calls back; a late callback cannot resume twice.
+            var finished = false
+            func finish(_ result: Result<Any, Error>) {
+                guard !finished else { return }
+                finished = true
+                continuation.resume(with: result)
+            }
+            webView.callAsyncJavaScript(captureScript,
+                arguments: ["conversationID": id, "latestOnly": true, "expectedPath": url.path],
+                in: nil, in: .page) { result in finish(result) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 14) {
+                finish(.failure(NativeFileError("Latest conversation capture timed out.")))
+            }
+        }
         guard webView.url == url, let json = raw as? String else {
             throw NativeFileError("Conversation changed or provider capture returned no payload.")
         }
@@ -208,7 +222,7 @@ enum ChatGPTConversationMapCapture {
       });
       const fetchJSONURL = async (url, authorization = null) => {
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 15000);
+        const timeout = setTimeout(() => controller.abort(), latestOnly ? 4000 : 15000);
         try {
           const headers = { Accept: 'application/json' };
           if (authorization) headers.Authorization = `Bearer ${authorization}`;
