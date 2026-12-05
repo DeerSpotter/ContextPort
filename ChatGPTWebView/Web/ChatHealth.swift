@@ -136,6 +136,40 @@ enum ChatHealth {
         let params: ContextPortNativeFiles.Parameters
     }
 
+    // Parse the latest provider-identified assistant turn, never arbitrary page text.
+    private static func mapCommand(_ turn: ChatGPTLatestTurn) -> String? {
+        guard turn.role == "assistant", turn.complete, !turn.id.isEmpty else { return nil }
+        let text = turn.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let markers = [("[[CP_REQUEST]]", "[[/CP_REQUEST]]"), ("[[GFTASK]]", "[[/GFTASK]]")]
+        let starts = markers.compactMap { marker -> (Range<String.Index>, String)? in
+            guard let range = text.range(of: marker.0, options: .backwards) else { return nil }
+            return (range, marker.1)
+        }
+        guard let last = starts.max(by: { $0.0.lowerBound < $1.0.lowerBound }) else {
+            if text.split(separator: "\n").last?.trimmingCharacters(in: .whitespacesAndNewlines) == "CONTEXTPORT_HEALTH_REQUEST" {
+                let value: [String: Any] = ["id": turn.id, "operation": "diagnostics", "params": [:] as [String: Any]]
+                if let data = try? JSONSerialization.data(withJSONObject: value) {
+                    return String(decoding: data, as: UTF8.self)
+                }
+            }
+            return nil
+        }
+        guard let close = text.range(of: last.1, range: last.0.upperBound..<text.endIndex) else { return nil }
+        let suffix = text[close.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        // DIL escape wrapper and fenced code are permitted presentation delimiters only.
+        guard suffix.isEmpty || suffix == "</escape>" || suffix == "```" ||
+              suffix == "</escape>\n```" else { return nil }
+        let body = Data(text[last.0.upperBound..<close.lowerBound].utf8)
+        guard let value = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              value["workspace"] as? String == "contextport",
+              let id = value["id"] as? String, let operation = value["operation"] as? String,
+              let params = value["params"] as? [String: Any],
+              Set(params.keys).isSubset(of: ["path", "offset", "limit"]),
+              let data = try? JSONSerialization.data(withJSONObject: ["id": id, "operation": operation, "params": params], options: [.sortedKeys])
+        else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     // One executor for manual scans and foreground monitoring. Never replay chat history.
     private static var scanning = false
     private static var lastManualRequest: String?
@@ -146,7 +180,8 @@ enum ChatHealth {
                web.window != nil, !web.isLoading {
                 _ = await scanOnce(web, profile, manual: false)
             }
-            do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
+            // A bounded provider read costs more than the old DOM-only poll.
+            do { try await Task.sleep(nanoseconds: 8_000_000_000) } catch { return }
         }
     }
 
@@ -179,16 +214,33 @@ enum ChatHealth {
         }
         let path = url.path
         do {
-            let raw = try await web.callAsyncJavaScript(probe, arguments: ["path": path],
-                in: nil, contentWorld: .page) as? String
-            guard let raw, let probeEnvelope = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
-                  let reason = probeEnvelope["reason"] as? String else {
-                trace("probe_invalid", "WebView returned no valid probe envelope.", distinct: !manual)
-                return finish("No valid command scan response from WebView.")
-            }
-            guard let message = probeEnvelope["message"] as? String, !message.isEmpty else {
-                trace("probe_empty", reason, distinct: !manual)
-                return finish("No new command: " + reason)
+            let message: String
+            let mappedTurn: ChatGPTLatestTurn?
+            if id != nil {
+                let capture = try await ChatGPTConversationMapCapture.captureLatest(from: web)
+                trace("capture", "source=\(capture.strategy); latest_role=\(capture.latest?.role ?? "none"); complete=\(capture.latest?.complete ?? false); reason=\(capture.reason)", distinct: !manual)
+                guard let turn = capture.latest, let parsed = mapCommand(turn) else {
+                    let reason = capture.latest == nil ? capture.reason :
+                        capture.latest?.role != "assistant" ? "Latest turn is not an assistant response" :
+                        capture.latest?.complete != true ? "Latest assistant turn is not finished" :
+                        "Latest assistant turn contains no valid final command"
+                    trace("probe_empty", reason, distinct: !manual)
+                    return finish("No new command: " + reason)
+                }
+                mappedTurn = turn
+                message = parsed
+            } else {
+                // Temporary Chat has no saved conversation map; retain explicit DOM
+                // diagnostics only, with the original conversation permission rules.
+                let raw = try await web.callAsyncJavaScript(probe, arguments: ["path": path],
+                    in: nil, contentWorld: .page) as? String
+                guard let raw, let envelope = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+                      let parsed = envelope["message"] as? String, !parsed.isEmpty else {
+                    trace("probe_empty", "Temporary-chat DOM command unavailable.", distinct: !manual)
+                    return finish("No new command in Temporary Chat.")
+                }
+                mappedTurn = nil
+                message = parsed
             }
             guard let request = try? JSONDecoder().decode(Request.self, from: Data(message.utf8)),
                   request.id.range(of: #"^[A-Za-z0-9._-]{1,96}$"#, options: .regularExpression) != nil,
@@ -256,20 +308,30 @@ enum ChatHealth {
                 }
             }
             trace("execution_finished", "success=\(passed); result_bytes=\(data.count)")
-            guard stillAllowed() else {
+            func verifyLatest() async throws -> Bool {
+                guard let mappedTurn else { return stillAllowed() }
+                let fresh = try await ChatGPTConversationMapCapture.captureLatest(from: web)
+                let same = fresh.latest == mappedTurn && stillAllowed()
+                trace("revalidation", "latest_turn_unchanged=\(same)")
+                return same
+            }
+            guard try await verifyLatest(), stillAllowed() else {
                 trace("cancelled", "Conversation or permissions changed before composer insertion.")
                 return finish("Command cancelled: conversation or permissions changed.")
             }
             let report = "GF_COMPLETE\nid=" + request.id +
                 "\nworkspace=contextport\ncapability=local." + request.operation + "\nstate=" +
                 (passed ? "succeeded" : "failed") + "\npolling_required=false\nresult_json:\n" + String(decoding: data, as: UTF8.self)
-            let args = ["path": path, "message": message, "report": report]
+            let args: [String: Any] = ["path": path, "message": message, "report": report, "mapVerified": mappedTurn != nil]
             var result = try await web.callAsyncJavaScript(send, arguments: args,
                 in: nil, contentWorld: .page) as? String
             trace("composer_insert", result ?? "No insertion result.")
             if result == "inserted" {
                 try await Task.sleep(nanoseconds: 350_000_000)
-                guard stillAllowed() else { return finish("Command cancelled: conversation or permissions changed.") }
+                guard try await verifyLatest(), stillAllowed() else {
+                    trace("cancelled", "Latest turn or permissions changed before submission; review draft.")
+                    return finish("Command cancelled before submission; review the draft.")
+                }
                 result = try await web.callAsyncJavaScript(submit, arguments: args,
                     in: nil, contentWorld: .page) as? String
             }
@@ -282,11 +344,17 @@ enum ChatHealth {
             } else {
                 lastManualRequest = requestKey
             }
-            for _ in 0..<10 {
-                try await Task.sleep(nanoseconds: 500_000_000)
+            for _ in 0..<(mappedTurn == nil ? 10 : 3) {
+                try await Task.sleep(nanoseconds: mappedTurn == nil ? 500_000_000 : 1_500_000_000)
                 guard stillAllowed() else { break }
-                let delivered = (try await web.callAsyncJavaScript(confirm,
-                    arguments: ["path": path, "report": report], in: nil, contentWorld: .page) as? Bool) == true
+                let delivered: Bool
+                if mappedTurn != nil {
+                    let fresh = try await ChatGPTConversationMapCapture.captureLatest(from: web)
+                    delivered = fresh.latestUser?.content == report.trimmingCharacters(in: .whitespacesAndNewlines)
+                } else {
+                    delivered = (try await web.callAsyncJavaScript(confirm,
+                        arguments: ["path": path, "report": report], in: nil, contentWorld: .page) as? Bool) == true
+                }
                 if delivered {
                     trace("delivery_confirmed", "Matching result visible in user message.")
                     return finish("Latest command result delivered: " + request.operation)
@@ -436,7 +504,10 @@ enum ChatHealth {
     const editor = findEditor();
     const form = scopeFor(editor);
     function clearToSend() {
-      return requestID() === message && editor && editor.isConnected && !hasAttachments(form);
+      const routeReady = location.origin === 'https://chatgpt.com' && location.pathname === path &&
+        document.visibilityState === 'visible' && !document.querySelector('[data-testid="stop-button"]');
+      return routeReady && (mapVerified === true || requestID() === message) &&
+        editor && editor.isConnected && !hasAttachments(form);
     }
     """
     static let send = composer + """

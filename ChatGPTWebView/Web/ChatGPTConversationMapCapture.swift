@@ -6,8 +6,37 @@ struct ChatGPTConversationMapCaptureResult {
     let isConversationRoute: Bool
 }
 
+struct ChatGPTLatestTurn: Decodable, Equatable {
+    let id: String
+    let role: String
+    let content: String
+    let complete: Bool
+}
+
+struct ChatGPTLatestCapture: Decodable {
+    let latest: ChatGPTLatestTurn?
+    let latestUser: ChatGPTLatestTurn?
+    let reason: String
+    let strategy: String
+}
+
 @MainActor
 enum ChatGPTConversationMapCapture {
+    // Same provider transport and active-branch decoder as Save Context, but
+    // return only the newest visible turn and newest user turn for confirmation.
+    static func captureLatest(from webView: WKWebView) async throws -> ChatGPTLatestCapture {
+        guard let url = webView.url, url.scheme == "https", url.host == "chatgpt.com",
+              url.port == nil, let id = conversationID(from: url) else {
+            throw NativeFileError("A saved ChatGPT conversation is required for provider-map scanning.")
+        }
+        let raw = try await callAsyncJavaScript(captureScript,
+            arguments: ["conversationID": id, "latestOnly": true, "expectedPath": url.path], in: webView)
+        guard webView.url == url, let json = raw as? String else {
+            throw NativeFileError("Conversation changed or provider capture returned no payload.")
+        }
+        return try JSONDecoder().decode(ChatGPTLatestCapture.self, from: Data(json.utf8))
+    }
+
     static func capture(from webView: WKWebView) async throws -> ChatGPTConversationMapCaptureResult {
         guard let url = webView.url,
               let conversationID = conversationID(from: url) else {
@@ -19,7 +48,7 @@ enum ChatGPTConversationMapCapture {
 
         let value = try await callAsyncJavaScript(
             captureScript,
-            arguments: ["conversationID": conversationID],
+            arguments: ["conversationID": conversationID, "latestOnly": false, "expectedPath": url.path],
             in: webView
         )
         return ChatGPTConversationMapCaptureResult(
@@ -102,7 +131,7 @@ enum ChatGPTConversationMapCapture {
         if (type.includes('video')) return '[video]';
         return '';
       };
-      const visibleTurn = message => {
+      const visibleRole = message => {
         if (!message || typeof message !== 'object') return null;
         const role = String(message.author?.role || '').toLowerCase();
         if (role !== 'user' && role !== 'assistant') return null;
@@ -116,6 +145,11 @@ enum ChatGPTConversationMapCapture {
           if (recipient && recipient !== 'all') return null;
           if (metadata.reasoning_status != null) return null;
         }
+        return role;
+      };
+      const visibleTurn = message => {
+        const role = visibleRole(message);
+        if (!role) return null;
         const contentType = String(message.content?.content_type || '').toLowerCase();
         const parts = Array.isArray(message.content?.parts) ? message.content.parts : [];
         const renderedParts = parts.map(renderPart).filter(Boolean);
@@ -139,6 +173,29 @@ enum ChatGPTConversationMapCapture {
         }
         return turns;
       };
+      const latestProjection = (messages, strategy) => {
+        const newest = messages.slice().reverse().find(message => visibleRole(message));
+        const newestUser = messages.slice().reverse().find(message => visibleRole(message) === 'user');
+        // Do not skip an unfinished/empty newest assistant turn to run an older command.
+        const project = message => {
+          if (!message) return null;
+          const turn = visibleTurn(message);
+          return {
+            id: String(message.id || ''),
+            role: visibleRole(message),
+            content: turn?.content || '',
+            complete: message.author?.role === 'user' ||
+              message.status === 'finished_successfully' || message.end_turn === true
+          };
+        };
+        const latest = project(newest);
+        return JSON.stringify({latest, latestUser: project(newestUser),
+          reason: latest ? 'latest_turn_available' : 'No visible active-branch turn found', strategy});
+      };
+      const latestFailure = (reason, strategy = 'chatgpt-provider-map-unavailable') =>
+        JSON.stringify({latest:null,latestUser:null,reason,strategy});
+      if (latestOnly && (location.origin !== 'https://chatgpt.com' || location.pathname !== expectedPath))
+        return latestFailure('Conversation changed');
       const hasBothRoles = turns => turns.some(turn => turn.role === 'user')
         && turns.some(turn => turn.role === 'assistant');
       const payload = (title, turns, strategy, matchedCanaries, error = null) => JSON.stringify({
@@ -185,11 +242,13 @@ enum ChatGPTConversationMapCapture {
 
       const encodedConversationID = encodeURIComponent(String(conversationID || ''));
       if (!encodedConversationID) {
-        return payload('ChatGPT Conversation', [], 'chatgpt-map-route-invalid', [], 'chatgpt-map-unavailable');
+        return latestOnly ? latestFailure('Invalid conversation route') :
+          payload('ChatGPT Conversation', [], 'chatgpt-map-route-invalid', [], 'chatgpt-map-unavailable');
       }
 
-      const firstPage = await fetchJSON(`/conversations/${encodedConversationID}?num_turns=100`);
+      const firstPage = await fetchJSON(`/conversations/${encodedConversationID}?num_turns=${latestOnly ? 4 : 100}`);
       if (firstPage && Array.isArray(firstPage.messages)) {
+        if (latestOnly) return latestProjection(firstPage.messages, 'chatgpt-paginated-latest-turn');
         const pages = [firstPage.messages];
         const seenCursors = new Set();
         let pageInfo = firstPage.page_info || null;
@@ -228,6 +287,23 @@ enum ChatGPTConversationMapCapture {
 
       const conversation = await fetchJSON(`/conversation/${encodedConversationID}`);
       if (conversation && conversation.mapping && typeof conversation.mapping === 'object' && conversation.current_node) {
+        if (latestOnly) {
+          const recent = [];
+          const seen = new Set();
+          let cursor = String(conversation.current_node);
+          // Only walk the leaf until the newest visible turn and latest user turn are known.
+          for (let i = 0; cursor && i < 64; i++) {
+            if (seen.has(cursor) || !conversation.mapping[cursor])
+              return latestFailure('Invalid active branch', 'chatgpt-mapping-latest-turn');
+            seen.add(cursor);
+            const node = conversation.mapping[cursor];
+            if (node.message && visibleRole(node.message)) recent.push(node.message);
+            if (recent.length && recent.some(message => visibleRole(message) === 'user'))
+              return latestProjection(recent.reverse(), 'chatgpt-mapping-latest-turn');
+            cursor = String(node.parent || '');
+          }
+          return latestFailure('Unable to verify newest active-branch turns', 'chatgpt-mapping-latest-turn');
+        }
         const activeBranchLeafToRoot = [];
         const seenNodeIDs = new Set();
         let nodeID = String(conversation.current_node || '');
@@ -261,7 +337,8 @@ enum ChatGPTConversationMapCapture {
         return payload(conversation.title, [], 'chatgpt-mapping-current-node', ['chatgpt-active-branch', 'chatgpt-provider-transport'], 'chatgpt-map-incomplete');
       }
 
-      return payload(titleFromDocument(), [], 'chatgpt-provider-map-unavailable', [], 'chatgpt-map-unavailable');
+      return latestOnly ? latestFailure('Provider conversation transport unavailable') :
+        payload(titleFromDocument(), [], 'chatgpt-provider-map-unavailable', [], 'chatgpt-map-unavailable');
     })();
     """#
 }
