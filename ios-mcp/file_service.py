@@ -41,12 +41,16 @@ TOOLS = [
 ]
 
 
-def components(path):
+def components(path, *, platform=sys.platform):
     if not isinstance(path, str) or not path.startswith("/"):
         raise ValueError("Expected an absolute path")
     parts = path[1:].split("/")
     if any(part in ("", ".", "..") or "\0" in part for part in parts):
         raise ValueError("Expected a canonical path below the filesystem root")
+    # iOS exposes /var through a system alias. Normalize both grants and
+    # requests before matching, without following any user-controlled links.
+    if parts[0] == "var" and platform in ("ios", "darwin"):
+        parts.insert(0, "private")
     return tuple(parts)
 
 
@@ -161,7 +165,12 @@ def create_server(token, path):
     if len(token) < 32:
         raise ValueError("Use a random token of at least 32 characters")
     with open(path, encoding="utf-8") as config:
-        grants = {components(path): access for path, access in json.load(config).items()}
+        grants = {}
+        for name, access in json.load(config).items():
+            scope = components(name)
+            if scope in grants and grants[scope] != access:
+                raise ValueError("Conflicting permissions for the same file or directory")
+            grants[scope] = access
     if any(access not in ("read", "read-write") for access in grants.values()):
         raise ValueError("Unknown grant mode")
     server = HTTPServer(("127.0.0.1", 8091), Handler)
