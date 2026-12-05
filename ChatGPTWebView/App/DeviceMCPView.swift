@@ -70,7 +70,16 @@ struct DeviceMCPView: View {
                 Text("The service stays on this iPhone. Chat access uses the request/result bridge, not a native provider MCP connector.")
             }
             Section("Automatic ChatGPT reports") {
-                Text("Allow the current saved ChatGPT conversation to request and automatically send app build, sample read status and download counts while open. Any assistant reply ending with CONTEXTPORT_HEALTH_REQUEST can trigger this. Keep automatic startup on.")
+                Text("Authorize this saved ChatGPT conversation once. While open, a Greyframe GFTASK can automatically request the fixed diagnostic report and receive GF_COMPLETE with the matching request ID. Private files still require review. Keep automatic startup on.")
+                Button("Prepare bridge instructions for chat") {
+                    appModel.toolDraft = """
+                    ContextPort uses the Greyframe browser bridge. For local diagnostics, end your reply with:
+                    [[GFTASK]]
+                    {"id":"unique-request-id","workspace":"contextport","operation":"diagnostics","params":{}}
+                    [[/GFTASK]]
+                    Choose a new request ID each time. Wait for GF_COMPLETE with the matching ID before claiming a connection. A local MCP pass is not native provider MCP access. Do not request secrets.
+                    """
+                }.disabled(appModel.toolDraft != nil)
                 Button("Allow automatic reports in current chat") {
                     NotificationCenter.default.post(name: ChatHealth.authorize, object: nil)
                 }.disabled(!autoStart)
