@@ -29,6 +29,7 @@ struct ContextPortToolsView: View {
 
     var body: some View {
         Form {
+            NavigationLink("Local Updates & Tools") { LocalToolsView() }
             Section("Tasks") {
                 NavigationLink("Run and Track Tasks") { ToolJobsView() }
             }

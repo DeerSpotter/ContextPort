@@ -18,6 +18,8 @@ targets:
     sources:
       - path: ChatGPTWebView
       - path: AppMemory
+      - path: ios-mcp/runtime_tools.py
+        buildPhase: resources
       - path: ios-mcp/file_service.py
         buildPhase: resources
     dependencies:

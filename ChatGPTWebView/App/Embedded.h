@@ -1,2 +1,4 @@
 #import <Foundation/Foundation.h>
-NSString * _Nullable CPStart(NSString * _Nonnull script, NSString * _Nonnull token, NSString * _Nonnull grants);
+NS_ASSUME_NONNULL_BEGIN
+NSDictionary<NSString *, NSString *> *CPInvoke(NSString *source, NSString *mode, NSString *value, NSString *grants);
+NS_ASSUME_NONNULL_END

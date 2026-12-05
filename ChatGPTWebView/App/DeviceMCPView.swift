@@ -13,6 +13,7 @@ struct DeviceMCPView: View {
 
     var body: some View {
         Form {
+            NavigationLink("Local Updates & Tools") { LocalToolsView() }
             Section("Chat access") {
                 ForEach(ChatDeviceRequest.tools, id: \.self) { tool in
                     NavigationLink(tool.capitalized) {
@@ -221,7 +222,7 @@ private struct DeviceMCPError: LocalizedError {
 
 
 enum DeviceMCPLauncher {
-    private static let queue = DispatchQueue(label: "ContextPort.Python")
+    static let queue = DispatchQueue(label: "ContextPort.Python")
     private static var running: (token: String, testPath: String)?
 
     static func diagnostics() -> String {
@@ -265,7 +266,8 @@ enum DeviceMCPLauncher {
             String(format: "%02x", UInt8.random(in: .min ... .max, using: &generator))
         }.joined()
 
-        if let error = CPStart(script, token, grants.path(percentEncoded: false)) {
+        let source = try LocalTools.load().active["file_service.py"] ?? String(contentsOfFile: script, encoding: .utf8)
+        if let error = CPInvoke(source, "service", token, grants.path(percentEncoded: false))["error"] {
             throw DeviceMCPError(message: error)
         }
         let session = (token, sample.path(percentEncoded: false))

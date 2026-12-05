@@ -551,7 +551,14 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
     var logoutDetectedHandler: (() -> Void)?
     var providerAuthenticationDidCompleteHandler: (() -> Void)?
 
-    private static let downloadExtensions: Set<String> = [
+    private static var downloadExtensions: Set<String> {
+        let extra = UserDefaults.standard.string(forKey: "ExtraDownloadExtensions") ?? ""
+        return defaultDownloadExtensions.union(extra.lowercased().split(separator: ",").map {
+            String($0).trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        }.filter { !$0.isEmpty })
+    }
+
+    private static let defaultDownloadExtensions: Set<String> = [
         "ipa", "zip", "gz", "7z", "tar", "pdf", "ppt", "pptx", "pps", "ppsx",
         "doc", "docx", "xls", "xlsx", "csv", "txt", "md", "deb", "json", "py", "swift", "sh", "rar"
     ]
