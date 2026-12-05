@@ -208,17 +208,27 @@ private struct DeviceMCPError: LocalizedError {
 
 
 private enum DeviceMCPLauncher {
-    static let installations = [
-        ("/var/jb/usr/bin/python3", "/var/jb/usr/share/contextport-ios-mcp/file_service.py"),
-        ("/usr/bin/python3", "/usr/share/contextport-ios-mcp/file_service.py")
+    private static let interpreters = [
+        "/var/jb/usr/local/bin/python3.14",
+        "/var/jb/usr/bin/python3",
+        "/usr/bin/python3"
     ]
+
+    private static var scripts: [String] {
+        var paths = [
+            "/var/jb/usr/share/contextport-ios-mcp/file_service.py",
+            "/usr/share/contextport-ios-mcp/file_service.py"
+        ]
+        if let bundled = Bundle.main.path(forResource: "file_service", ofType: "py") {
+            paths.insert(bundled, at: 0)
+        }
+        return paths
+    }
 
     static func diagnostics() -> String {
         var lines = [ProcessInfo.processInfo.operatingSystemVersionString, "Effective UID: \(geteuid())"]
-        for (python, script) in installations {
-            lines.append(check(python, mode: X_OK))
-            lines.append(check(script, mode: R_OK))
-        }
+        lines.append(contentsOf: interpreters.map { check($0, mode: X_OK) })
+        lines.append(contentsOf: scripts.map { check($0, mode: R_OK) })
         return lines.joined(separator: "\n")
     }
 
@@ -233,9 +243,8 @@ private enum DeviceMCPLauncher {
 
     static func start() throws -> (token: String, testPath: String) {
         let files = FileManager.default
-        guard let (python, script) = installations.first(where: {
-            files.isExecutableFile(atPath: $0.0) && files.isReadableFile(atPath: $0.1)
-        }) else {
+        guard let python = interpreters.first(where: { files.isExecutableFile(atPath: $0) }),
+              let script = scripts.first(where: { files.isReadableFile(atPath: $0) }) else {
             throw DeviceMCPError(message: diagnostics())
         }
 
