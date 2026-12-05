@@ -701,7 +701,7 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
     func webView(_ webView: WKWebView,
                  decidePolicyFor navigationResponse: WKNavigationResponse,
                  decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-        guard navigationResponse.isForMainFrame, !isAuthPopup(webView) else {
+        guard !isAuthPopup(webView) else {
             decisionHandler(.allow)
             return
         }
@@ -712,7 +712,8 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
         let filename = response.suggestedFilename ?? ""
         let fileExtension = (filename as NSString).pathExtension.lowercased()
         let isFile = Self.downloadExtensions.contains(fileExtension)
-        decisionHandler(isAttachment || isFile || !navigationResponse.canShowMIMEType ? .download : .allow)
+        let mainFrameFile = navigationResponse.isForMainFrame && (isFile || !navigationResponse.canShowMIMEType)
+        decisionHandler(isAttachment || mainFrameFile ? .download : .allow)
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
@@ -727,6 +728,13 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
                   decideDestinationUsing response: URLResponse,
                   suggestedFilename: String,
                   completionHandler: @escaping (URL?) -> Void) {
+        if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+            completionHandler(nil)
+            let message = "The file request returned HTTP \(http.statusCode). Try a fresh download link."
+            showDownloadError(NSError(domain: "ContextPort.Download", code: http.statusCode,
+                                      userInfo: [NSLocalizedDescriptionKey: message]))
+            return
+        }
         let invalidCharacters = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:"))
         var name = suggestedFilename.components(separatedBy: invalidCharacters).joined(separator: "_")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -814,6 +822,28 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
     }
 
     func webView(_ webView: WKWebView,
+                 contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
+                 completionHandler: @escaping (UIContextMenuConfiguration?) -> Void) {
+        guard !isAuthPopup(webView), let url = elementInfo.linkURL,
+              url.scheme?.lowercased() == "https" else {
+            completionHandler(UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { actions in
+                UIMenu(children: actions)
+            })
+            return
+        }
+
+        completionHandler(UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self, weak webView] actions in
+            let save = UIAction(title: "Download to Files", image: UIImage(systemName: "arrow.down.circle")) { _ in
+                guard let self, let webView else { return }
+                webView.startDownload(using: URLRequest(url: url)) { download in
+                    download.delegate = self
+                }
+            }
+            return UIMenu(children: [save] + actions)
+        })
+    }
+
+    func webView(_ webView: WKWebView,
                  createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction,
                  windowFeatures: WKWindowFeatures) -> WKWebView? {
@@ -826,13 +856,13 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
         // The Google -> xAI -> Grok cookie bridge must remain in one browsing context.
         if provider.id == .grok, isAllowedInsideWebView(url: url) {
             updateGrokAuthState(for: url)
-            webView.load(URLRequest(url: url))
+            webView.load(navigationAction.request)
             return nil
         }
 
         // Claude keeps its dedicated auth popup flow.
         if isAuthPopup(webView) {
-            webView.load(URLRequest(url: url))
+            webView.load(navigationAction.request)
             return nil
         }
 
@@ -841,7 +871,7 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
         }
 
         if isAllowedInsideWebView(url: url) {
-            webView.load(URLRequest(url: url))
+            webView.load(navigationAction.request)
         } else if shouldOpenExternally(url: url, navigationAction: navigationAction) {
             openExternally(url)
         }
