@@ -4,6 +4,7 @@ import SwiftUI
 import UIKit
 
 struct DeviceMCPView: View {
+    @EnvironmentObject private var appModel: AppModel
     @State private var token = ""
     @State private var path = ""
     @State private var status = ""
@@ -44,6 +45,8 @@ struct DeviceMCPView: View {
                     Text(fileText.isEmpty ? "(Empty file)" : fileText)
                         .font(.system(.footnote, design: .monospaced))
                         .textSelection(.enabled)
+                    Button("Prepare for Chat") { appModel.toolDraft = fileText }
+                        .disabled(fileText.isEmpty || appModel.toolDraft != nil)
                     Button("Copy for Chat") {
                         UIPasteboard.general.string = fileText
                         status = "Copied. Paste into your chat to share it."
