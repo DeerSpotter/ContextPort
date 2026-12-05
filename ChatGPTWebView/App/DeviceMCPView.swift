@@ -13,6 +13,16 @@ struct DeviceMCPView: View {
 
     var body: some View {
         Form {
+            Section("Chat access") {
+                ForEach(ChatDeviceRequest.tools, id: \.self) { tool in
+                    NavigationLink(tool.capitalized) {
+                        ChatDeviceReview(request: ChatDeviceRequest(tool: tool))
+                    }
+                }
+                Button("Prepare tool instructions for chat") {
+                    appModel.toolDraft = "For device requests, offer a clickable Markdown link to https://contextport.invalid/TOOL replacing TOOL with diagnostics, downloads, jobs, id, pwd, read or write. I approve locally and send results back. Read and write use my Files selection. For write, provide the text separately. Never put secrets in links."
+                }.disabled(appModel.toolDraft != nil)
+            }
             Section("Troubleshooting") {
                 NavigationLink("Device Console") {
                     DeviceConsole()
@@ -108,7 +118,7 @@ struct DeviceMCPView: View {
     }
 }
 
-private final class DeviceMCPClient: NSObject, URLSessionTaskDelegate {
+final class DeviceMCPClient: NSObject, URLSessionTaskDelegate {
     private let token: String
     private static let protocolVersion = "2025-11-25"
     private static let endpoint = URL(string: "http://127.0.0.1:8091/mcp")!
@@ -210,7 +220,7 @@ private struct DeviceMCPError: LocalizedError {
 }
 
 
-private enum DeviceMCPLauncher {
+enum DeviceMCPLauncher {
     private static let queue = DispatchQueue(label: "ContextPort.Python")
     private static var running: (token: String, testPath: String)?
 

@@ -51,6 +51,7 @@ struct RootView: View {
     @StateObject private var chatActions = ChatActionBridge()
     @State private var selectedTab: AppTab = .assistant
     @State private var isShowingProfiles = false
+    @State private var deviceRequest: ChatDeviceRequest?
     @State private var isShowingSettings = false
 
     var body: some View {
@@ -128,6 +129,13 @@ struct RootView: View {
                 }
             )
             .zIndex(4)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ChatDeviceRequest.notification)) { event in
+            guard deviceRequest == nil else { return }
+            deviceRequest = event.object as? ChatDeviceRequest
+        }
+        .sheet(item: $deviceRequest) { request in
+            ChatDeviceReview(request: request).environmentObject(appModel)
         }
         .onChange(of: appModel.toolDraft) { draft in
             guard draft != nil else { return }

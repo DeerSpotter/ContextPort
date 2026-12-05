@@ -650,6 +650,16 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
             return
         }
 
+        if url.host?.lowercased() == "contextport.invalid" {
+            decisionHandler(.cancel)
+            if !isAuthPopup(webView), webView === mainWebView,
+               navigationAction.sourceFrame.isMainFrame,
+               navigationAction.navigationType == .linkActivated,
+               let request = ChatDeviceRequest(url) {
+                NotificationCenter.default.post(name: ChatDeviceRequest.notification, object: request)
+            }
+            return
+        }
         if !isAuthPopup(webView), Self.requestsDownload(navigationAction, url: url) {
             if navigationAction.targetFrame == nil {
                 // A new window has no navigation delegate to receive the download.
@@ -756,6 +766,7 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let destination = folder.appendingPathComponent(name, isDirectory: false)
+            ChatDeviceRequest.record("Started saving " + name)
             downloadDestinations[download] = destination
             completionHandler(destination)
         } catch {
@@ -775,6 +786,7 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
             let folder = documents.appendingPathComponent("Downloads", isDirectory: true)
             try files.createDirectory(at: folder, withIntermediateDirectories: true)
             let savedFile = try moveDownload(temporaryFile, to: folder)
+            ChatDeviceRequest.record("Saved " + savedFile.lastPathComponent)
             showSavedDownload(savedFile)
         } catch {
             showDownloadError(error)
@@ -825,6 +837,7 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
     }
 
     private func showDownloadError(_ error: Error) {
+        ChatDeviceRequest.record("Failed: " + (error as NSError).domain + " " + String((error as NSError).code))
         let alert = UIAlertController(title: "Download failed", message: error.localizedDescription,
                                       preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Back to Chat", style: .cancel))
