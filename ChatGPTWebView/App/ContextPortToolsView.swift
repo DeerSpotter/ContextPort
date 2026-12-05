@@ -29,6 +29,9 @@ struct ContextPortToolsView: View {
 
     var body: some View {
         Form {
+            Section("Tasks") {
+                NavigationLink("Run and Track Tasks") { ToolJobsView() }
+            }
             Section("Device") {
                 NavigationLink("Device MCP and Console") { DeviceMCPView() }
             }
