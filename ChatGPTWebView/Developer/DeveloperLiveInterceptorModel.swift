@@ -81,10 +81,15 @@ final class DeveloperLiveInterceptorModel: ObservableObject {
                        durationMilliseconds: Double? = nil, distinct: Bool = false) {
         guard let capture = activeCapture, capture.isCapturing else { return }
         let session = sessionID.flatMap { id in capture.sessions.first(where: { $0.id == id }) }
-        let key = (sessionID ?? "app") + "|" + component + "|" + phase
+        let key = (sessionID ?? "app") + "|" + component + "|" + phase + "|" + (requestID ?? "")
         let bounded = String(detail.prefix(1200))
         if distinct && capture.lastNativeState[key] == bounded { return }
-        capture.lastNativeState[key] = bounded
+        if distinct {
+            if capture.lastNativeState.count >= Self.maximumEvents {
+                capture.lastNativeState.removeAll(keepingCapacity: true)
+            }
+            capture.lastNativeState[key] = bounded
+        }
         let correlation = requestID.map { "request_id=\($0); " } ?? ""
         capture.append([DeveloperLiveNetworkEvent(
             id: "native::" + UUID().uuidString,

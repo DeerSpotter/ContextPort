@@ -84,18 +84,32 @@ enum ChatHealth {
 
     static func sendManualReport(_ report: String, in web: WKWebView,
                                  expectedURL: URL) async -> ManualDelivery {
+        let rawID = report.split(separator: "\n").dropFirst().first.map(String.init) ?? ""
+        let requestID = rawID.hasPrefix("id=") ? UUID(uuidString: String(rawID.dropFirst(3)))?.uuidString : nil
+        func trace(_ phase: String, _ detail: String) {
+            DeveloperLiveInterceptorModel.native("manual_delivery", phase, detail: detail, requestID: requestID)
+        }
+        trace("started", "User requested diagnostic report delivery.")
         guard report.hasPrefix("CONTEXTPORT_DEVICE_REPORT\n"), expectedURL.scheme == "https",
               expectedURL.host == "chatgpt.com", web.url == expectedURL,
-              !web.isLoading else { return .unavailable }
+              !web.isLoading else {
+            trace("unavailable", "WebView is loading, unsupported, or changed URL.")
+            return .unavailable
+        }
         let args = ["report": report, "expectedURL": expectedURL.absoluteString]
         do {
             let inserted = (try await web.callAsyncJavaScript(manualInsert, arguments: args,
                 in: nil, contentWorld: .page) as? Bool) == true
+            trace("composer_insert", "inserted=\(inserted)")
             guard inserted else { return .unavailable }
             try await Task.sleep(nanoseconds: 450_000_000)
-            guard !Task.isCancelled, web.url == expectedURL else { return .draftReady }
+            guard !Task.isCancelled, web.url == expectedURL else {
+                trace("cancelled", "URL changed or task cancelled after insertion.")
+                return .draftReady
+            }
             let clicked = (try await web.callAsyncJavaScript(manualSubmit, arguments: args,
                 in: nil, contentWorld: .page) as? Bool) == true
+            trace("composer_submit", "clicked=\(clicked)")
             guard clicked else { return .draftReady }
             // A new chat may acquire its permanent URL when the first message is sent.
             for _ in 0..<12 {
@@ -103,10 +117,17 @@ enum ChatHealth {
                 guard !Task.isCancelled, web.url?.host == "chatgpt.com" else { break }
                 let delivered = (try await web.callAsyncJavaScript(manualConfirm,
                     arguments: ["report": report], in: nil, contentWorld: .page) as? Bool) == true
-                if delivered { return .delivered }
+                if delivered {
+                    trace("delivery_confirmed", "Matching diagnostic report visible in chat.")
+                    return .delivered
+                }
             }
+            trace("delivery_unverified", "Matching report not visible after submission.")
             return .submittedUnverified
-        } catch { return .submittedUnverified }
+        } catch {
+            trace("failed", DeveloperLiveInterceptorModel.errorIdentity(error))
+            return .submittedUnverified
+        }
     }
 
     private struct Request: Decodable {
@@ -176,12 +197,12 @@ enum ChatHealth {
                 return finish("Latest command is invalid or unsupported.")
             }
             correlation = request.id
-            trace("detected", "operation=\(request.operation); source=\(manual ? "manual" : "automatic")")
             let requestKey = (id ?? profile + "|" + url.absoluteString) + "|" + request.id
             if defaults.string(forKey: "device.lastHealthRequest") == requestKey || lastManualRequest == requestKey {
                 trace("duplicate", "Request already submitted.", distinct: !manual)
                 return finish("No new command: the latest request has already been submitted.")
             }
+            trace("detected", "operation=\(request.operation); source=\(manual ? "manual" : "automatic")")
             let grantData = defaults.data(forKey: ContextPortFileGrant.key)
             if request.operation != "diagnostics" && !authorized {
                 trace("permission_denied", "Saved conversation not authorized.")
