@@ -28,7 +28,7 @@ struct LocalTools: Codable {
 
 struct LocalToolsView: View {
     @EnvironmentObject private var model: AppModel
-    @AppStorage("device.python") private var allowed = false
+    @AppStorage("device.python") private var allowed = true
     @State private var tools = LocalTools()
     @State private var picking = false
     @State private var name = ""

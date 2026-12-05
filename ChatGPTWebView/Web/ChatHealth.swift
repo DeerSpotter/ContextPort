@@ -7,6 +7,14 @@ enum ChatHealth {
     static let key = "device.healthThread"
     static let defaults = UserDefaults.standard
 
+    static var enabled: Bool { (defaults.object(forKey: "device.autoStart") as? Bool) ?? true }
+
+    static func status(_ text: String) {
+        if defaults.string(forKey: "device.healthStatus") != text {
+            defaults.set(text, forKey: "device.healthStatus")
+        }
+    }
+
     static func thread(_ web: WKWebView, _ profile: String) -> String? {
         guard let url = web.url, url.scheme == "https", url.host == "chatgpt.com",
               url.port == nil, url.path.range(of: #"(^|/)c/[a-zA-Z0-9-]+$"#, options: .regularExpression) != nil
@@ -34,10 +42,11 @@ enum ChatHealth {
                     if let message = try await web.callAsyncJavaScript(probe, arguments: args,
                         in: nil, contentWorld: .page) as? String, !message.isEmpty,
                         message != defaults.string(forKey: "device.lastHealthRequest") {
+                        status("Request detected. Checking the local companion…")
                         await CompanionSession.shared.refresh()
                         guard !Task.isCancelled, thread(web, profile) == id,
                               defaults.string(forKey: key) == id,
-                              defaults.bool(forKey: "device.autoStart") else { return }
+                              enabled else { return }
                         let events = defaults.stringArray(forKey: ChatDeviceRequest.history) ?? []
                         let saved = events.filter { $0.contains(" Saved ") }.count
                         let failed = events.filter { $0.contains(" Failed: ") }.count
@@ -52,19 +61,25 @@ enum ChatHealth {
                         if result == "inserted" {
                             try await Task.sleep(nanoseconds: 350_000_000)
                             guard !Task.isCancelled, thread(web, profile) == id,
-                                  defaults.string(forKey: key) == id, defaults.bool(forKey: "device.autoStart") else { return }
+                                  defaults.string(forKey: key) == id, enabled else { return }
                             result = try await web.callAsyncJavaScript(submit,
                                 arguments: ["path": path, "message": message, "report": report],
                                 in: nil, contentWorld: .page) as? String
                         }
-                        if result != "busy" {
+                        if let reason = result, reason.hasPrefix("Waiting:") {
+                            status(reason)
+                        } else {
                             defaults.set(message, forKey: "device.lastHealthRequest")
                             defaults.set(result ?? "Unable to submit report.", forKey: "device.healthStatus")
                         }
+                    } else if defaults.string(forKey: "device.healthStatus")?.hasPrefix("Requested submission") != true {
+                        status("Listening in this chat. The latest assistant message must end with the health request.")
                     }
                 } catch {
                     defaults.set(error.localizedDescription, forKey: "device.healthStatus")
                 }
+            } else if defaults.string(forKey: key)?.isEmpty == false {
+                status("Waiting for the authorized conversation to be open and loaded.")
             }
             do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
         }
@@ -77,14 +92,15 @@ enum ChatHealth {
       const last = Array.from(document.querySelectorAll('[data-message-author-role]')).pop();
       if (!last || last.dataset.messageAuthorRole !== 'assistant' ||
           last.innerText.trim().split('\\n').pop().trim() !== 'CONTEXTPORT_HEALTH_REQUEST') return '';
-      return last.dataset.messageId || '';
+      return last.dataset.messageId || last.closest('[data-turn-id]')?.dataset.turnId ||
+        last.closest('[data-testid^=conversation-turn-]')?.dataset.testid || '';
     }
     """
     static let probe = checks + "\nreturn requestID();"
     static let composer = checks + """
 
     const editor = document.querySelector('#prompt-textarea[contenteditable="true"]');
-    const form = editor?.closest('form');
+    const form = editor?.closest('form') || editor?.closest('#composer-background');
     function clearToSend() {
       return requestID() === message && form && editor.isConnected &&
         !form.querySelector('img,video,audio,[data-testid*="attachment"],[aria-label*="Remove"]') &&
@@ -93,14 +109,16 @@ enum ChatHealth {
     """
     static let send = composer + """
 
-    if (!clearToSend() || editor.innerText.trim()) return 'busy';
+    if (!editor || !form) return 'Waiting: chat composer unavailable.';
+    if (editor.innerText.trim()) return 'Waiting: clear the existing draft.';
+    if (!clearToSend()) return 'Waiting: check for attachments or a changed conversation.';
     editor.focus();
     if (!document.execCommand('insertText', false, report)) return 'Could not insert report. Use manual diagnostics.';
     return "inserted";
     """
     static let submit = composer + """
 
-    const button = form.querySelector('[data-testid="send-button"]');
+    const button = form?.querySelector('[data-testid="send-button"],#composer-submit-button[aria-label*="Send"]');
     if (!clearToSend() || editor.innerText.trim() !== report || !button || button.disabled)
       return 'Review the draft and send manually.';
     button.click();

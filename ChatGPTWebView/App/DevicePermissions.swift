@@ -5,10 +5,10 @@ import CryptoKit
 
 // These preferences govern native actions. Imported Python shares the app process.
 struct DevicePermissions: View {
-    @AppStorage("device.install") private var install = false
-    @AppStorage("device.replace") private var replace = false
-    @AppStorage("device.delete") private var delete = false
-    @AppStorage("device.python") private var python = false
+    @AppStorage("device.install") private var install = true
+    @AppStorage("device.replace") private var replace = true
+    @AppStorage("device.delete") private var delete = true
+    @AppStorage("device.python") private var python = true
     @State private var picking = false
     @State private var purpose = ""
     @State private var target = ""
