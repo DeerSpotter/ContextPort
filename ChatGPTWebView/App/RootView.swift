@@ -276,6 +276,7 @@ private struct CompactBottomSwitcher: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Connect and test device")
+            .accessibilityIdentifier("contextPortConnectTest")
 
             if developerModeEnabled {
                 CompactTabButton(

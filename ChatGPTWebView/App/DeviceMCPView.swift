@@ -350,6 +350,34 @@ enum DeviceMCPLauncher {
             .joined(separator: "\n")
     }
 
+    // Fixed bundled-code probe, not a remotely supplied Python command.
+    static func verifyBundledRuntime() async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async {
+                let source = """
+                def main(text):
+                    import sys, ast, traceback, base64, hmac, json, os, stat
+                    import socket, threading, http.server
+                    if sys.version_info[:2] != (3, 14):
+                        raise RuntimeError("Unexpected embedded Python version: " + sys.version)
+                    if not os.path.isdir(sys.prefix):
+                        raise RuntimeError("Embedded Python prefix missing")
+                    if not all(function in os.supports_dir_fd for function in (os.open,)):
+                        raise RuntimeError("Descriptor-relative file access unavailable")
+                    return "ContextPort Python 3.14 ready"
+                """
+                let result = CPInvoke(source, "run", "", "")
+                if let error = result["error"] {
+                    continuation.resume(throwing: DeviceMCPError(message: error))
+                } else if result["ok"] == "ContextPort Python 3.14 ready" {
+                    continuation.resume()
+                } else {
+                    continuation.resume(throwing: DeviceMCPError(message: "Embedded Python returned an unexpected probe result."))
+                }
+            }
+        }
+    }
+
     static func start(restart: Bool = false) async throws -> (token: String, testPath: String) {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {

@@ -29,6 +29,19 @@ final class NativeControlsTests: XCTestCase {
         }
     }
 
+    func testBundledRuntimeExecutesCommandsWithoutExternalDependencies() {
+        let app = launchApp()
+        let connect = app.buttons["contextPortConnectTest"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 20), "Connect & Test ribbon missing")
+        connect.tap()
+        let result = app.staticTexts["runtimeCheckResult"]
+        XCTAssertTrue(result.waitForExistence(timeout: 90), "Bundled runtime check did not complete")
+        let diagnostic = result.label
+        XCTAssertTrue(diagnostic.contains("Native executor: passed"), diagnostic)
+        XCTAssertTrue(diagnostic.contains("Bundled Python: passed"), diagnostic)
+        XCTAssertTrue(diagnostic.contains("Embedded MCP: passed"), diagnostic)
+    }
+
     func testScanActionDisplaysStatusAndSettingsStillOpens() {
         let app = launchApp()
         let actions = app.buttons["contextPortChatActions"]

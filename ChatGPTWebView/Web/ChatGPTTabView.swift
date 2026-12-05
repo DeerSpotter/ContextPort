@@ -16,6 +16,7 @@ struct AIChatTabView: View {
     @State private var devicePanel = false
     @State private var deviceReport = ""
     @State private var deviceStage = ""
+    @State private var runtimeSummary = ""
     @State private var deviceBusy = false
     @State private var isSavingContext = false
     @State private var isPastingContext = false
@@ -107,6 +108,15 @@ struct AIChatTabView: View {
                         Section("Connection") {
                             Text(deviceStage.isEmpty ? "Run the local checks independently of chat request detection." : deviceStage)
                             if deviceBusy { ProgressView() }
+                            if !runtimeSummary.isEmpty {
+                                Text(verbatim: runtimeSummary)
+                                    .font(.footnote)
+                                    .accessibilityIdentifier("runtimeCheckResult")
+                                    .textSelection(.enabled)
+                            }
+                            Button("Run bundled runtime check") {
+                                Task { await testRuntime() }
+                            }.disabled(deviceBusy)
                             Button("Run local checks") { Task { await testDevice() } }.disabled(deviceBusy)
                             Button("Authorize this saved chat for automatic requests") {
                                 ChatHealth.bind(webViewStore.webView, activeSessionID)
@@ -162,7 +172,7 @@ struct AIChatTabView: View {
                     .navigationTitle("Connect & Test")
                     .toolbar { Button("Done") { devicePanel = false } }
                     .task {
-                        if deviceReport.isEmpty && !deviceBusy { await testDevice() }
+                        if runtimeSummary.isEmpty && !deviceBusy { await testRuntime() }
                     }
                 }
             }
@@ -303,8 +313,20 @@ struct AIChatTabView: View {
             DeveloperLiveInterceptorModel.native("ribbon", "connect_test", detail: "User opened Connect & Test.", sessionID: activeSessionID)
             deviceReport = ""
             deviceStage = ""
+            runtimeSummary = ""
             devicePanel = true
         }
+    }
+
+    @MainActor private func testRuntime() async {
+        guard !deviceBusy else { return }
+        deviceBusy = true
+        defer { deviceBusy = false }
+        deviceStage = "Checking bundled execution dependencies…"
+        let runtime = await ChatHealth.checkRuntime()
+        runtimeSummary = "Native executor: \(runtime.native_executor)\nBundled Python: \(runtime.bundled_python)\nEmbedded MCP: \(runtime.embedded_mcp)"
+        deviceStage = runtime.passed ? "Bundled runtime checks passed. Run local checks to prepare a chat report." :
+            "Runtime check failed. Review the diagnostic below."
     }
 
     @MainActor private func testDevice() async {

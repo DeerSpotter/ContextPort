@@ -37,29 +37,109 @@ enum ChatHealth {
         defaults.set("Waiting for a diagnostics request.", forKey: "device.healthStatus")
     }
 
-    // Independent native handshake. Works without a saved conversation or Python.
+    struct RuntimeCheck: Encodable {
+        let native_executor: String
+        let bundled_python: String
+        let embedded_mcp: String
+        var passed: Bool {
+            native_executor == "passed" && bundled_python == "passed" && embedded_mcp == "passed"
+        }
+    }
+
+    // The same production parser, request decoder, file dispatcher and result envelope
+    // used by chat requests. Only the input and grant are disposable local fixtures.
+    static func checkRuntime() async -> RuntimeCheck {
+        var native = "passed"
+        do {
+            let folder = FileManager.default.temporaryDirectory
+                .appendingPathComponent("ContextPort-runtime-" + UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let sample = "ContextPort runtime sample\n"
+            try Data(sample.utf8).write(to: folder.appendingPathComponent("sample.txt"))
+            try Data([0, 255, 1]).write(to: folder.appendingPathComponent("binary.dat"))
+            let grantData = try ContextPortFileGrant.select(folder, conversation: "local-runtime-check")
+            guard let grant = ContextPortFileGrant.load(grantData) else {
+                throw NativeFileError("Fixture bookmark could not be decoded.")
+            }
+            func fixture(_ operation: String, _ params: [String: Any]) throws -> Request {
+                let json = try JSONSerialization.data(withJSONObject: [
+                    "id": "runtime-" + operation, "workspace": "contextport",
+                    "operation": operation, "params": params
+                ])
+                let turn = ChatGPTLatestTurn(id: "fixture-turn", role: "assistant",
+                    content: "[[CP_REQUEST]]\n" + String(decoding: json, as: UTF8.self) + "\n[[/CP_REQUEST]]",
+                    complete: true)
+                guard let parsed = mapCommand(turn) else {
+                    throw NativeFileError("Production parser rejected runtime fixture.")
+                }
+                return try JSONDecoder().decode(Request.self, from: Data(parsed.utf8))
+            }
+            let list = try fixture("list_files", ["path": ".", "limit": 10])
+            let listed = try await executeFile(list, grant: grant)
+            let listJSON = try JSONSerialization.jsonObject(with: listed) as? [String: Any]
+            guard let entries = listJSON?["entries"] as? [String],
+                  entries.contains("sample.txt"), entries.contains("binary.dat") else {
+                throw NativeFileError("Native directory listing mismatch.")
+            }
+            let read = try fixture("read_file", ["path": "sample.txt", "offset": 0, "limit": 100])
+            let bytes = try await executeFile(read, grant: grant)
+            let envelope = resultReport(read, passed: true, data: bytes)
+            let readJSON = try JSONSerialization.jsonObject(with: bytes) as? [String: Any]
+            guard readJSON?["text"] as? String == sample,
+                  envelope.hasPrefix("GF_COMPLETE\nid=runtime-read_file\n"),
+                  envelope.contains("\nstate=succeeded\n") else {
+                throw NativeFileError("Native read/result envelope mismatch.")
+            }
+            let chunk = try fixture("read_file", ["path": "binary.dat", "offset": 1, "limit": 2])
+            let binary = try await executeFile(chunk, grant: grant)
+            let binaryJSON = try JSONSerialization.jsonObject(with: binary) as? [String: Any]
+            guard binaryJSON?["base64"] as? String == Data([255, 1]).base64EncodedString(),
+                  binaryJSON?["eof"] as? Bool == true else {
+                throw NativeFileError("Native binary chunk mismatch.")
+            }
+            let traversal = try fixture("read_file", ["path": "../outside.txt"])
+            var rejected = false
+            do { _ = try await executeFile(traversal, grant: grant) }
+            catch { rejected = true }
+            guard rejected else { throw NativeFileError("Native executor accepted traversal.") }
+            let link = folder.appendingPathComponent("link.txt")
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder.appendingPathComponent("sample.txt"))
+            let symlink = try fixture("read_file", ["path": "link.txt"])
+            rejected = false
+            do { _ = try await executeFile(symlink, grant: grant) }
+            catch { rejected = true }
+            guard rejected else { throw NativeFileError("Native executor followed a symbolic link.") }
+        } catch { native = "failed: " + error.localizedDescription }
+
+        var python = "passed"
+        do { try await DeviceMCPLauncher.verifyBundledRuntime() }
+        catch { python = "failed: " + error.localizedDescription }
+        await CompanionSession.shared.refresh()
+        let mcp = CompanionSession.shared.sampleVerified ? "passed" : "failed: " + CompanionSession.shared.status
+        let result = RuntimeCheck(native_executor: native, bundled_python: python, embedded_mcp: mcp)
+        DeveloperLiveInterceptorModel.native("runtime", "checked",
+            detail: "native=\(native == "passed"); python=\(python == "passed"); mcp=\(mcp == "passed")")
+        return result
+    }
+
+    // Independent native handshake. Works without a saved conversation.
     static func manualReport(_ web: WKWebView, _ profile: String) async -> String {
         let requestID = UUID().uuidString
         DeveloperLiveInterceptorModel.native("manual_test", "started", detail: "Independent local checks started.", sessionID: profile, requestID: requestID)
         let authorized = thread(web, profile).map { $0 == defaults.string(forKey: key) } ?? false
         let grant = defaults.data(forKey: ContextPortFileGrant.key).flatMap { ContextPortFileGrant.load($0) }
         let grantMatches = authorized && grant?.conversation == thread(web, profile)
-        var native = "passed"
-        do {
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ContextPort-probe-" + requestID, isDirectory: true)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-            defer { try? FileManager.default.removeItem(at: folder) }
-            let file = folder.appendingPathComponent("probe.txt")
-            let sample = Data(requestID.utf8)
-            try sample.write(to: file, options: .atomic)
-            if try Data(contentsOf: file) != sample { native = "failed: sample mismatch" }
-        } catch { native = "failed: " + error.localizedDescription }
+        let runtime = await checkRuntime()
+        let native = runtime.native_executor
         var composer = "unavailable"
         do {
             composer = (try await web.callAsyncJavaScript(composerProbe, arguments: [:], in: nil, contentWorld: .page) as? String) ?? "no result"
         } catch { composer = "failed: " + error.localizedDescription }
-        await CompanionSession.shared.refresh()
         let payload: [String: Any] = [
+            "bundled_python": runtime.bundled_python,
+            "embedded_mcp": runtime.embedded_mcp,
+            "runtime_checks_passed": runtime.passed,
             "app_version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
             "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
             "native_file_io": native,
@@ -134,6 +214,22 @@ enum ChatHealth {
         let id: String
         let operation: String
         let params: ContextPortNativeFiles.Parameters
+    }
+
+    private static func executeFile(_ request: Request, grant: ContextPortFileGrant) async throws -> Data {
+        let operation = request.operation
+        let params = request.params
+        let result = try await Task.detached {
+            try ContextPortNativeFiles.run(operation, params, grant: grant)
+        }.value
+        return try JSONEncoder().encode(result)
+    }
+
+    private static func resultReport(_ request: Request, passed: Bool, data: Data) -> String {
+        "GF_COMPLETE\nid=" + request.id +
+            "\nworkspace=contextport\ncapability=local." + request.operation + "\nstate=" +
+            (passed ? "succeeded" : "failed") + "\npolling_required=false\nresult_json:\n" +
+            String(decoding: data, as: UTF8.self)
     }
 
     // Parse the latest provider-identified assistant turn, never arbitrary page text.
@@ -293,13 +389,16 @@ enum ChatHealth {
             var passed = true
             let data: Data
             if request.operation == "diagnostics" {
-                await CompanionSession.shared.refresh()
+                let runtime = await checkRuntime()
                 let events = defaults.stringArray(forKey: ChatDeviceRequest.history) ?? []
                 let grant = grantData.flatMap { ContextPortFileGrant.load($0) }
-                passed = CompanionSession.shared.sampleVerified
+                passed = runtime.passed
                 data = try JSONSerialization.data(withJSONObject: [
+                    "native_executor": runtime.native_executor,
+                    "bundled_python": runtime.bundled_python,
+                    "embedded_mcp": runtime.embedded_mcp,
                     "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
-                    "local_mcp_sample_read": passed,
+                    "local_mcp_sample_read": CompanionSession.shared.sampleVerified,
                     "mcp_status": CompanionSession.shared.status,
                     "native_file_grant": authorized && grant?.conversation == id,
                     "saved_downloads": events.filter { $0.contains(" Saved ") }.count,
@@ -312,12 +411,7 @@ enum ChatHealth {
                           grant.conversation == id else {
                         throw NativeFileError("Select a local folder for this conversation in ContextPort Settings.")
                     }
-                    let operation = request.operation
-                    let params = request.params
-                    let result = try await Task.detached {
-                        try ContextPortNativeFiles.run(operation, params, grant: grant)
-                    }.value
-                    data = try JSONEncoder().encode(result)
+                    data = try await executeFile(request, grant: grant)
                 } catch {
                     passed = false
                     trace("file_operation_failed", DeveloperLiveInterceptorModel.errorIdentity(error))
@@ -336,9 +430,7 @@ enum ChatHealth {
                 trace("cancelled", "Conversation or permissions changed before composer insertion.")
                 return finish("Command cancelled: conversation or permissions changed.")
             }
-            let report = "GF_COMPLETE\nid=" + request.id +
-                "\nworkspace=contextport\ncapability=local." + request.operation + "\nstate=" +
-                (passed ? "succeeded" : "failed") + "\npolling_required=false\nresult_json:\n" + String(decoding: data, as: UTF8.self)
+            let report = resultReport(request, passed: passed, data: data)
             onProgress?("Returning command result to chat…")
             let args: [String: Any] = ["path": path, "message": message, "report": report, "mapVerified": mappedTurn != nil]
             var result = try await web.callAsyncJavaScript(send, arguments: args,

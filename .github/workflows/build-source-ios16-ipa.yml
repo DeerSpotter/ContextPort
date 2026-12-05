@@ -147,6 +147,7 @@ jobs:
           ditto "$APP_PATH" "$ARTIFACTS_PATH/Payload/$APP_NAME"
           cp ios-mcp/file_service.py "$ARTIFACTS_PATH/Payload/$APP_NAME/file_service.py"
           python3 ios-mcp/build_packages.py "$ARTIFACTS_PATH/Payload/$APP_NAME"
+          python3 Tests/verify_runtime_bundle.py "$ARTIFACTS_PATH/Payload/$APP_NAME"
 
           SHORT_SHA="${SOURCE_SHA::7}"
           IPA_NAME="ContextPort-${SHORT_SHA}-${BUILD_CONFIGURATION}.ipa"
