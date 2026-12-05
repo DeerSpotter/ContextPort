@@ -31,7 +31,14 @@ enum ChatHealth {
         defaults.set("Waiting for a diagnostics request.", forKey: "device.healthStatus")
     }
 
-    // Only a fixed, non-sensitive report can leave the app through this route.
+    private struct Request: Decodable {
+        let id: String
+        let operation: String
+        let params: ContextPortNativeFiles.Parameters
+    }
+
+    // The conversation and selected folder must be authorized independently.
+    // All filesystem operations are dispatched in native Swift, not in the page.
     static func monitor(_ web: WKWebView, _ profile: String) async {
         while !Task.isCancelled {
             if let id = thread(web, profile), id == defaults.string(forKey: key),
@@ -41,27 +48,52 @@ enum ChatHealth {
                     let args = ["path": path]
                     if let message = try await web.callAsyncJavaScript(probe, arguments: args,
                         in: nil, contentWorld: .page) as? String, !message.isEmpty,
-                        id + "|" + message != defaults.string(forKey: "device.lastHealthRequest") {
-                        status("Request detected. Checking the local companion…")
-                        await CompanionSession.shared.refresh()
+                        let request = try? JSONDecoder().decode(Request.self, from: Data(message.utf8)),
+                        request.id.range(of: #"^[A-Za-z0-9._-]{1,96}$"#, options: .regularExpression) != nil,
+                        ["diagnostics", "list_files", "read_file"].contains(request.operation),
+                        id + "|" + request.id != defaults.string(forKey: "device.lastHealthRequest") {
+                        status("Request detected: " + request.operation)
+                        let grantData = defaults.data(forKey: ContextPortFileGrant.key)
+                        var passed = true
+                        var data: Data
+                        if request.operation == "diagnostics" {
+                            await CompanionSession.shared.refresh()
+                            let events = defaults.stringArray(forKey: ChatDeviceRequest.history) ?? []
+                            let saved = events.filter { $0.contains(" Saved ") }.count
+                            let failed = events.filter { $0.contains(" Failed: ") }.count
+                            passed = CompanionSession.shared.sampleVerified
+                            let grant = grantData.flatMap { ContextPortFileGrant.load($0) }
+                            data = try JSONSerialization.data(withJSONObject: [
+                                "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
+                                "local_mcp_sample_read": passed,
+                                "native_file_grant": grant?.conversation == id,
+                                "saved_downloads": saved, "failed_downloads": failed,
+                                "transport": "contextport_native_webview"
+                            ], options: [.sortedKeys])
+                        } else {
+                            do {
+                                guard let grantData, let grant = ContextPortFileGrant.load(grantData),
+                                      grant.conversation == id else {
+                                    throw NativeFileError("Select a local folder for this conversation in ContextPort Settings.")
+                                }
+                                let operation = request.operation
+                                let params = request.params
+                                let result = try await Task.detached {
+                                    try ContextPortNativeFiles.run(operation, params, grant: grant)
+                                }.value
+                                data = try JSONEncoder().encode(result)
+                            } catch {
+                                passed = false
+                                data = try JSONSerialization.data(withJSONObject: ["error": error.localizedDescription])
+                            }
+                        }
                         guard !Task.isCancelled, thread(web, profile) == id,
-                              defaults.string(forKey: key) == id,
-                              enabled else { return }
-                        let events = defaults.stringArray(forKey: ChatDeviceRequest.history) ?? []
-                        let saved = events.filter { $0.contains(" Saved ") }.count
-                        let failed = events.filter { $0.contains(" Failed: ") }.count
-                        let passed = CompanionSession.shared.sampleVerified
-                        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
-                        let payload: [String: Any] = [
-                            "build": build, "local_mcp_sample_read": passed,
-                            "saved_downloads": saved, "failed_downloads": failed,
-                            "transport": "webview_request_result"
-                        ]
-                        let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+                              defaults.string(forKey: key) == id, enabled,
+                              request.operation == "diagnostics" || defaults.data(forKey: ContextPortFileGrant.key) == grantData
+                        else { return }
                         let json = String(decoding: data, as: UTF8.self)
-                        let requestID = message.hasPrefix("gf:") ? String(message.dropFirst(3)) : message
-                        let report = "GF_COMPLETE\nid=" + requestID +
-                            "\nworkspace=contextport\ncapability=local.diagnostics\nstate=" +
+                        let report = "GF_COMPLETE\nid=" + request.id +
+                            "\nworkspace=contextport\ncapability=local." + request.operation + "\nstate=" +
                             (passed ? "succeeded" : "failed") + "\npolling_required=false\nresult_json:\n" + json
                         var result = try await web.callAsyncJavaScript(send,
                             arguments: ["path": path, "message": message, "report": report],
@@ -69,7 +101,8 @@ enum ChatHealth {
                         if result == "inserted" {
                             try await Task.sleep(nanoseconds: 350_000_000)
                             guard !Task.isCancelled, thread(web, profile) == id,
-                                  defaults.string(forKey: key) == id, enabled else { return }
+                                  defaults.string(forKey: key) == id, enabled,
+                                  request.operation == "diagnostics" || defaults.data(forKey: ContextPortFileGrant.key) == grantData else { return }
                             result = try await web.callAsyncJavaScript(submit,
                                 arguments: ["path": path, "message": message, "report": report],
                                 in: nil, contentWorld: .page) as? String
@@ -80,7 +113,7 @@ enum ChatHealth {
                             if result == "Requested submission. Check the conversation for delivery." {
                                 // Do not click twice when the provider has accepted a submission but
                                 // the DOM has not rendered it yet. Confirm on this same conversation.
-                                defaults.set(id + "|" + message, forKey: "device.lastHealthRequest")
+                                defaults.set(id + "|" + request.id, forKey: "device.lastHealthRequest")
                                 var delivered = false
                                 for _ in 0..<10 {
                                     try await Task.sleep(nanoseconds: 500_000_000)
@@ -98,7 +131,7 @@ enum ChatHealth {
                             }
                         }
                     } else if defaults.string(forKey: "device.lastHealthRequest")?.hasPrefix(id + "|") != true {
-                        status("Listening for GFTASK in this authorized chat.")
+                        status("Listening for native ContextPort requests in this authorized chat.")
                     }
                 } catch {
                     defaults.set(error.localizedDescription, forKey: "device.healthStatus")
@@ -117,20 +150,22 @@ enum ChatHealth {
       const last = Array.from(document.querySelectorAll('[data-message-author-role]')).pop();
       if (!last || last.dataset.messageAuthorRole !== 'assistant') return '';
       const text = last.innerText.trim();
-      const match = text.match(/\\[\\[GFTASK\\]\\]\\s*([\\s\\S]*?)\\s*\\[\\[\\/GFTASK\\]\\](?:\\s*\\x60{3})?\\s*$/);
+      const match = text.match(/\\[\\[(CP_REQUEST|GFTASK)\\]\\]\\s*([\\s\\S]*?)\\s*\\[\\[\\/\\1\\]\\](?:\\s*\\x60{3})?\\s*$/);
       if (match) {
         try {
-          const task = JSON.parse(match[1]);
-          if (!/^[A-Za-z0-9._-]{1,96}$/.test(task.id) || task.workspace !== 'contextport' ||
-              task.operation !== 'diagnostics' || !task.params ||
-              typeof task.params !== 'object' || Array.isArray(task.params) ||
-              Object.keys(task.params).length !== 0) return '';
-          return 'gf:' + task.id;
+          const task = JSON.parse(match[2]);
+          if (typeof task.id !== 'string' || !/^[A-Za-z0-9._-]{1,96}$/.test(task.id) ||
+              task.workspace !== 'contextport' ||
+              !['diagnostics','list_files','read_file'].includes(task.operation) ||
+              !task.params || typeof task.params !== 'object' || Array.isArray(task.params) ||
+              Object.keys(task.params).some(k => !['path','offset','limit'].includes(k))) return '';
+          return JSON.stringify({id:task.id,operation:task.operation,params:task.params});
         } catch { return ''; }
       }
       if (text.split('\\n').pop().trim() !== 'CONTEXTPORT_HEALTH_REQUEST') return '';
-      return last.dataset.messageId || last.closest('[data-turn-id]')?.dataset.turnId ||
+      const id = last.dataset.messageId || last.closest('[data-turn-id]')?.dataset.turnId ||
         last.closest('[data-testid^=conversation-turn-]')?.dataset.testid || '';
+      return id ? JSON.stringify({id,operation:'diagnostics',params:{}}) : '';
     }
     """
     static let probe = checks + "\nreturn requestID();"
