@@ -10,26 +10,28 @@ final class ApprovalRequestCenter: ObservableObject {
         let id: String
         let conversation: String
         let text: String
+        let operation: String
+        let stage: String
     }
     @Published private(set) var pending: Request?
     @Published private(set) var decision: Bool?
     private init() {}
 
-    func begin(id: String, conversation: String, text: String) throws {
-        guard ChatHealth.enabled, AIFilePermissions.allows("request_approval"),
+    func begin(id: String, conversation: String, text: String, operation: String = "request_approval", stage: String = "question") throws {
+        guard ChatHealth.enabled, AIFilePermissions.allows("request_approval"), AIFilePermissions.allows(operation),
               !conversation.isEmpty, UserDefaults.standard.string(forKey: ChatHealth.key) == conversation,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              text.utf8.count <= 8192, !text.utf8.contains(0) else {
+              text.utf8.count <= (operation == "storage_scan" && stage == "release" ? 65536 : 8192), !text.utf8.contains(0) else {
             throw NativeFileError("Approval needs an authorized conversation and a nonempty question up to 8 KiB.")
         }
         guard pending == nil else { throw NativeFileError("Another approval is pending.") }
         decision = nil
-        pending = Request(id: id, conversation: conversation, text: text)
+        pending = Request(id: id, conversation: conversation, text: text, operation: operation, stage: stage)
     }
 
     func decide(_ request: Request, approved: Bool) {
         guard pending == request, decision == nil, ChatHealth.enabled,
-              AIFilePermissions.allows("request_approval"),
+              AIFilePermissions.allows("request_approval"), AIFilePermissions.allows(request.operation),
               UserDefaults.standard.string(forKey: ChatHealth.key) == request.conversation else { return }
         decision = approved
     }
@@ -65,7 +67,7 @@ struct ApprovalPopupHost: View {
             case .file(let id): return "file:" + id
             case .tool(let id, let result): return "tool:" + id + (result ? ":release" : ":run")
             case .agent(let task): return "agent:" + task.id + ":" + task.phase.rawValue
-            case .question(let request): return "question:" + request.id
+            case .question(let request): return "question:" + request.id + ":" + request.stage
             }
         }
         var title: String {
@@ -73,7 +75,7 @@ struct ApprovalPopupHost: View {
             case .file: return "File change approval"
             case .tool(_, let result): return result ? "Review tool result" : "Custom tool approval"
             case .agent(let task): return task.phase == .completed ? "Review agent result" : "Agent delegation approval"
-            case .question: return "Approval requested"
+            case .question(let request): return request.operation == "storage_scan" ? (request.stage == "release" ? "Review storage scan result" : "Approve storage scan") : "Approval requested"
             }
         }
     }
@@ -166,7 +168,7 @@ struct ApprovalPopupHost: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Request " + request.id).font(.caption.monospaced())
                 Text(verbatim: request.text).textSelection(.enabled)
-                Text("Your decision is returned to this chat only. It does not run a tool, release data or change device permissions.").font(.caption)
+                Text(request.operation == "storage_scan" ? (request.stage == "release" ? "Approve only if you want to send the displayed file paths and sizes to this chat provider." : "This scans metadata only with app permissions. A separate approval is required to send results.") : "Your decision is returned to this chat only. It does not run a tool, release data or change device permissions.").font(.caption)
                 HStack {
                     Button("Reject", role: .destructive) { general.decide(request, approved: false) }
                         .buttonStyle(.bordered)

@@ -715,6 +715,7 @@ struct DeviceDirectory: View {
                     ShareLink(item: item) {
                         Label(item.lastPathComponent, systemImage: "doc")
                     }
+                    NavigationLink("Inspect or edit " + item.lastPathComponent) { LocalFileEditor(path: item.path) }
                 }
             }
         }
