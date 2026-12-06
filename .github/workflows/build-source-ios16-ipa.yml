@@ -112,6 +112,8 @@ jobs:
           bash prepare-python.sh
           xcodegen generate
           test -f "$PROJECT_PATH/project.pbxproj"
+          xcodebuild -list -json -project "$PROJECT_PATH" > "$RUNNER_TEMP/contextport-schemes.json"
+          python3 Tests/verify_xcode_schemes.py "$RUNNER_TEMP/contextport-schemes.json"
 
       - name: Build the unsigned ContextPort app
         if: steps.ipa_cache.outputs.cache-hit != 'true'

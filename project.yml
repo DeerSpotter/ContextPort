@@ -59,6 +59,12 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGN_STYLE: Automatic
 schemes:
+  ChatGPTWebView:
+    build:
+      targets:
+        ChatGPTWebView: all
+    archive:
+      config: Release
   ContextPortRegression:
     build:
       targets:
