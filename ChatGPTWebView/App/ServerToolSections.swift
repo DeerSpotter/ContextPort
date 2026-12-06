@@ -8,6 +8,7 @@ struct ServerToolSections: View {
             NavigationLink("Agent Orchestrator") { AgentOrchestrationView() }
             NavigationLink("Device Permissions") { DevicePermissions() }
             NavigationLink("Storage Analyzer") { NativeStorageAnalyzerView() }
+            NavigationLink("Process Explorer") { NativeProcessExplorerView() }
             NavigationLink("Browse device filesystem") { DeviceDirectory(url: URL(fileURLWithPath: "/", isDirectory: true)) }
             NavigationLink("Cloud Watches") { CloudWatchView() }
             NavigationLink("Folder permissions and MCP settings") { DeviceMCPView() }

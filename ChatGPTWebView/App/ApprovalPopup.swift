@@ -75,7 +75,10 @@ struct ApprovalPopupHost: View {
             case .file: return "File change approval"
             case .tool(_, let result): return result ? "Review tool result" : "Custom tool approval"
             case .agent(let task): return task.phase == .completed ? "Review agent result" : "Agent delegation approval"
-            case .question(let request): return request.operation == "storage_scan" ? (request.stage == "release" ? "Review storage scan result" : "Approve storage scan") : "Approval requested"
+            case .question(let request):
+                if request.operation == "storage_scan" { return "Approve storage scan and return result" }
+                if request.operation == "process_list" { return "Approve process snapshot and return result" }
+                return "Approval requested"
             }
         }
     }
@@ -168,7 +171,7 @@ struct ApprovalPopupHost: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Request " + request.id).font(.caption.monospaced())
                 Text(verbatim: request.text).textSelection(.enabled)
-                Text(request.operation == "storage_scan" ? (request.stage == "release" ? "Approve only if you want to send the displayed file paths and sizes to this chat provider." : "This scans metadata only with app permissions. A separate approval is required to send results.") : "Your decision is returned to this chat only. It does not run a tool, release data or change device permissions.").font(.caption)
+                Text(["storage_scan", "process_list"].contains(request.operation) ? "Approval runs this read-only request and automatically returns its metadata to this originating chat provider. No file contents or changes." : "Your decision is returned to this chat only. It does not run a tool, release data or change device permissions.").font(.caption)
                 HStack {
                     approvalButton("Reject", destructive: true) { general.decide(request, approved: false) }
                     approvalButton("Approve", primary: true) { general.decide(request, approved: true) }
@@ -189,6 +192,7 @@ struct ApprovalPopupHost: View {
                 if task.phase == .awaitingApproval {
                     Text("Exact prompt to send")
                     Text(verbatim: task.prompt).textSelection(.enabled)
+                    Text("Approving sends this exact task to the selected provider and automatically returns its correlated final answer to this originating chat.").font(.caption)
                     if agents.available(agent) {
                         approvalButton("Approve new task conversation", primary: true) {
                             attempt(task) { try agents.approveAutomatic(task.id, agent: agent) }

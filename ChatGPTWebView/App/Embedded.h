@@ -15,3 +15,6 @@ NSString * _Nonnull CPReaderStage(void);
 void CPInstallChatScrollRecovery(WKWebView * _Nonnull webView);
 void CPAttachChatScrollRecovery(WKWebView * _Nonnull webView);
 void CPInstallConversationScrollGuard(WKWebView * _Nonnull webView);
+
+// Read-only process metadata using the app's existing identity.
+NSDictionary<NSString *, id> * _Nonnull CPProcessSnapshot(void);

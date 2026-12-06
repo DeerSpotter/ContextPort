@@ -11,6 +11,7 @@ enum AIFilePermissions {
     static let agentOperations = ["agent_list", "agent_delegate", "agent_status"]
     static let approvalOperations = ["request_approval"]
     static let storageOperations = ["storage_scan"]
+    static let processOperations = ["process_list"]
 
     static func allows(_ operation: String, defaults: UserDefaults = .standard) -> Bool {
         if operation == "diagnostics" { return true }
@@ -21,6 +22,7 @@ enum AIFilePermissions {
         switch operation {
         case "request_approval": return enabled("device.ai.approvalPopup", true)
         case "storage_scan": return enabled("device.ai.storageScan", true) && enabled("device.ai.approvalPopup", true)
+        case "process_list": return enabled("device.ai.processList", true) && enabled("device.ai.approvalPopup", true)
         case "inspect_ui": return enabled("device.ai.inspectUI", true)
         case "cloud_watch_status": return enabled("device.ai.cloudWatch", true)
         case "agent_list", "agent_delegate", "agent_status": return enabled("device.ai.agents", false)
@@ -46,6 +48,7 @@ struct AIFilePermissionControls: View {
     @AppStorage("device.ai.cloudWatch") private var cloudWatch = true
     @AppStorage("device.ai.approvalPopup") private var approvalPopup = true
     @AppStorage("device.ai.storageScan") private var storageScan = true
+    @AppStorage("device.ai.processList") private var processList = true
     @AppStorage("device.nativeFileGrant") private var grant = Data()
     @AppStorage("device.healthThread") private var thread = ""
     @AppStorage("device.automaticRequests") private var automaticRequests = true
@@ -63,6 +66,7 @@ struct AIFilePermissionControls: View {
                 Toggle("Allow chat-bound cloud watch results", isOn: $cloudWatch)
                 Toggle("Allow general approval requests", isOn: $approvalPopup)
                 Toggle("Allow reviewed device storage scans", isOn: $storageScan)
+                Toggle("Allow reviewed process snapshots", isOn: $processList)
             }.disabled(!enabled)
             Text("Live UI inspection returns current app and ChatGPT control geometry, structural markers and composer state. It does not return message text, draft text, credentials, screenshots or other apps.").font(.caption)
             Text(thread.isEmpty ? "No active saved chat." : "Active authorized chat " + String(thread.split(separator: "|").last ?? ""))

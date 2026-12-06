@@ -34,6 +34,7 @@ struct AgentDelegation: Codable, Identifiable {
     var sessionID: String? = nil
     var sessionMode: String? = nil
     var candidateThread: String? = nil
+    var returnApproved: Bool? = nil
     var handoffText: String { "ContextPort delegation " + id + "\n\n" + prompt }
     mutating func advance(_ next: Phase) {
         phase = next
@@ -150,6 +151,7 @@ final class AgentOrchestrator: ObservableObject {
                 throw NativeFileError("Target unavailable or another delegation is active.")
             }
             task.targetThread = target
+            task.returnApproved = true
             task.sessionID = UUID().uuidString.lowercased()
             task.sessionMode = resumeExisting ? "resume" : "new"
             task.transport = "approved"
@@ -524,8 +526,13 @@ final class AgentOrchestrator: ObservableObject {
             current.result = text
             current.evidence = evidence
             current.targetTurnID = turnID
-            current.transportNote = "Correlated response retained; awaiting local release."
             current.advance(.completed)
+            if current.returnApproved == true && ChatHealth.enabled && AIFilePermissions.allows("agent_delegate") {
+                current.transportNote = "Correlated final response automatically released to originating chat under original task approval."
+                current.advance(.released)
+            } else {
+                current.transportNote = "Correlated response retained; awaiting local release."
+            }
         }
     }
 
@@ -587,7 +594,7 @@ struct AgentOrchestrationView: View {
         List {
             Section("Delegation") {
                 Toggle("Allow reviewed agent tasks", isOn: $enabled)
-                Text("Enroll each signed-in profile yourself. IDs identify enrolled login slots, not provider account credentials. Guests are excluded. Transfers and result releases require local review.").font(.caption)
+                Text("Enroll each signed-in profile yourself. IDs identify enrolled login slots, not provider account credentials. Guests are excluded. Task approval includes automatic return of correlated final responses. Legacy and manually supplied results require local review.").font(.caption)
                 if let error = center.storageError { Text(error).foregroundColor(.red) }
                 if !status.isEmpty { Text(status).textSelection(.enabled) }
             }
@@ -671,7 +678,7 @@ private struct AgentDelegationDetail: View {
                                 Text("Optional resume target: " + bound).font(.caption).textSelection(.enabled)
                                 Button("Approve resume existing conversation") { attempt { try center.approveAutomatic(task.id, agent: agent, resumeExisting: true) } }
                             }
-                            Text("Each new task uses an independent provider WebView.").font(.caption)
+                            Text("Each new task uses an independent provider WebView. Approving sends the task and automatically returns its correlated final answer to the originating chat.").font(.caption)
                             Button("Approve transfer and copy prompt") {
                                 attempt {
                                     var target: String?
