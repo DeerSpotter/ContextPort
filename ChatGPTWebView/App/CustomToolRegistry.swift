@@ -75,6 +75,11 @@ final class CustomToolRegistry: ObservableObject {
         UserDefaults.standard.set(enabledVersions, forKey: "device.customToolVersions")
     }
 
+    func revokeAllApprovals() {
+        enabledVersions = [:]
+        UserDefaults.standard.set(enabledVersions, forKey: "device.customToolVersions")
+    }
+
     func revokePackageApprovals() {
         for name in Array(enabledVersions.keys) where name.hasSuffix(".cpx") {
             enabledVersions.removeValue(forKey: name)

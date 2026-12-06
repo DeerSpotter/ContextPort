@@ -37,6 +37,17 @@ do {
     try ProviderSendRules(composerContainer: "document").validate()
     fatalError("accepted arbitrary container")
 } catch {}
+var custom = ProviderSendRules(conversationMode: "custom", conversationMarkers: ConversationMarkers())
+try custom.validate()
+custom.conversationMarkers?.assistant = "body, [data-x]"
+do {
+    try custom.validate()
+    fatalError("accepted arbitrary selector")
+} catch {}
+do {
+    try ProviderSendRules(conversationMode: "custom").validate()
+    fatalError("accepted custom mode with no markers")
+} catch {}
 let after = try ProviderRuleStore.load(from: url)
 precondition(after.active == replacement)
 try store.replace(loaded.previous!, at: url)

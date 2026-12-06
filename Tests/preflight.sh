@@ -14,7 +14,7 @@ if [[ "$mode" == all || "$mode" == portable ]]; then
     node Tests/test_composer_submission.cjs ChatGPTWebView/Web/ChatHealth.swift
 fi
 if [[ "$mode" == all || "$mode" == native ]]; then
-    for test in test_ai_permissions test_reviewed_change test_scoped_reader test_command_bridge test_command_receipts test_provider_rules test_workspace_configuration; do
+    for test in test_ai_permissions test_reviewed_change test_scoped_reader test_command_bridge test_command_receipts test_provider_rules test_workspace_configuration test_extension_library; do
         echo "=== $test ==="
         python3 "Tests/$test.py"
     done

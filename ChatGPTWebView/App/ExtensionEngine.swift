@@ -39,6 +39,10 @@ final class ExtensionEngine: ObservableObject {
         return result
     }
 
+    func validateLegacy(_ source: String, service: Bool = false) async throws {
+        _ = try await python(source, service ? "check_service" : "check_tool", "", "")
+    }
+
     func validate(_ package: ExtensionPackage) async throws {
         try package.validate()
         if package.workflow.contains(.python) { _ = try await python(package.source, "check_tool", "", "") }

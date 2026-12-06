@@ -138,6 +138,7 @@ struct ExtensionStudioView: View {
                 }
             }
             Section("Persistent backup and recovery") {
+                NavigationLink("Unified Studio backup and restore") { StudioSnapshotView() }
                 Button("Export complete extension library") {
                     do {
                         document = LocalToolBackupDocument(data: try ExtensionLibrary.load().encoded())
@@ -378,6 +379,7 @@ struct ExtensionRecoveryView: View {
                     Task { await CompanionSession.shared.refresh(forceRestart: true); status = CompanionSession.shared.status }
                 }.disabled(engine.busy)
                 Button("Back up and reset package library", role: .destructive) { reset = true }.disabled(engine.busy)
+                NavigationLink("Unified Studio backup and restore") { StudioSnapshotView() }
                 NavigationLink("Provider configuration recovery") { ProviderRulesView() }
                 NavigationLink("Existing recovery tools") { DeviceRecoveryCenter() }
                 if !status.isEmpty { Text(verbatim: status).textSelection(.enabled) }

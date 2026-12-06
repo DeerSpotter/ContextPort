@@ -28,6 +28,20 @@ class EmbeddedShare(unittest.TestCase):
         self.assertIn("ValueError", invoke("def main(text, progress):\n    raise ValueError('actual failure')",
                                            "run_watched", "", "three")["error"])
 
+    def test_package_import_and_module_validation(self):
+        import runpy
+        events = []
+        invoke = runpy.run_path(str(root / "runtime_tools.py"),
+                                init_globals={"native_progress": lambda request, message: events.append((request, message))})["invoke"]
+        source = "from .helper import transform\ndef main(text, progress):\n    progress('Transforming')\n    return transform(text)"
+        args = json.dumps({"modules": {"helper": "def transform(text):\n    return text[::-1]"}, "request_id": "pkg-one"})
+        self.assertEqual(invoke(source, "run_package", "abc", args), {"ok": "cba"})
+        self.assertEqual(events, [("pkg-one", "Transforming")])
+        self.assertEqual(invoke("x = 1", "check_module", "", ""), {"ok": "Validated"})
+        self.assertIn("SyntaxError", invoke("x =", "check_module", "", "")["error"])
+        invalid = json.dumps({"modules": {"../escape": "x=1"}, "request_id": "pkg-two"})
+        self.assertIn("Invalid dependency module name", invoke(source, "run_package", "abc", invalid)["error"])
+
     def test_live_share(self):
         token = "x" * 64
         with tempfile.TemporaryDirectory() as tmp:
