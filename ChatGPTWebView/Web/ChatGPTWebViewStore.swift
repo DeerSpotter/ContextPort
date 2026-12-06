@@ -33,6 +33,11 @@ final class ChatGPTWebViewStore: ObservableObject {
     private var logoutNavigationGeneration: Int?
     private var delayedCaptureTask: Task<Void, Never>?
 
+    var agentSessionAvailable: Bool {
+        didPrepareInitialLoad && !explicitLogoutDetected && profile.kind != .guest &&
+            !webView.isLoading && provider.isAuthenticatedContentURL(webView.url)
+    }
+
     init(
         provider: AIProvider = AIProviderID.chatGPT.provider,
         initialURL: URL? = nil,

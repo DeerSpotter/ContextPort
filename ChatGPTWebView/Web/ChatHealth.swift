@@ -58,7 +58,8 @@ enum ChatHealth {
 
     @discardableResult
     static func activate(_ web: WKWebView, _ profile: String) -> Bool {
-        guard enabled, let id = thread(web, profile), !web.isLoading else { return false }
+        guard enabled, let id = thread(web, profile), !web.isLoading,
+              !AgentOrchestrator.shared.isDedicatedTarget(id) else { return false }
         if defaults.string(forKey: key) != id {
             // Never inherit the previous conversation's private folder grant.
             defaults.removeObject(forKey: ContextPortFileGrant.key)
@@ -411,6 +412,13 @@ enum ChatHealth {
             } else if web.isLoading {
                 monitorStatus("Waiting for the chat page to finish loading.")
             } else if let url = web.url, let id = thread(web, profile) {
+                // Dedicated delegated chats are data-producing targets, not local command origins.
+                if AgentOrchestrator.shared.isDedicatedTarget(id) {
+                    if defaults.string(forKey: key) == id { clearActiveConversation(); await CompanionSession.shared.updateShare() }
+                    monitorStatus("Dedicated agent target; local command execution is isolated.")
+                    do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+                    continue
+                }
                 let changed = defaults.string(forKey: key) != id
                 guard activate(web, profile) else { continue }
                 if previousRoute != url {
@@ -638,6 +646,9 @@ enum ChatHealth {
             return "Open the loaded ChatGPT conversation first."
         }
         let id = thread(web, profile)
+        if let id, AgentOrchestrator.shared.isDedicatedTarget(id) {
+            return "Dedicated agent target; local command execution is isolated."
+        }
         if manual, enabled, canPresent(), id != nil {
             _ = activate(web, profile)
         }

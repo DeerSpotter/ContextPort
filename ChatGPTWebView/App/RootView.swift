@@ -246,6 +246,14 @@ struct RootView: View {
                 do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
             }
         }
+        .task(id: companionPhase == .active) {
+            guard companionPhase == .active else { return }
+            while !Task.isCancelled {
+                await AgentOrchestrator.shared.runDue(sessions: profileSessionPool, canRun: { companionPhase == .active })
+                let active = AgentOrchestrator.shared.tasks.contains { $0.phase == .handedOff && $0.targetThread != nil }
+                do { try await Task.sleep(nanoseconds: active ? 3_000_000_000 : 12_000_000_000) } catch { return }
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: ChatDeviceRequest.notification)) { event in
             guard deviceRequest == nil else { return }
             deviceRequest = event.object as? ChatDeviceRequest
