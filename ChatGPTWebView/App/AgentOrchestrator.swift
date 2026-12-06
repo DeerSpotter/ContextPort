@@ -1,0 +1,632 @@
+import Foundation
+import SwiftUI
+import UIKit
+import WebKit
+
+// Identity is an explicitly enrolled provider login slot, never a token or display name.
+struct ContextPortAgent: Codable, Identifiable {
+    let id: String
+    let provider: AIProviderID
+    let profileID: String
+    let enrolledAt: Date
+    var revokedAt: Date?
+    var boundThread: String? = nil
+    var slot: String { provider.rawValue + "::" + profileID }
+}
+
+struct AgentDelegation: Codable, Identifiable {
+    enum Phase: String, Codable { case awaitingApproval, handedOff, completed, released, cancelled }
+    struct Event: Codable { let phase: Phase; let at: Date }
+    let id: String
+    let agentID: String
+    let origin: String
+    let originRequestID: String
+    let prompt: String
+    var phase: Phase
+    var events: [Event]
+    var targetThread: String?
+    var result: String?
+    var evidence: String?
+    var targetTurnID: String?
+    // Optional fields preserve existing persisted v1 tasks.
+    var transport: String? = nil
+    var transportNote: String? = nil
+    var handoffText: String { "ContextPort delegation " + id + "\n\n" + prompt }
+    mutating func advance(_ next: Phase) {
+        phase = next
+        events.append(Event(phase: next, at: Date()))
+    }
+}
+
+@MainActor
+final class AgentOrchestrator: ObservableObject {
+    static let shared = AgentOrchestrator()
+    private struct Snapshot: Codable {
+        var agents: [ContextPortAgent] = []
+        var tasks: [AgentDelegation] = []
+    }
+    @Published private var snapshot = Snapshot()
+    @Published private(set) var storageError: String?
+    private weak var profiles: AIProfileManager?
+    private weak var providers: AIProviderManager?
+    private var nextCapture: [String: Date] = [:]
+    private var capturing = Set<String>()
+    private var driving = false
+    private var observations: [String: (answer: String, at: Date)] = [:]
+    var agents: [ContextPortAgent] { snapshot.agents }
+    var tasks: [AgentDelegation] { Array(snapshot.tasks.reversed()) }
+    private static let maxBytes = 64 * 1024
+
+    func attach(profiles: AIProfileManager, providers: AIProviderManager) {
+        self.profiles = profiles
+        self.providers = providers
+    }
+    private static func storageURL() throws -> URL {
+        let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                appropriateFor: nil, create: true)
+        return root.appendingPathComponent("ContextPortAgents-v1.json")
+    }
+    private init() {
+        do {
+            let url = try Self.storageURL()
+            if FileManager.default.fileExists(atPath: url.path) {
+                snapshot = try JSONDecoder().decode(Snapshot.self, from: Data(contentsOf: url))
+            }
+        } catch { storageError = error.localizedDescription }
+    }
+    private func commit(_ value: Snapshot) throws {
+        guard storageError == nil else { throw NativeFileError("Agent storage unavailable; existing records were not overwritten.") }
+        try JSONEncoder().encode(value).write(to: Self.storageURL(), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        snapshot = value
+    }
+    private func trace(_ phase: String, _ id: String?, _ slot: String? = nil) {
+        DeveloperLiveInterceptorModel.native("agent", phase, detail: "Agent lifecycle event.", sessionID: slot, requestID: id)
+    }
+    func activeAgent(slot: String) -> ContextPortAgent? {
+        agents.first { $0.slot == slot && $0.revokedAt == nil }
+    }
+    func available(_ agent: ContextPortAgent) -> Bool {
+        storageError == nil && activeAgent(slot: agent.slot)?.id == agent.id &&
+            agent.profileID != AIProfile.guestID && providers?.isProviderEnabled(agent.provider) == true &&
+            profiles?.profile(withID: agent.profileID, for: agent.provider) != nil
+    }
+    func enroll(provider: AIProviderID, profile: AIProfile) throws {
+        guard profile.kind != .guest, providers?.isProviderEnabled(provider) == true,
+              profiles?.profile(withID: profile.id, for: provider) != nil else {
+            throw NativeFileError("Choose an existing non-guest enabled provider profile.")
+        }
+        let slot = profile.storageID(for: provider)
+        if activeAgent(slot: slot) != nil { return }
+        guard agents.count < 512 else { throw NativeFileError("Agent registry capacity reached.") }
+        var next = snapshot
+        let agent = ContextPortAgent(id: UUID().uuidString.lowercased(), provider: provider,
+                                     profileID: profile.id, enrolledAt: Date(), revokedAt: nil)
+        next.agents.append(agent)
+        try commit(next)
+        trace("enrolled", agent.id, slot)
+    }
+    // Binding is an explicit local action against the existing, loaded login slot.
+    func bind(agent: ContextPortAgent, store: ChatGPTWebViewStore) throws {
+        guard available(agent), store.agentSessionAvailable,
+              let thread = AgentProviderAdapter.thread(provider: agent.provider, slot: agent.slot, url: store.webView.url) else {
+            throw NativeFileError("Open a supported saved conversation in that profile first.")
+        }
+        guard !tasks.contains(where: { $0.origin == thread }) else {
+            throw NativeFileError("This is the controlling chat. Use a different saved worker conversation; do not bind the current command origin.")
+        }
+        guard !tasks.contains(where: { $0.agentID == agent.id && [.awaitingApproval, .handedOff, .completed].contains($0.phase) && $0.targetThread != nil }) else {
+            throw NativeFileError("Finish or cancel the active delegation before changing the bound conversation.")
+        }
+        var next = snapshot
+        guard let i = next.agents.firstIndex(where: { $0.id == agent.id }) else { throw NativeFileError("Agent missing.") }
+        next.agents[i].boundThread = thread
+        try commit(next)
+        trace("thread_bound", agent.id, agent.slot)
+    }
+
+    func unbind(agent: ContextPortAgent) throws {
+        guard available(agent) else { throw NativeFileError("Agent unavailable.") }
+        guard !tasks.contains(where: { $0.agentID == agent.id && [.handedOff, .completed].contains($0.phase) }) else {
+            throw NativeFileError("Finish or cancel the active delegation first.")
+        }
+        var next = snapshot
+        guard let i = next.agents.firstIndex(where: { $0.id == agent.id }) else { throw NativeFileError("Agent missing.") }
+        next.agents[i].boundThread = nil
+        try commit(next)
+        trace("thread_unbound", agent.id, agent.slot)
+    }
+
+    func approveAutomatic(_ id: String, agent: ContextPortAgent) throws {
+        guard AIFilePermissions.allows("agent_delegate"), available(agent),
+              let current = activeAgent(slot: agent.slot), let target = current.boundThread else {
+            throw NativeFileError("Bind the intended saved target conversation before approving automatic dispatch.")
+        }
+        try change(id) { task in
+            guard task.agentID == agent.id, task.phase == .awaitingApproval, task.origin != target,
+                  !tasks.contains(where: { $0.id != id && $0.targetThread == target && $0.phase == .handedOff }) else {
+                throw NativeFileError("Target unavailable or another delegation is active.")
+            }
+            task.targetThread = target
+            task.transport = "approved"
+            task.transportNote = "Approved; waiting for the bound session and an empty composer."
+            task.advance(.handedOff)
+        }
+    }
+
+    func isDedicatedTarget(_ thread: String) -> Bool {
+        agents.contains { $0.revokedAt == nil && $0.boundThread == thread } ||
+            tasks.contains { $0.targetThread == thread && $0.transport != nil && $0.phase != .cancelled }
+    }
+
+    func revoke(slot: String) throws {
+        var next = snapshot
+        let agent = activeAgent(slot: slot)
+        if let agent, let i = next.agents.firstIndex(where: { $0.id == agent.id }) {
+            next.agents[i].revokedAt = Date()
+        }
+        var changed = agent != nil
+        for j in next.tasks.indices {
+            let task = next.tasks[j]
+            let target = agent.map { task.agentID == $0.id } ?? false
+            let origin = task.origin.hasPrefix(slot + "|")
+            if (target || origin) && task.phase != .cancelled {
+                next.tasks[j].advance(.cancelled)
+                changed = true
+            }
+        }
+        if changed { try commit(next); trace("revoked", agent?.id, slot) }
+    }
+    func revokeForSessionEnd(slot: String) {
+        do { try revoke(slot: slot) }
+        catch {
+            storageError = error.localizedDescription
+            trace("revocation_failed", nil, slot)
+        }
+    }
+    private func change(_ id: String, _ update: (inout AgentDelegation) throws -> Void) throws {
+        var next = snapshot
+        guard let i = next.tasks.firstIndex(where: { $0.id == id }) else { throw NativeFileError("Unknown delegation.") }
+        try update(&next.tasks[i])
+        try commit(next)
+        trace(next.tasks[i].phase.rawValue, id)
+    }
+    private func enqueue(agentID: String, origin: String, requestID: String, prompt: String) throws -> AgentDelegation {
+        guard !origin.isEmpty, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              prompt.utf8.count <= Self.maxBytes else { throw NativeFileError("A nonempty task up to 64 KiB is required.") }
+        if let old = tasks.first(where: { $0.origin == origin && $0.originRequestID == requestID }) {
+            guard old.agentID == agentID, old.prompt == prompt else { throw NativeFileError("Request ID already belongs to another delegation.") }
+            return old
+        }
+        guard let agent = agents.first(where: { $0.id == agentID }), available(agent),
+              !isDedicatedTarget(origin), !origin.hasPrefix(agent.slot + "|") else { throw NativeFileError("Choose another enrolled, available agent.") }
+        guard tasks.count < 512,
+              tasks.filter({ [.awaitingApproval, .handedOff, .completed].contains($0.phase) }).count < 32 else {
+            throw NativeFileError("Delegation capacity reached.")
+        }
+        let task = AgentDelegation(id: UUID().uuidString.lowercased(), agentID: agentID, origin: origin,
+            originRequestID: requestID, prompt: prompt, phase: .awaitingApproval,
+            events: [.init(phase: .awaitingApproval, at: Date())], targetThread: nil,
+            result: nil, evidence: nil, targetTurnID: nil)
+        var next = snapshot
+        next.tasks.append(task)
+        try commit(next)
+        trace("queued", task.id, agent.slot)
+        return task
+    }
+    // Local approval binds the exact target before placing anything on the clipboard.
+    // No automatic submission, no modification of an existing composer draft.
+    func approveHandoff(_ id: String, agent: ContextPortAgent, targetThread: String?) throws -> String {
+        guard AIFilePermissions.allows("agent_delegate"), available(agent) else { throw NativeFileError("Delegation unavailable or disabled.") }
+        try change(id) { task in
+            guard task.agentID == agent.id, task.phase == .awaitingApproval else { throw NativeFileError("Delegation already handled.") }
+            if agent.provider == .chatGPT || targetThread != nil {
+                guard let targetThread, targetThread.hasPrefix(agent.slot + "|"), targetThread != task.origin else {
+                    throw NativeFileError("Open the intended saved ChatGPT target conversation first.")
+                }
+                guard !tasks.contains(where: { $0.id != id && $0.targetThread == targetThread &&
+                    [.handedOff, .completed].contains($0.phase) }) else {
+                    throw NativeFileError("Another delegation is active in that target conversation.")
+                }
+            }
+            task.targetThread = targetThread
+            task.transport = nil
+            task.advance(.handedOff)
+        }
+        guard let task = tasks.first(where: { $0.id == id }) else { throw NativeFileError("Missing delegation.") }
+        return task.handoffText
+    }
+    func cancel(_ id: String) throws {
+        try change(id) { task in
+            guard [.awaitingApproval, .handedOff, .completed].contains(task.phase) else { throw NativeFileError("Terminal task cannot be cancelled.") }
+            task.advance(.cancelled)
+        }
+    }
+    func recordManualResult(_ id: String, text: String) throws {
+        guard AIFilePermissions.allows("agent_delegate"),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf8.count <= Self.maxBytes else {
+            throw NativeFileError("Enter a nonempty result up to 64 KiB with delegation enabled.")
+        }
+        try change(id) { task in
+            guard task.phase == .handedOff, let agent = agents.first(where: { $0.id == task.agentID }), available(agent) else {
+                throw NativeFileError("Task is not awaiting an available agent result.")
+            }
+            task.result = text
+            task.evidence = "user_supplied_unverified"
+            task.advance(.completed)
+        }
+    }
+    func release(_ id: String) throws {
+        guard AIFilePermissions.allows("agent_delegate") else { throw NativeFileError("Delegation disabled.") }
+        try change(id) { task in
+            guard task.phase == .completed, task.result != nil else { throw NativeFileError("No completed result to release.") }
+            task.advance(.released)
+        }
+    }
+
+    // Reuse the existing saved-conversation adapter. The latest user turn must
+    // match the unique approved prompt and the latest overall turn must be a
+    // completed assistant response in that exact bound thread.
+    func observeChatGPT(_ web: WKWebView, conversation: String, canPresent: () -> Bool) async {
+        guard storageError == nil, AIFilePermissions.allows("agent_delegate"), canPresent(),
+              let task = tasks.first(where: { $0.phase == .handedOff && $0.transport == nil && $0.targetThread == conversation }),
+              let agent = agents.first(where: { $0.id == task.agentID }), available(agent),
+              let url = web.url, !web.isLoading, !capturing.contains(task.id),
+              Date() >= (nextCapture[task.id] ?? .distantPast) else { return }
+        nextCapture[task.id] = Date().addingTimeInterval(15)
+        capturing.insert(task.id)
+        defer { capturing.remove(task.id) }
+        do {
+            let capture = try await ChatGPTConversationMapCapture.captureLatest(from: web)
+            guard !Task.isCancelled, canPresent(), web.url == url, !web.isLoading,
+                  AIFilePermissions.allows("agent_delegate"), available(agent),
+                  let user = capture.latestUser, user.role == "user", user.complete,
+                  user.content.trimmingCharacters(in: .whitespacesAndNewlines) == task.handoffText.trimmingCharacters(in: .whitespacesAndNewlines),
+                  let answer = capture.latest, answer.role == "assistant", answer.complete,
+                  answer.id != user.id, !answer.content.isEmpty else { return }
+            guard answer.content.utf8.count <= Self.maxBytes else {
+                trace("result_exceeds_limit", task.id, agent.slot); return
+            }
+            try change(task.id) { current in
+                guard current.phase == .handedOff, current.targetThread == conversation else { throw NativeFileError("Delegation changed during capture.") }
+                current.result = answer.content
+                current.targetTurnID = answer.id
+                current.evidence = "chatgpt_bound_thread_complete_turn"
+                current.advance(.completed)
+            }
+        } catch { trace("capture_failed", task.id, agent.slot) }
+    }
+    private func transport(_ id: String, state: String, note: String) throws {
+        guard let task = tasks.first(where: { $0.id == id }), task.phase == .handedOff else { return }
+        guard task.transport != state || task.transportNote != note else { return }
+        try change(id) { value in
+            value.transport = state
+            value.transportNote = note
+        }
+        trace(state, id)
+    }
+
+    // Foreground-only driver. Work targets existing isolated session stores, never
+    // the currently selected profile's composer. No background execution guarantee.
+    // A durable intent precedes every insertion and click; uncertain clicks are observed
+    // but never repeated. One outstanding task per dedicated target thread.
+    func runDue(sessions: ChatGPTProfileSessionPool, canRun: () -> Bool) async {
+        guard !driving, storageError == nil, AIFilePermissions.allows("agent_delegate"), canRun() else { return }
+        driving = true
+        defer { driving = false }
+        let pending = tasks.filter { $0.phase == .handedOff && $0.targetThread != nil }
+        for task in pending.reversed() {
+            guard !Task.isCancelled, canRun(), AIFilePermissions.allows("agent_delegate") else { return }
+            guard let agent = agents.first(where: { $0.id == task.agentID }), available(agent),
+                  let bound = task.targetThread,
+                  let store = sessions.existingStore(providerID: agent.provider, profileID: agent.profileID),
+                  store.agentSessionAvailable, let url = store.webView.url,
+                  AgentProviderAdapter.thread(provider: agent.provider, slot: agent.slot, url: url) == bound else {
+                if task.transport != nil {
+                    do { try transport(task.id, state: task.transport ?? "approved", note: "Bound target is not loaded or signed in. Open its saved conversation to resume.") }
+                    catch { storageError = error.localizedDescription }
+                }
+                continue
+            }
+            let web = store.webView
+            func valid() -> Bool {
+                !Task.isCancelled && canRun() && AIFilePermissions.allows("agent_delegate") &&
+                    available(agent) && store.agentSessionAvailable && web.url == url &&
+                    tasks.contains { $0.id == task.id && $0.phase == .handedOff && $0.targetThread == bound }
+            }
+            func canMutate() -> Bool {
+                guard let providers, let profiles else { return false }
+                return valid() && (providers.activeProviderID != agent.provider ||
+                    profiles.activeProfileID(for: agent.provider) != agent.profileID)
+            }
+            do {
+                if let state = task.transport, ["approved","draftIntent","drafted"].contains(state), canMutate() {
+                    let probe = try await AgentProviderAdapter.call(web, provider: agent.provider, expectedURL: url,
+                                                                    prompt: task.handoffText, action: "probe")
+                    guard canMutate() else { continue }
+                    if probe.userMatched {
+                        try transport(task.id, state: "submitted", note: "Matching user turn found; waiting for response.")
+                    } else if probe.state == "ready" {
+                        if state == "approved" && probe.draft == "empty" {
+                            try transport(task.id, state: "draftIntent", note: "Preparing approved prompt; never overwrites an existing draft.")
+                            let inserted = try await AgentProviderAdapter.call(web, provider: agent.provider, expectedURL: url,
+                                                                              prompt: task.handoffText, action: "insert")
+                            guard valid() else { continue }
+                            if inserted.state == "inserted" {
+                                try transport(task.id, state: "drafted", note: "Exact prompt staged; waiting for unique Send control.")
+                            } else {
+                                try transport(task.id, state: "draftIntent", note: "Insertion not verified: " + inserted.state + ". Review target; no blind reinsertion.")
+                            }
+                        } else if (state == "draftIntent" || state == "drafted") && probe.draft == "matching" {
+                            guard canMutate() else { continue }
+                            // Probe Send separately so a missing control does not create an uncertain click.
+                            let readiness = try await AgentProviderAdapter.call(web, provider: agent.provider, expectedURL: url,
+                                                                               prompt: task.handoffText, action: "sendProbe")
+                            guard canMutate() else { continue }
+                            if readiness.state != "send_ready" {
+                                try transport(task.id, state: "drafted", note: "Waiting for unique Send: " + readiness.state)
+                                continue
+                            }
+                            try transport(task.id, state: "submitIntent", note: "Send intent persisted; uncertain submission will not be retried.")
+                            let sent = try await AgentProviderAdapter.call(web, provider: agent.provider, expectedURL: url,
+                                                                          prompt: task.handoffText, action: "send")
+                            guard valid() else { continue }
+                            try transport(task.id, state: sent.state == "clicked" ? "submitted" : "submitIntent",
+                                          note: sent.state == "clicked" ? "Send clicked; awaiting matching provider turn." : "Send not verified: " + sent.state + ". No automatic replay.")
+                        } else {
+                            try transport(task.id, state: state, note: "Draft is " + probe.draft + "; automatic dispatch will not replace it. Review target.")
+                        }
+                    } else {
+                        try transport(task.id, state: state, note: "Provider blocked dispatch: " + probe.state)
+                    }
+                }
+                guard valid() else { continue }
+                // ChatGPT's active-branch reader gives authoritative complete/latest
+                // metadata; all other providers require role evidence, final controls,
+                // and two identical response snapshots at least five seconds apart.
+                if agent.provider == .chatGPT {
+                    guard Date() >= (nextCapture[task.id] ?? .distantPast),
+                          !capturing.contains(task.id) else { continue }
+                    nextCapture[task.id] = Date().addingTimeInterval(15)
+                    capturing.insert(task.id)
+                    defer { capturing.remove(task.id) }
+                    let capture = try await ChatGPTConversationMapCapture.captureLatest(from: web)
+                    guard valid(), let user = capture.latestUser, user.role == "user", user.complete,
+                          user.content.trimmingCharacters(in: .whitespacesAndNewlines) == task.handoffText.trimmingCharacters(in: .whitespacesAndNewlines),
+                          let answer = capture.latest, answer.role == "assistant", answer.complete, !answer.id.isEmpty,
+                          answer.id != user.id, !answer.content.isEmpty else { continue }
+                    try finishCapture(task.id, text: answer.content, evidence: "chatgpt_bound_thread_complete_turn", turnID: answer.id)
+                } else {
+                    let result = try await AgentProviderAdapter.call(web, provider: agent.provider, expectedURL: url,
+                                                                     prompt: task.handoffText, action: "observe")
+                    guard valid(), result.userMatched else { observations.removeValue(forKey: task.id); continue }
+                    if task.transport != nil && tasks.first(where: { $0.id == task.id })?.transport != "submitted" {
+                        try transport(task.id, state: "submitted", note: "Matching user turn found; awaiting final response.")
+                    }
+                    guard !result.streaming, result.finalProof, let answer = result.answer, !answer.isEmpty else {
+                        observations.removeValue(forKey: task.id); continue
+                    }
+                    if let previous = observations[task.id], previous.answer == answer {
+                        if Date().timeIntervalSince(previous.at) >= 5 {
+                            try finishCapture(task.id, text: answer, evidence: agent.provider.rawValue + "_bound_dom_final_controls_stable", turnID: nil)
+                            observations.removeValue(forKey: task.id)
+                        }
+                    } else { observations[task.id] = (answer, Date()) }
+                }
+            } catch {
+                trace("adapter_failed", task.id, agent.slot)
+                if let state = tasks.first(where: { $0.id == task.id })?.transport {
+                    do { try transport(task.id, state: state, note: error.localizedDescription) }
+                    catch { storageError = error.localizedDescription }
+                }
+            }
+        }
+    }
+
+    private func finishCapture(_ id: String, text: String, evidence: String, turnID: String?) throws {
+        guard text.utf8.count <= Self.maxBytes else {
+            throw NativeFileError("Provider response exceeds 64 KiB; use reviewed manual result.")
+        }
+        try change(id) { current in
+            guard current.phase == .handedOff else { throw NativeFileError("Delegation changed during capture.") }
+            current.result = text
+            current.evidence = evidence
+            current.targetTurnID = turnID
+            current.transportNote = "Correlated response retained; awaiting local release."
+            current.advance(.completed)
+        }
+    }
+
+    private func publicTask(_ task: AgentDelegation, includeResult: Bool) -> [String: Any] {
+        var result: [String: Any] = ["task_id": task.id, "agent_id": task.agentID,
+                                     "origin_request_id": task.originRequestID, "phase": task.phase.rawValue]
+        if let evidence = task.evidence { result["evidence"] = evidence }
+        if let transport = task.transport { result["transport"] = transport }
+        if let note = task.transportNote { result["transport_note"] = note }
+        if includeResult, task.phase == .released, let text = task.result { result["result"] = text }
+        return result
+    }
+    func dispatch(_ operation: String, origin: String, requestID: String,
+                  params: ContextPortNativeFiles.Parameters) throws -> Data {
+        guard storageError == nil, AIFilePermissions.allows(operation) else { throw NativeFileError("Agent tools unavailable or disabled.") }
+        let response: [String: Any]
+        switch operation {
+        case "agent_list":
+            response = ["agents": agents.filter { available($0) }.map {
+                ["agent_id": $0.id, "provider": $0.provider.rawValue,
+                 "adapter": $0.boundThread != nil ? "reviewed_bound_provider_adapter" : "reviewed_manual_handoff",
+                 "target_bound": $0.boundThread != nil] as [String: Any]
+            }]
+        case "agent_delegate":
+            guard let agentID = params.agent_id, let prompt = params.text else { throw NativeFileError("agent_id and text are required.") }
+            response = publicTask(try enqueue(agentID: agentID, origin: origin, requestID: requestID, prompt: prompt), includeResult: false)
+        case "agent_status":
+            let scoped = tasks.filter { $0.origin == origin }
+            if let id = params.request_id {
+                guard let task = scoped.first(where: { $0.id == id }) else { throw NativeFileError("Unknown delegation for this conversation.") }
+                response = publicTask(task, includeResult: true)
+            } else { response = ["tasks": scoped.map { publicTask($0, includeResult: false) }] }
+        default: throw NativeFileError("Unsupported agent operation.")
+        }
+        return try JSONSerialization.data(withJSONObject: response, options: [.sortedKeys])
+    }
+    func released(for conversation: String) -> [AgentDelegation] {
+        guard storageError == nil, AIFilePermissions.allows("agent_delegate") else { return [] }
+        return tasks.filter { $0.origin == conversation && $0.phase == .released && $0.result != nil }
+    }
+    func report(_ task: AgentDelegation) throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: publicTask(task, includeResult: true), options: [.sortedKeys])
+        return "GF_COMPLETE\nid=agent-" + task.id + "\nworkspace=contextport\ncapability=local.agent_delegate\nstate=succeeded\npolling_required=false\nresult_json:\n" + String(decoding: data, as: UTF8.self)
+    }
+}
+
+struct AgentOrchestrationView: View {
+    @EnvironmentObject private var profiles: AIProfileManager
+    @EnvironmentObject private var providers: AIProviderManager
+    @ObservedObject private var center = AgentOrchestrator.shared
+    @EnvironmentObject private var sessions: ChatGPTProfileSessionPool
+    @AppStorage("device.ai.agents") private var enabled = false
+    @State private var status = ""
+    var body: some View {
+        List {
+            Section("Delegation") {
+                Toggle("Allow reviewed agent tasks", isOn: $enabled)
+                Text("Enroll each signed-in profile yourself. IDs identify enrolled login slots, not provider account credentials. Guests are excluded. Transfers and result releases require local review.").font(.caption)
+                if let error = center.storageError { Text(error).foregroundColor(.red) }
+                if !status.isEmpty { Text(status).textSelection(.enabled) }
+            }
+            ForEach(providers.providers) { provider in
+                Section(provider.displayName) {
+                    ForEach([profiles.primaryProfile(for: provider.id)] + profiles.savedProfiles(for: provider.id)) { profile in
+                        let slot = profile.storageID(for: provider.id)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(profile.displayName)
+                            if let agent = center.activeAgent(slot: slot) {
+                                Text(agent.id).font(.caption.monospaced()).textSelection(.enabled)
+                                Button("Copy agent ID") { UIPasteboard.general.string = agent.id }
+                                if let bound = agent.boundThread {
+                                    Text("Bound: " + bound).font(.caption).textSelection(.enabled)
+                                    Button("Unbind conversation (keep agent ID)") { attempt { try center.unbind(agent: agent) } }
+                                }
+                                Button("Bind loaded saved conversation") {
+                                    attempt {
+                                        guard let store = sessions.existingStore(providerID: provider.id, profileID: profile.id) else { throw NativeFileError("Open the intended saved conversation in this profile first.") }
+                                        try center.bind(agent: agent, store: store)
+                                    }
+                                }
+                                Button("Revoke enrollment", role: .destructive) { attempt { try center.revoke(slot: slot) } }
+                            } else {
+                                Button("Enroll this signed-in profile") { attempt { try center.enroll(provider: provider.id, profile: profile) } }
+                            }
+                        }.buttonStyle(.borderless)
+                    }
+                }
+            }
+            Section("Delegated tasks") {
+                if center.tasks.isEmpty { Text("No tasks yet.").foregroundColor(.secondary) }
+                ForEach(center.tasks) { task in
+                    NavigationLink {
+                        AgentDelegationDetail(taskID: task.id)
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text(String(task.prompt.prefix(100)))
+                            Text(task.phase.rawValue + " · " + String(task.id.prefix(8))).font(.caption).foregroundColor(.secondary)
+                        }
+                    }
+                }
+            }
+        }.navigationTitle("Agent Orchestrator")
+    }
+    private func attempt(_ work: () throws -> Void) {
+        do { try work(); status = "Agent registry updated." }
+        catch { status = error.localizedDescription }
+    }
+}
+
+private struct AgentDelegationDetail: View {
+    let taskID: String
+    @EnvironmentObject private var profiles: AIProfileManager
+    @EnvironmentObject private var providers: AIProviderManager
+    @EnvironmentObject private var sessions: ChatGPTProfileSessionPool
+    @EnvironmentObject private var app: AppModel
+    @ObservedObject private var center = AgentOrchestrator.shared
+    @State private var result = ""
+    @State private var status = ""
+    var body: some View {
+        Form {
+            if let task = center.tasks.first(where: { $0.id == taskID }) {
+                Section("Request") {
+                    Text(task.id).textSelection(.enabled)
+                    Text(task.phase.rawValue)
+                    if let note = task.transportNote { Text(note).font(.caption).textSelection(.enabled) }
+                    Text("Origin: " + task.origin).font(.caption).textSelection(.enabled)
+                    Text(task.prompt).textSelection(.enabled)
+                }
+                if let agent = center.agents.first(where: { $0.id == task.agentID }),
+                   let profile = profiles.profile(withID: agent.profileID, for: agent.provider) {
+                    Section("Target") {
+                        Text(agent.provider.provider.displayName + " · " + profile.displayName)
+                        Text(agent.id).font(.caption.monospaced()).textSelection(.enabled)
+                        if let thread = task.targetThread { Text(thread).font(.caption).textSelection(.enabled) }
+                        if task.phase == .awaitingApproval && center.available(agent) {
+                            Button("Open target profile") { open(agent, profile: profile) }
+                            if let bound = agent.boundThread {
+                                Text("Dedicated target: " + bound).font(.caption).textSelection(.enabled)
+                                Button("Approve automatic dispatch") { attempt { try center.approveAutomatic(task.id, agent: agent) } }
+                                Text("The loaded target profile receives this exact reviewed prompt while another profile is active. Existing drafts and attachments block dispatch.").font(.caption)
+                            }
+                            Button("Approve transfer and copy prompt") {
+                                attempt {
+                                    var target: String?
+                                    if let store = sessions.existingStore(providerID: agent.provider, profileID: profile.id), store.agentSessionAvailable {
+                                        target = AgentProviderAdapter.thread(provider: agent.provider, slot: agent.slot, url: store.webView.url)
+                                    }
+                                    let text = try center.approveHandoff(task.id, agent: agent, targetThread: target)
+                                    UIPasteboard.general.string = text
+                                    open(agent, profile: profile)
+                                }
+                            }
+                            Text("For ChatGPT, open the intended saved conversation first. Paste and send the reviewed task yourself; no existing draft is overwritten.").font(.caption)
+                        }
+                        if task.phase == .handedOff && center.available(agent) {
+                            Button("Open target profile") { open(agent, profile: profile) }
+                        }
+                    }
+                }
+                if task.phase == .handedOff {
+                    Section("Result") {
+                        Text("Bound providers capture a correlated final response when available. If the adapter cannot verify completion, record a reviewed manual result.").font(.caption)
+                        TextEditor(text: $result).frame(minHeight: 120)
+                        Button("Record manually supplied result") { attempt { try center.recordManualResult(task.id, text: result) } }
+                    }
+                }
+                if let response = task.result {
+                    Section("Result review") {
+                        Text(task.evidence ?? "Unverified").font(.caption)
+                        Text(response).textSelection(.enabled)
+                        if task.phase == .completed {
+                            Button("Release to originating chat") { attempt { try center.release(task.id) } }
+                        }
+                    }
+                }
+                if [.awaitingApproval, .handedOff, .completed].contains(task.phase) {
+                    Button("Cancel delegation", role: .destructive) { attempt { try center.cancel(task.id) } }
+                }
+                Section("Lifecycle") {
+                    ForEach(task.events.indices, id: \.self) { i in
+                        Text(task.events[i].phase.rawValue + " · " + task.events[i].at.formatted()).font(.caption)
+                    }
+                }
+            } else { Text("Delegation not found.") }
+            if !status.isEmpty { Text(status).foregroundColor(.secondary) }
+        }.navigationTitle("Delegation")
+    }
+    private func open(_ agent: ContextPortAgent, profile: AIProfile) {
+        providers.selectProvider(agent.provider.provider)
+        profiles.selectProfile(profile, for: agent.provider)
+        app.openChatGPTTabRequestID = UUID()
+    }
+    private func attempt(_ work: () throws -> Void) {
+        do { try work(); status = "Delegation updated." }
+        catch { status = error.localizedDescription }
+    }
+}

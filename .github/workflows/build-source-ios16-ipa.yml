@@ -1,8 +1,18 @@
-name: Build ContextPort iOS IPA (Manual)
+name: Build ContextPort iOS IPA (On Request)
 
 on:
+  pull_request:
+    types: [labeled]
   workflow_dispatch:
     inputs:
+      signing_mode:
+        description: Privileged embeds TrollStore filesystem entitlements. Unsigned preserves the archived app executable for troubleshooting.
+        required: true
+        type: choice
+        default: privileged
+        options:
+          - unsigned
+          - privileged
       configuration:
         description: Build configuration
         required: true
@@ -24,22 +34,107 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  group: manual-contextport-ios-ipa-${{ github.ref }}
-  cancel-in-progress: true
+  pull-requests: write
 
 env:
+  SIGNING_MODE: ${{ inputs.signing_mode || 'privileged' }}
   PROJECT_PATH: ChatGPTWebView.xcodeproj
   SCHEME_NAME: ChatGPTWebView
   ARCHIVE_PATH: build/ChatGPTWebView.xcarchive
   ARTIFACTS_PATH: artifacts
-  BUILD_CONFIGURATION: ${{ inputs.configuration }}
-  DEPLOYMENT_TARGET: ${{ inputs.deployment_target }}
+  BUILD_CONFIGURATION: ${{ inputs.configuration || 'Release' }}
+  DEPLOYMENT_TARGET: ${{ inputs.deployment_target || '16.0' }}
 
 jobs:
+  portable-preflight:
+    name: Portable preflight (Linux)
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.label.name == 'build-ios' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Test local service and composer before starting macOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash Tests/preflight.sh portable 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+
+      - name: Update PR build diagnostics
+        if: failure() && github.event_name == 'pull_request' && !cancelled()
+        uses: actions/github-script@v7
+        env:
+          BUILD_STATUS: ${{ job.status }}
+        with:
+          script: |
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const marker = '<!-- contextport-ios-build -->';
+            const issue = { ...context.repo, issue_number: context.issue.number };
+            const comments = await github.paginate(github.rest.issues.listComments, issue);
+            const existing = comments.find(comment =>
+              comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker));
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const logFile = path.join(process.env.RUNNER_TEMP, 'contextport-build.log');
+            let body = `${marker}\n**iOS build passed.** [Download the IPA from this run](${run}).`;
+            if (process.env.BUILD_STATUS === 'failure') {
+              const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
+              const lines = log.split(/\r?\n/);
+              // Prioritize actual diagnostics, not giant compiler invocations or archive summaries.
+              // Preserve the first actionable error and nearby source/caret/note lines.
+              const clean = line => line.replace(/\x1b\[[0-9;]*m/g, '').trimEnd();
+              const primary = /(?:^|\s)(?:fatal error|error):\s|^Traceback \(most recent call last\):|^\w+(?:Error|Exception):|^ld:|^Undefined symbols|^clang: error:|no app bundle was found/i;
+              const secondary = /(?:^|\s)(?:fatal:|failed:|permission denied|command not found|no such file or directory)|\*\* ARCHIVE FAILED \*\*/i;
+              const selected = new Set();
+              const diagnostics = [];
+              const add = (line) => {
+                const value = clean(line);
+                if (!value.trim() || selected.has(value)) return;
+                selected.add(value);
+                diagnostics.push(value.length > 1000 ? value.slice(0, 1000) + ' … [line truncated]' : value);
+              };
+              for (let i = 0; i < lines.length; i++) {
+                const line = clean(lines[i]);
+                if (line.length > 2500 || !primary.test(line)) continue;
+                add(line);
+                for (let j = i + 1; j <= Math.min(i + 4, lines.length - 1); j++) {
+                  const next = clean(lines[j]);
+                  if (next.length <= 500 && /(?:note:|^\s*\d+\s*\||^\s*\||^\s*[\^~]|^\s*File ")/.test(next)) add(next);
+                }
+              }
+              for (const line of lines) {
+                if (line.length <= 1500 && secondary.test(clean(line))) add(line);
+              }
+              if (!diagnostics.length) {
+                for (const line of lines.filter(line => line.trim() && line.length <= 1000).slice(-20)) add(line);
+              }
+              const details = diagnostics.join('\n').slice(0, 9000);
+              body = `${marker}\n**iOS portable preflight failed. macOS build not started.** [Open the run](${run}).\n\n` +
+                (details.trim() ? details.split('\n').map(line => '    ' + line).join('\n') :
+                  'The portable preflight did not produce a diagnostic log. Check the failed step in the run.');
+            }
+            if (existing) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...issue, body });
+            }
+
   build-ipa:
-    name: Build ContextPort unsigned IPA
+    needs: portable-preflight
+    name: Build ContextPort TrollStore IPA
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.label.name == 'build-ios' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    concurrency:
+      group: contextport-ios-ipa-${{ github.event.pull_request.head.ref || github.ref }}
+      cancel-in-progress: true
     runs-on: macos-latest
     timeout-minutes: 30
 
@@ -48,13 +143,23 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Record source commit
+        run: echo "SOURCE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - name: Run command bridge regression fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash Tests/preflight.sh native 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
 
       - name: Restore an IPA already built for this commit
         id: ipa_cache
         uses: actions/cache/restore@v4
         with:
           path: artifacts
-          key: contextport-unsigned-ipa-${{ runner.os }}-${{ inputs.configuration }}-ios${{ inputs.deployment_target }}-${{ github.sha }}-${{ inputs.cache_version }}
+          key: contextport-ipa-${{ env.SIGNING_MODE }}-${{ runner.os }}-${{ inputs.configuration || 'Release' }}-ios${{ inputs.deployment_target || '16.0' }}-${{ env.SOURCE_SHA }}-${{ inputs.cache_version || 'v1' }}
 
       - name: Identify Xcode cache version
         if: steps.ipa_cache.outputs.cache-hit != 'true'
@@ -72,33 +177,46 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/Library/Developer/Xcode/DerivedData
-          key: contextport-derived-data-${{ runner.os }}-${{ steps.xcode.outputs.cache_key }}-${{ inputs.configuration }}-ios${{ inputs.deployment_target }}-${{ hashFiles('project.yml', 'ChatGPTWebView/**/*.swift', 'ChatGPTWebView/**/*.m', 'ChatGPTWebView/**/*.h', 'ChatGPTWebView/**/*.xcassets/**', 'ChatGPTWebView/Resources/**', 'AppMemory/**/*.swift') }}
+          key: contextport-derived-data-${{ runner.os }}-${{ steps.xcode.outputs.cache_key }}-${{ inputs.configuration || 'Release' }}-ios${{ inputs.deployment_target || '16.0' }}-${{ hashFiles('project.yml', 'ChatGPTWebView/**/*.swift', 'ChatGPTWebView/**/*.m', 'ChatGPTWebView/**/*.h', 'ChatGPTWebView/**/*.xcassets/**', 'ChatGPTWebView/Resources/**', 'AppMemory/**/*.swift') }}
           restore-keys: |
-            contextport-derived-data-${{ runner.os }}-${{ steps.xcode.outputs.cache_key }}-${{ inputs.configuration }}-ios${{ inputs.deployment_target }}-
+            contextport-derived-data-${{ runner.os }}-${{ steps.xcode.outputs.cache_key }}-${{ inputs.configuration || 'Release' }}-ios${{ inputs.deployment_target || '16.0' }}-
 
       - name: Install XcodeGen
         if: steps.ipa_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/contextport-build.log") 2>&1
           if ! command -v xcodegen >/dev/null 2>&1; then
             brew install xcodegen
           fi
           xcodegen --version
+
+      - name: Cache verified Python support archive
+        if: steps.ipa_cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/contextport-python
+          key: contextport-python-support-${{ hashFiles('prepare-python.sh') }}
 
       - name: Generate Xcode project
         if: steps.ipa_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/contextport-build.log") 2>&1
+          bash prepare-python.sh
           xcodegen generate
           test -f "$PROJECT_PATH/project.pbxproj"
+          xcodebuild -list -json -project "$PROJECT_PATH" > "$RUNNER_TEMP/contextport-schemes.json"
+          python3 Tests/verify_xcode_schemes.py "$RUNNER_TEMP/contextport-schemes.json"
 
-      - name: Build the unsigned ContextPort app
+      - name: Build the ContextPort TrollStore app
         if: steps.ipa_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/contextport-build.log") 2>&1
 
           rm -rf build "$ARTIFACTS_PATH"
           mkdir -p build "$ARTIFACTS_PATH/Payload"
@@ -111,6 +229,8 @@ jobs:
             -destination 'generic/platform=iOS' \
             -archivePath "$PWD/$ARCHIVE_PATH" \
             IPHONEOS_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" \
+            CONTEXTPORT_SOURCE_COMMIT="$SOURCE_SHA" \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -125,9 +245,17 @@ jobs:
 
           APP_NAME="$(basename "$APP_PATH")"
           ditto "$APP_PATH" "$ARTIFACTS_PATH/Payload/$APP_NAME"
+          cp ios-mcp/file_service.py "$ARTIFACTS_PATH/Payload/$APP_NAME/file_service.py"
+          python3 ios-mcp/build_packages.py "$ARTIFACTS_PATH/Payload/$APP_NAME"
+          PACKAGED="$ARTIFACTS_PATH/Payload/$APP_NAME"
+          bash ios-mcp/native/package.sh "$PACKAGED" "$SIGNING_MODE"
+          python3 Tests/verify_archive_signing.py "$APP_PATH" "$PACKAGED" "$SIGNING_MODE"
+          python3 Tests/verify_runtime_bundle.py "$ARTIFACTS_PATH/Payload/$APP_NAME"
 
-          SHORT_SHA="${GITHUB_SHA::7}"
-          IPA_NAME="ContextPort-${SHORT_SHA}-${BUILD_CONFIGURATION}.ipa"
+          SHORT_SHA="${SOURCE_SHA::7}"
+          SUFFIX=""
+          if [[ "$SIGNING_MODE" == privileged ]]; then SUFFIX="-privileged"; fi
+          IPA_NAME="ContextPort-${SHORT_SHA}-${BUILD_CONFIGURATION}${SUFFIX}.ipa"
           (
             cd "$ARTIFACTS_PATH"
             ditto -c -k --sequesterRsrc --keepParent Payload "$IPA_NAME"
@@ -139,12 +267,12 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: artifacts
-          key: contextport-unsigned-ipa-${{ runner.os }}-${{ inputs.configuration }}-ios${{ inputs.deployment_target }}-${{ github.sha }}-${{ inputs.cache_version }}
+          key: contextport-ipa-${{ env.SIGNING_MODE }}-${{ runner.os }}-${{ inputs.configuration || 'Release' }}-ios${{ inputs.deployment_target || '16.0' }}-${{ env.SOURCE_SHA }}-${{ inputs.cache_version || 'v1' }}
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: ContextPort-${{ inputs.configuration }}-${{ github.sha }}
+          name: ContextPort-${{ inputs.configuration || 'Release' }}-${{ env.SOURCE_SHA }}
           path: artifacts/*.ipa
           if-no-files-found: error
           retention-days: 14
@@ -158,9 +286,68 @@ jobs:
             echo
             echo "- Configuration: \`$BUILD_CONFIGURATION\`"
             echo "- Minimum iOS version: \`$DEPLOYMENT_TARGET\`"
-            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- Commit: \`$SOURCE_SHA\`"
             echo "- Reused cached IPA: \`${{ steps.ipa_cache.outputs.cache-hit == 'true' }}\`"
-            echo "- Signing: unsigned"
+            echo "- App signing mode: $SIGNING_MODE. Embedded frameworks are unchanged."
             echo
-            echo "Download the IPA from the workflow run's Artifacts section. It must be signed before installation on an iPhone."
+            echo "Download the IPA from the workflow run's Artifacts section. Install the privileged IPA with TrollStore. The unsigned fallback leaves app signing to the installer."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Update PR build diagnostics
+        if: always() && github.event_name == 'pull_request' && !cancelled()
+        uses: actions/github-script@v7
+        env:
+          BUILD_STATUS: ${{ job.status }}
+        with:
+          script: |
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const marker = '<!-- contextport-ios-build -->';
+            const issue = { ...context.repo, issue_number: context.issue.number };
+            const comments = await github.paginate(github.rest.issues.listComments, issue);
+            const existing = comments.find(comment =>
+              comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker));
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const logFile = path.join(process.env.RUNNER_TEMP, 'contextport-build.log');
+            let body = `${marker}\n**iOS build passed.** [Download the IPA from this run](${run}).`;
+            if (process.env.BUILD_STATUS === 'failure') {
+              const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
+              const lines = log.split(/\r?\n/);
+              // Prioritize actual diagnostics, not giant compiler invocations or archive summaries.
+              // Preserve the first actionable error and nearby source/caret/note lines.
+              const clean = line => line.replace(/\x1b\[[0-9;]*m/g, '').trimEnd();
+              const primary = /(?:^|\s)(?:fatal error|error):\s|^Traceback \(most recent call last\):|^\w+(?:Error|Exception):|^ld:|^Undefined symbols|^clang: error:|no app bundle was found/i;
+              const secondary = /(?:^|\s)(?:fatal:|failed:|permission denied|command not found|no such file or directory)|\*\* ARCHIVE FAILED \*\*/i;
+              const selected = new Set();
+              const diagnostics = [];
+              const add = (line) => {
+                const value = clean(line);
+                if (!value.trim() || selected.has(value)) return;
+                selected.add(value);
+                diagnostics.push(value.length > 1000 ? value.slice(0, 1000) + ' … [line truncated]' : value);
+              };
+              for (let i = 0; i < lines.length; i++) {
+                const line = clean(lines[i]);
+                if (line.length > 2500 || !primary.test(line)) continue;
+                add(line);
+                for (let j = i + 1; j <= Math.min(i + 4, lines.length - 1); j++) {
+                  const next = clean(lines[j]);
+                  if (next.length <= 500 && /(?:note:|^\s*\d+\s*\||^\s*\||^\s*[\^~]|^\s*File ")/.test(next)) add(next);
+                }
+              }
+              for (const line of lines) {
+                if (line.length <= 1500 && secondary.test(clean(line))) add(line);
+              }
+              if (!diagnostics.length) {
+                for (const line of lines.filter(line => line.trim() && line.length <= 1000).slice(-20)) add(line);
+              }
+              const details = diagnostics.join('\n').slice(0, 9000);
+              body = `${marker}\n**iOS build failed.** [Open the run](${run}).\n\n` +
+                (details.trim() ? details.split('\n').map(line => '    ' + line).join('\n') :
+                  'The build did not produce a compiler or packaging log. Check the failed step in the run.');
+            }
+            if (existing) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...issue, body });
+            }

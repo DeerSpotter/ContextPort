@@ -1,5 +1,49 @@
 import SwiftUI
 
+enum ChatRibbonAction {
+    case saveContext
+    case insertStarterPrompt
+    case pasteContext
+    case attachFiles
+    case refresh
+    case stop
+    case scrollToBottom
+    case scanLatestCommand
+}
+
+final class ChatActionBridge: ObservableObject {
+    @Published private(set) var hasPendingPasteContext = false
+    @Published private(set) var hasPendingAttachments = false
+    @Published private(set) var actionRequestID = UUID()
+    private(set) var requestedAction: ChatRibbonAction?
+    @Published var scanStatus = ""
+    @Published var scanInProgress = false
+
+    var hasReadyHandoff: Bool {
+        hasPendingPasteContext || hasPendingAttachments
+    }
+
+    var nextReadyAction: ChatRibbonAction? {
+        if hasPendingPasteContext {
+            return .pasteContext
+        }
+        if hasPendingAttachments {
+            return .attachFiles
+        }
+        return nil
+    }
+
+    func updatePendingState(pasteContext: Bool, attachments: Bool) {
+        hasPendingPasteContext = pasteContext
+        hasPendingAttachments = attachments
+    }
+
+    func request(_ action: ChatRibbonAction) {
+        requestedAction = action
+        actionRequestID = UUID()
+    }
+}
+
 struct RootView: View {
     @EnvironmentObject private var appModel: AppModel
     @EnvironmentObject private var updateChecker: AppUpdateChecker
@@ -8,14 +52,71 @@ struct RootView: View {
     @EnvironmentObject private var profileSessionPool: ChatGPTProfileSessionPool
     @Environment(\.openURL) private var openURL
     @AppStorage("developerModeEnabled") private var developerModeEnabled = false
+    @StateObject private var chatActions = ChatActionBridge()
     @State private var selectedTab: AppTab = .assistant
     @State private var isShowingProfiles = false
+    @Environment(\.scenePhase) private var companionPhase
+    @AppStorage("device.nativeFileGrant") private var sharedGrant = Data()
+    @AppStorage("device.healthThread") private var sharedThread = ""
+    @AppStorage("device.autoStart") private var autoStart = true
+    @State private var deviceRequest: ChatDeviceRequest?
     @State private var isShowingSettings = false
+    @State private var isShowingDevicePanel = false
+    @State private var isShowingWorkspace = false
+    @AppStorage("device.healthStatus") private var operationStatus = ""
+    @AppStorage("device.commandMonitorStatus") private var operationMonitor = ""
+    @ObservedObject private var localCompanion = CompanionSession.shared
 
     var body: some View {
         ZStack(alignment: .bottom) {
             ZStack {
-                AIChatTabView()
+                AIChatTabView(actionBridge: chatActions,
+                              isChatActive: selectedTab == .assistant && !isShowingSettings && !isShowingWorkspace && deviceRequest == nil,
+                              devicePanel: $isShowingDevicePanel)
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if !isShowingDevicePanel {
+                            HStack(spacing: 8) {
+                                Image(systemName: localCompanion.sampleVerified ? "checkmark.circle.fill" : "exclamationmark.circle")
+                                    .foregroundStyle(localCompanion.sampleVerified ? Color.green : Color.secondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(operationStatus.isEmpty ? "ContextPort" : operationStatus)
+                                        .font(.caption).lineLimit(2)
+                                    if !operationMonitor.isEmpty {
+                                        Text(operationMonitor).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                }
+                                Spacer(minLength: 4)
+                                Button {
+                                    isShowingProfiles = false
+                                    isShowingWorkspace = true
+                                } label: {
+                                    Image(systemName: "square.grid.2x2").frame(width: 44, height: 32)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Component Workspace")
+                                .accessibilityIdentifier("contextPortWorkspace")
+                            }
+                            .padding(.horizontal, 8)
+                            .background(.regularMaterial)
+                        }
+                        if !chatActions.scanStatus.isEmpty {
+                            HStack(spacing: 8) {
+                                if chatActions.scanInProgress { ProgressView().controlSize(.small) }
+                                Text(chatActions.scanStatus)
+                                    .font(.footnote)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .accessibilityIdentifier("commandScanStatus")
+                                Button {
+                                    chatActions.scanStatus = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                                }
+                                .accessibilityLabel("Dismiss scan status")
+                            }
+                            .padding(8)
+                            .background(.regularMaterial)
+                        }
+                    }
                     .opacity(selectedTab == .assistant ? 1 : 0)
                     .allowsHitTesting(selectedTab == .assistant)
                     .accessibilityHidden(selectedTab != .assistant)
@@ -37,6 +138,8 @@ struct RootView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.bottom, 34)
+            .allowsHitTesting(!isShowingSettings && !isShowingWorkspace)
+            .accessibilityHidden(isShowingSettings || isShowingWorkspace)
 
             if isShowingProfiles {
                 Color.black.opacity(0.001)
@@ -77,28 +180,110 @@ struct RootView: View {
                 selectedTab: $selectedTab,
                 provider: providerManager.activeProvider,
                 developerModeEnabled: developerModeEnabled,
+                actionBridge: chatActions,
+                onScan: {
+                    selectedTab = .assistant
+                    isShowingProfiles = false
+                    chatActions.request(.scanLatestCommand)
+                },
+                onConnect: {
+                    isShowingProfiles = false
+                    selectedTab = .assistant
+                    isShowingDevicePanel = true
+                    DeveloperLiveInterceptorModel.native("ribbon", "connect_test", detail: "Native device panel opened.")
+                },
                 onProfiles: {
                     isShowingProfiles.toggle()
                 },
                 onSettings: {
                     isShowingProfiles = false
                     isShowingSettings = true
+                    DeveloperLiveInterceptorModel.native("settings", "opened", detail: "Native settings route opened.")
                 }
             )
+            .allowsHitTesting(!isShowingSettings && !isShowingDevicePanel && !isShowingWorkspace)
+            .accessibilityHidden(isShowingSettings || isShowingDevicePanel || isShowingWorkspace)
             .zIndex(4)
+
+            if isShowingWorkspace {
+                NavigationStack {
+                    ComponentWorkspaceView()
+                        .toolbar {
+                            ToolbarItem(placement: .navigationBarTrailing) {
+                                Button("Done") { isShowingWorkspace = false }
+                            }
+                        }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(uiColor: .systemBackground))
+                .zIndex(5)
+            }
+
+            // Use an explicit native route instead of competing sheet presenters.
+            if isShowingSettings {
+                SettingsView(updateChecker: updateChecker, onDone: {
+                    isShowingSettings = false
+                    DeveloperLiveInterceptorModel.native("settings", "closed", detail: "Native settings route closed.")
+                })
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(uiColor: .systemBackground))
+                .zIndex(5)
+            }
+            ApprovalPopupHost(
+                active: companionPhase == .active && selectedTab == .assistant &&
+                    !isShowingSettings && !isShowingWorkspace && !isShowingDevicePanel &&
+                    !isShowingProfiles && deviceRequest == nil && providerManager.activeProviderID == .chatGPT,
+                conversation: sharedThread
+            )
+            .zIndex(6)
+        }
+        .onAppear { AgentOrchestrator.shared.attach(profiles: profileManager, providers: providerManager) }
+        .onChange(of: DeviceMCPLauncher.scope(sharedGrant, thread: sharedThread)) { _ in
+            Task { await CompanionSession.shared.updateShare() }
+        }
+        .task(id: autoStart && companionPhase == .active) {
+            if autoStart && companionPhase == .active {
+                await CompanionSession.shared.refresh()
+            }
+        }
+        .task(id: companionPhase == .active) {
+            guard companionPhase == .active else { return }
+            while !Task.isCancelled {
+                await CloudWatchCenter.shared.refreshDue()
+                do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
+            }
+        }
+        .task(id: companionPhase == .active) {
+            guard companionPhase == .active else { return }
+            while !Task.isCancelled {
+                await AgentOrchestrator.shared.runDue(sessions: profileSessionPool, canRun: { companionPhase == .active })
+                let active = AgentOrchestrator.shared.tasks.contains { $0.phase == .handedOff && $0.targetThread != nil }
+                do { try await Task.sleep(nanoseconds: active ? 3_000_000_000 : 12_000_000_000) } catch { return }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ChatDeviceRequest.notification)) { event in
+            guard deviceRequest == nil else { return }
+            deviceRequest = event.object as? ChatDeviceRequest
+        }
+        .sheet(item: $deviceRequest) { request in
+            ChatDeviceReview(request: request).environmentObject(appModel)
+        }
+        .onChange(of: appModel.toolDraft) { draft in
+            guard draft != nil else { return }
+            selectedTab = .assistant
+            isShowingSettings = false
+            isShowingWorkspace = false
         }
         .onChange(of: appModel.openChatGPTTabRequestID) { _ in
+            isShowingSettings = false
             selectedTab = .assistant
+            isShowingWorkspace = false
             isShowingProfiles = false
         }
         .onChange(of: developerModeEnabled) { isEnabled in
             if !isEnabled && selectedTab == .developer {
                 selectedTab = .assistant
             }
-        }
-        .sheet(isPresented: $isShowingSettings) {
-            SettingsView(updateChecker: updateChecker)
-                .presentationDetents([.medium, .large])
         }
         .alert(item: $updateChecker.availableUpdate) { update in
             Alert(
@@ -137,6 +322,9 @@ private struct CompactBottomSwitcher: View {
     @Binding var selectedTab: AppTab
     let provider: AIProvider
     let developerModeEnabled: Bool
+    @ObservedObject var actionBridge: ChatActionBridge
+    let onScan: () -> Void
+    let onConnect: () -> Void
     let onProfiles: () -> Void
     let onSettings: () -> Void
 
@@ -157,6 +345,19 @@ private struct CompactBottomSwitcher: View {
             ) {
                 selectedTab = .memory
             }
+
+            ChatActionRibbonControl(bridge: actionBridge, onScan: onScan)
+
+            Button(action: onConnect) {
+                Image(systemName: "externaldrive.badge.checkmark")
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(width: 44, height: 34)
+                    .contentShape(Rectangle())
+                    .foregroundColor(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Connect and test device")
+            .accessibilityIdentifier("contextPortConnectTest")
 
             if developerModeEnabled {
                 CompactTabButton(
@@ -185,11 +386,131 @@ private struct CompactBottomSwitcher: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Settings")
+            .accessibilityIdentifier("contextPortSettings")
         }
         .frame(height: 34)
         .frame(maxWidth: .infinity)
         .background(.ultraThinMaterial)
         .overlay(Rectangle().fill(Color.secondary.opacity(0.16)).frame(height: 0.5), alignment: .top)
+    }
+}
+
+private struct ChatActionRibbonControl: View {
+    @ObservedObject var bridge: ChatActionBridge
+    let onScan: () -> Void
+    @State private var pulse = false
+
+    var body: some View {
+        Group {
+            if bridge.hasReadyHandoff {
+                Button {
+                    if let action = bridge.nextReadyAction {
+                        bridge.request(action)
+                    }
+                } label: {
+                    actionCircle(isReady: true)
+                }
+                .accessibilityLabel(readyAccessibilityLabel)
+                .accessibilityHint("Runs the waiting chat handoff")
+            } else {
+                Menu {
+                    Button {
+                        bridge.request(.saveContext)
+                    } label: {
+                        Label("Save Context", systemImage: "tray.and.arrow.down")
+                    }
+
+                    Button {
+                        bridge.request(.insertStarterPrompt)
+                    } label: {
+                        Label("Insert AI Starter Prompt", systemImage: "text.bubble")
+                    }
+                    .accessibilityIdentifier("insertAIStarterPrompt")
+
+                    Button {
+                        onScan()
+                    } label: {
+                        Label("Scan Last Command", systemImage: "text.magnifyingglass")
+                    }
+
+                    Button {
+                        bridge.request(.refresh)
+                    } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                    }
+
+                    Divider()
+
+                    Button {
+                        bridge.request(.stop)
+                    } label: {
+                        Label("Stop", systemImage: "stop.circle")
+                    }
+
+                    Button {
+                        bridge.request(.scrollToBottom)
+                    } label: {
+                        Label("Scroll to Bottom", systemImage: "arrow.down.to.line")
+                    }
+                } label: {
+                    actionCircle(isReady: false)
+                }
+                .menuOrder(.fixed)
+                .accessibilityLabel("Chat actions")
+                .accessibilityIdentifier("contextPortChatActions")
+                .accessibilityHint("Opens Save Context, Insert AI Starter Prompt, Scan Last Command, refresh, stop, and scroll actions")
+            }
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
+        .frame(height: 32)
+        .onAppear {
+            updatePulse(bridge.hasReadyHandoff)
+        }
+        .onChange(of: bridge.hasReadyHandoff) { isReady in
+            updatePulse(isReady)
+        }
+    }
+
+    private var readyAccessibilityLabel: String {
+        bridge.hasPendingPasteContext ? "Paste context ready" : "Attachments ready"
+    }
+
+    private func updatePulse(_ isReady: Bool) {
+        pulse = false
+        guard isReady else { return }
+        withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) {
+            pulse = true
+        }
+    }
+
+    private func actionCircle(isReady: Bool) -> some View {
+        ZStack {
+            if isReady {
+                Circle()
+                    .stroke(Color.red.opacity(0.55), lineWidth: 2)
+                    .frame(width: 26, height: 26)
+                    .scaleEffect(pulse ? 1.34 : 1.02)
+                    .opacity(pulse ? 0.12 : 0.72)
+            }
+
+            Circle()
+                .fill(isReady ? Color.red : Color.accentColor)
+                .frame(width: 26, height: 26)
+
+            Image(systemName: readySystemImage(isReady: isReady))
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(.white)
+        }
+        .scaleEffect(isReady && pulse ? 1.08 : 0.98)
+        .frame(maxWidth: .infinity)
+        .frame(height: 32)
+        .contentShape(Rectangle())
+    }
+
+    private func readySystemImage(isReady: Bool) -> String {
+        guard isReady else { return "ellipsis" }
+        return bridge.hasPendingPasteContext ? "doc.on.clipboard" : "paperclip"
     }
 }
 
@@ -350,6 +671,7 @@ private struct CompactTabButton: View {
 
 private struct SettingsView: View {
     @ObservedObject var updateChecker: AppUpdateChecker
+    let onDone: () -> Void
     @EnvironmentObject private var providerManager: AIProviderManager
     @EnvironmentObject private var profileSessionPool: ChatGPTProfileSessionPool
     @EnvironmentObject private var launchSettings: MemoryLaunchSettings
@@ -357,7 +679,6 @@ private struct SettingsView: View {
     @AppStorage(ChatGPTProfileSessionPool.restoreLastChatDefaultsKey) private var restoreLastChatEnabled = true
     @AppStorage("StartChatGPTChatsAsTemporary") private var startChatGPTChatsAsTemporary = true
     @AppStorage("developerModeEnabled") private var developerModeEnabled = false
-    @Environment(\.dismiss) private var dismiss
     @State private var showingRestartNotice = false
 
     private let developerSupportURL = URL(string: "https://buymeacoffee.com/spotterdeer")!
@@ -519,6 +840,41 @@ private struct SettingsView: View {
                     Text("Adds a Dev tab with separate Static source capture and Live WKWebView interception. Static indexing remains manual. Live capture runs only after Start Live Capture is pressed and continues while you return to an AI tab until explicitly stopped.")
                 }
 
+                Section("Tools") {
+                    NavigationLink("Component Workspace") { ComponentWorkspaceView() }
+                    NavigationLink("Extension Studio") { ExtensionStudioView() }
+                    NavigationLink("Cloud Watches") { CloudWatchView() }
+                    NavigationLink("Agent Orchestrator") { AgentOrchestrationView() }
+                    NavigationLink("Independent Extension Recovery") { ExtensionRecoveryView() }
+                    NavigationLink("Recovery & Device Tests") { DeviceRecoveryCenter() }
+                    NavigationLink("Device Permissions") { DevicePermissions() }
+                    NavigationLink("Tools and IPA Builds") { ContextPortToolsView() }
+                }
+
+                Section("Device MCP") {
+                    NavigationLink("Connect to Device Companion") {
+                        DeviceMCPView()
+                    }
+                    if let rootless = Bundle.main.url(
+                        forResource: "ContextPort-Device-MCP-Rootless", withExtension: "deb"
+                    ), let rootful = Bundle.main.url(
+                        forResource: "ContextPort-Device-MCP-Rootful", withExtension: "deb"
+                    ) {
+                        ShareLink(item: rootless) {
+                            Label("Export Rootless Package", systemImage: "square.and.arrow.up")
+                        }
+                        ShareLink(item: rootful) {
+                            Label("Export Rootful Package", systemImage: "square.and.arrow.up")
+                        }
+                        Text("Save the package to Files for separate installation. The companion requires Python 3.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Device packages are unavailable in this build.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 Section("Updates") {
                     Toggle("Check for updates on start", isOn: $updateChecker.checkForUpdatesOnStart)
                 }
@@ -537,15 +893,12 @@ private struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Done") {
-                        dismiss()
-                    }
+                    Button("Done", action: onDone)
+                        .accessibilityIdentifier("contextPortSettingsDone")
                 }
             }
             .alert("Settings Saved", isPresented: $showingRestartNotice) {
-                Button("Close Settings") {
-                    dismiss()
-                }
+                Button("Close Settings", action: onDone)
                 Button("Keep Adjusting", role: .cancel) {}
             } message: {
                 Text("Fully close ContextPort from the app switcher, then reopen it to test the selected access, follow, rendering, and media controls from a clean start.")

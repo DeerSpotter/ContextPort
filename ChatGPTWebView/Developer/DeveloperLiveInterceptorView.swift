@@ -83,9 +83,9 @@ struct DeveloperLiveInterceptorView: View {
                     }
                     .disabled(model.events.isEmpty || isSavingToMemory)
                 } header: {
-                    Text("Live Interceptor")
+                    Text("Live Interceptor · Web & App")
                 } footer: {
-                    Text("Live capture installs a bounded JavaScript bridge in each currently loaded provider WKWebView. It watches fetch, XMLHttpRequest, WebSocket, EventSource, sendBeacon, navigation, and browser resource timing. Cookies, authorization headers, and complete streaming bodies are never collected. Body previews are off by default and remain capped when enabled. Capture continues while you switch back to the AI tab until you press Stop. Save Everything archives the complete retained log at the moment the button is pressed, regardless of the current search or filters.")
+                    Text("Live capture includes native ContextPort app diagnostics and a bounded JavaScript bridge in each currently loaded provider WKWebView. It watches fetch, XMLHttpRequest, WebSocket, EventSource, sendBeacon, navigation, and browser resource timing. Cookies, authorization headers, and complete streaming bodies are never collected. Native tracing records app version, lifecycle, command stages, request IDs, permission decisions, MCP failures and delivery status without storing native file contents or credentials. Body previews are off by default and remain capped when enabled. Capture continues while you switch back to the AI tab until you press Stop. Save Everything archives the complete retained log at the moment the button is pressed, regardless of the current search or filters.")
                 }
 
                 Section("Filters") {
@@ -120,7 +120,7 @@ struct DeveloperLiveInterceptorView: View {
             }
             .navigationTitle("Live Interceptor")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $searchText, prompt: "Search URL, method, status, or session")
+            .searchable(text: $searchText, prompt: "Search URL, request ID, app stage, or session")
             .onChange(of: captureBodyPreviews) { enabled in
                 guard model.isCapturing else { return }
                 model.updateBodyPreviewCapture(enabled)
@@ -155,7 +155,7 @@ struct DeveloperLiveInterceptorView: View {
 
     private var emptyStateMessage: String {
         if model.isCapturing {
-            return "Listening for live WKWebView traffic. Return to an AI tab and use the provider normally."
+            return "Listening for native app events and live WKWebView traffic. Return to an AI tab and use the provider normally."
         }
         if model.events.isEmpty {
             return "No live events captured. Press Start Live Capture, then return to an AI tab."
@@ -216,7 +216,7 @@ private struct DeveloperLiveEventRow: View {
                 }
             }
 
-            Text(event.displayURL)
+            Text(event.kind == "native" ? (event.detail ?? event.phase) : event.displayURL)
                 .font(.system(.caption, design: .monospaced))
                 .foregroundColor(.secondary)
                 .lineLimit(2)
@@ -317,6 +317,7 @@ private enum DeveloperLiveEventKindFilter: String, CaseIterable, Identifiable {
     case socket
     case resource
     case navigation
+    case native
     case other
 
     var id: String { rawValue }
@@ -329,6 +330,7 @@ private enum DeveloperLiveEventKindFilter: String, CaseIterable, Identifiable {
         case .socket: return "Socket"
         case .resource: return "Resources"
         case .navigation: return "Navigation"
+        case .native: return "Native App"
         case .other: return "Other"
         }
     }
@@ -347,8 +349,10 @@ private enum DeveloperLiveEventKindFilter: String, CaseIterable, Identifiable {
             return event.kind == "resource"
         case .navigation:
             return event.kind == "navigation"
+        case .native:
+            return event.kind == "native"
         case .other:
-            return !["fetch", "xhr", "websocket", "eventsource", "resource", "navigation"].contains(event.kind)
+            return !["fetch", "xhr", "websocket", "eventsource", "resource", "navigation", "native"].contains(event.kind)
         }
     }
 }
