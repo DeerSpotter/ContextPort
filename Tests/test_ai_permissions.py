@@ -12,6 +12,13 @@ defer { prefs.removePersistentDomain(forName: suite) }
 func allowed(_ op: String) -> Bool { AIFilePermissions.allows(op, defaults: prefs) }
 precondition(allowed("list_files") && allowed("read_file"))
 precondition(!allowed("request_write") && !allowed("request_delete") && !allowed("shell"))
+precondition(!allowed("request_tool") && !allowed("list_tools"))
+prefs.set(true, forKey: "device.ai.custom")
+precondition(AIFilePermissions.customOperations.allSatisfy(allowed))
+prefs.set(false, forKey: "device.python")
+precondition(!allowed("request_tool"))
+prefs.set(true, forKey: "device.python")
+precondition(allowed("tool_result"))
 prefs.set(false, forKey: "device.ai.read")
 precondition(!allowed("read_file") && allowed("list_files"))
 prefs.set(true, forKey: "device.ai.write")
@@ -21,6 +28,7 @@ prefs.set(false, forKey: "device.delete")
 precondition(!allowed("request_delete"))
 prefs.set(false, forKey: "device.ai.enabled")
 precondition(!AIFilePermissions.operations.contains(where: allowed))
+precondition(!AIFilePermissions.customOperations.contains(where: allowed))
 precondition(allowed("diagnostics"))
 '''
 with tempfile.TemporaryDirectory() as tmp:

@@ -5,6 +5,7 @@ import CryptoKit
 
 enum AIFilePermissions {
     static let operations = ["list_files", "read_file", "request_write", "request_delete"]
+    static let customOperations = ["list_tools", "request_tool", "tool_result"]
 
     static func allows(_ operation: String, defaults: UserDefaults = .standard) -> Bool {
         if operation == "diagnostics" { return true }
@@ -17,6 +18,8 @@ enum AIFilePermissions {
         case "read_file": return enabled("device.ai.read", true)
         case "request_write": return enabled("device.ai.write", false)
         case "request_delete": return enabled("device.ai.delete", false) && enabled("device.delete", true)
+        case "list_tools", "request_tool", "tool_result":
+            return enabled("device.ai.custom", false) && enabled("device.python", true)
         default: return false
         }
     }
@@ -28,6 +31,7 @@ struct AIFilePermissionControls: View {
     @AppStorage("device.ai.read") private var read = true
     @AppStorage("device.ai.write") private var write = false
     @AppStorage("device.ai.delete") private var delete = false
+    @AppStorage("device.ai.custom") private var custom = false
     @AppStorage("device.nativeFileGrant") private var grant = Data()
     @AppStorage("device.healthThread") private var thread = ""
 
@@ -39,6 +43,7 @@ struct AIFilePermissionControls: View {
                 Toggle("Read files", isOn: $read)
                 Toggle("Request text creation or replacement", isOn: $write)
                 Toggle("Request single-file deletion", isOn: $delete)
+                Toggle("Allow reviewed custom tool requests", isOn: $custom)
             }.disabled(!enabled)
             Text(thread.isEmpty ? "No saved chat authorized." : "Authorized chat " + String(thread.split(separator: "|").last ?? ""))
             if thread.isEmpty {
@@ -58,6 +63,7 @@ struct AIFilePermissionControls: View {
             Text("Shared folder " + (ContextPortFileGrant.load(grant)?.name ?? "Documents/AI Files"))
             Text("Chat reads return file contents to the provider. Each change needs approval below. Protected changes require the separate helper switch. Replacement and deletion also require their individual device switches. Local WebDAV and MCP token holders retain read access until you revoke the folder or stop the service.")
             NavigationLink("Review pending file change") { PendingWriteView() }
+            NavigationLink("Review custom tool request") { CustomToolReviewView() }
             NavigationLink("Choose device folder") { BundledFolderPicker() }
             if !grant.isEmpty {
                 Button("Return to AI Files", role: .destructive) { grant = Data() }

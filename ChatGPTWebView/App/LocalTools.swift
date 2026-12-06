@@ -41,6 +41,7 @@ struct LocalToolsView: View {
     @State private var editing = false
     @State private var draftName = ""
     @State private var draftSource = ""
+    @ObservedObject private var registry = CustomToolRegistry.shared
     @AppStorage("ExtraDownloadExtensions") private var extensions = ""
 
     private var service: Bool { name == "file_service.py" }
@@ -52,6 +53,10 @@ struct LocalToolsView: View {
                 TextField("Extra extensions, e.g. stp, dwg", text: $extensions)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                 Text("Comma-separated changes apply on the next link tap.")
+            }
+            Section("Custom tool requests") {
+                NavigationLink("Review pending tool request") { CustomToolReviewView() }
+                Text("Enable reviewed custom tool requests in Device Permissions, then opt in each installed version below. Chat can propose input; execution and result release require local review.")
             }
             Section("Python updates") {
                 Text("Only install trusted code. It runs with the app’s permissions, including file and network access. A faulty tool can crash the app.")
@@ -101,6 +106,13 @@ struct LocalToolsView: View {
                     }
                 }
                 if installed && !service {
+                    Section("AI discovery") {
+                        Toggle("Allow chat to request this exact version", isOn: Binding(
+                            get: { registry.isEnabled(name: name, source: source) },
+                            set: { registry.setEnabled($0, name: name, source: source) }
+                        )).disabled(!allowed)
+                        Text("Updating or restoring source requires enabling that version again. A request cannot execute without local approval.")
+                    }
                     Section("Run locally") {
                         TextEditor(text: $input).frame(minHeight: 90)
                         Button("Run tool") { invoke("run") }.disabled(!allowed)
@@ -179,6 +191,7 @@ struct LocalToolsView: View {
         do {
             var current = try LocalTools.load()
             try current.replace(name, code)
+            registry.setEnabled(false, name: name, source: "")
             tools = current
             select(name, code ?? "")
             status = service ? "Fully close ContextPort, reopen it and tap Start Companion." : "Saved. Changes are available immediately."

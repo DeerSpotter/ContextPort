@@ -82,6 +82,8 @@ enum ContextPortNativeFiles {
         let offset: Int?
         let limit: Int?
         var text: String? = nil
+        var tool: String? = nil
+        var request_id: String? = nil
     }
 
     struct Result: Encodable {
