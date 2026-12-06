@@ -169,7 +169,7 @@ final class CustomToolRegistry: ObservableObject {
             pending = Pending(id: id, conversation: conversation, tool: name, digest: digest, input: input)
             output = nil; error = nil; released = false; progress = ""
             result = ["state": "pending_device_approval", "request_id": id, "tool": name,
-                      "review": "Native approval popup or Settings → Device Permissions → Review custom tool request"]
+                      "review": "Native approval popup or Server → Custom tool review"]
         case "tool_result":
             guard let item = pending, item.conversation == conversation, params.request_id == item.id else {
                 throw NativeFileError("No matching tool request in this app session.")
@@ -196,7 +196,7 @@ final class CustomToolRegistry: ObservableObject {
             if item.tool.hasSuffix(".cpx") {
                 let package = try validatedPackage(item)
                 let value = try await ExtensionEngine.shared.run(package, input: item.input, requestID: item.id,
-                    beforeRun: { try self.validatePending(item) })
+                    origin: item.conversation, beforeRun: { try self.validatePending(item) })
                 guard pending == item else { return }
                 try validatePending(item)
                 output = value

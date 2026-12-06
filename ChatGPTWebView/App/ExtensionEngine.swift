@@ -120,9 +120,10 @@ final class ExtensionEngine: ObservableObject {
     }
 
     private func execute(_ package: ExtensionPackage, input: String, state: inout String,
-                         requestID: String) async throws -> String {
+                         requestID: String, origin: String? = nil,
+                         beforeRun: (() throws -> Void)? = nil) async throws -> String {
         var value = try package.checkedInput(input)
-        for step in package.workflow {
+        for (index, step) in package.workflow.enumerated() {
             guard ExtensionSafety.permitsPython, !Task.isCancelled else { throw ExtensionFailure("Extension execution interrupted.") }
             status = step.detail
             switch step {
@@ -132,9 +133,15 @@ final class ExtensionEngine: ObservableObject {
             case .runtimeInfo:
                 let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
                 let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
-                value = "ContextPort " + version + " (" + build + "), extension API 1"
+                value = "ContextPort " + version + " (" + build + "), extension API 2"
             case .loadState: value = state
             case .saveState: state = value
+            case .agentRequest:
+                try beforeRun?()
+                guard let origin, !requestID.isEmpty else {
+                    throw ExtensionFailure("Native agent requests require a reviewed chat-bound package invocation.")
+                }
+                value = try ExtensionAgentAPI.invoke(value, origin: origin, requestID: requestID + ".agent." + String(index))
             }
             guard ExtensionPackage.bounded(value, 65536) else { throw ExtensionFailure("Workflow output exceeds 64 KiB.") }
         }
@@ -143,7 +150,7 @@ final class ExtensionEngine: ObservableObject {
     }
 
     func run(_ package: ExtensionPackage, input: String, requestID: String = "", fixtureMode: Bool = false,
-             beforeRun: (() throws -> Void)? = nil) async throws -> String {
+             origin: String? = nil, beforeRun: (() throws -> Void)? = nil) async throws -> String {
         try await acquire("Running " + package.title)
         defer { release() }
         try beforeRun?()
@@ -155,7 +162,8 @@ final class ExtensionEngine: ObservableObject {
             guard try library.active[package.id]?.digest == digest else { throw ExtensionFailure("Installed package version changed.") }
         }
         var state = fixtureMode ? "" : (library.state[package.id] ?? "")
-        let value = try await execute(package, input: input, state: &state, requestID: requestID)
+        let value = try await execute(package, input: input, state: &state, requestID: requestID,
+            origin: fixtureMode ? nil : origin, beforeRun: beforeRun)
         guard ExtensionSafety.permitsPython, !Task.isCancelled else { throw ExtensionFailure("Extension permission changed or job cancelled.") }
         try beforeRun?()
         if !fixtureMode, package.workflow.contains(.saveState) {

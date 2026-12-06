@@ -17,7 +17,7 @@ struct ExtensionPackage: Codable, Equatable, Identifiable {
         let initial: String
     }
     enum Step: String, Codable, CaseIterable {
-        case python, trim, uppercase, runtimeInfo, loadState, saveState
+        case python, trim, uppercase, runtimeInfo, loadState, saveState, agentRequest
         var detail: String {
             switch self {
             case .python: return "Execute locally trusted package source"
@@ -26,6 +26,7 @@ struct ExtensionPackage: Codable, Equatable, Identifiable {
             case .runtimeInfo: return "App version and runtime API"
             case .loadState: return "Read this package's private state"
             case .saveState: return "Save this package's private state"
+            case .agentRequest: return "Request scoped agent discovery, delegation or status"
             }
         }
     }
@@ -61,7 +62,9 @@ struct ExtensionPackage: Codable, Equatable, Identifiable {
         value.utf8.count <= count && !value.utf8.contains(0)
     }
     func validate() throws {
-        guard schemaVersion == 1, apiVersion == 1, Self.identifier(id),
+        guard schemaVersion == 1, [1, 2].contains(apiVersion), Self.identifier(id),
+              apiVersion == 2 || !workflow.contains(.agentRequest),
+              !workflow.contains(.agentRequest) || tests.isEmpty,
               version.range(of: #"^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$"#, options: .regularExpression) != nil,
               !title.isEmpty, Self.bounded(title, 120), Self.bounded(notes, 16384),
               Self.bounded(source, 524288), dependencies.count <= 16,

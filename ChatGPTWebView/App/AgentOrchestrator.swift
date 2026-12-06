@@ -320,6 +320,10 @@ final class AgentOrchestrator: ObservableObject {
         }
         driving = true
         defer { driving = false }
+        for task in tasks where task.phase == .handedOff && task.transport == nil {
+            guard !Task.isCancelled, canRun() else { return }
+            await observeManual(task, sessions: sessions)
+        }
         let pending = tasks.filter { $0.phase == .handedOff && $0.transport != nil }
         pool.retain(Set(pending.map { $0.sessionID ?? $0.id }))
         for original in pending.reversed() {
@@ -458,8 +462,13 @@ final class AgentOrchestrator: ObservableObject {
                         } else { observations[id] = (answer, Date()) }
                     } else { observations.removeValue(forKey: id) }
                 }
-                guard route != task.origin, !tasks.contains(where: { $0.id != id && ($0.targetThread == route || $0.origin == route) }) else {
-                    throw NativeFileError("Provider returned a conversation owned by another task or origin.")
+                guard route != task.origin, !tasks.contains(where: { other in
+                    guard other.id != id else { return false }
+                    if other.origin == route { return true }
+                    return other.targetThread == route &&
+                        (task.sessionMode != "resume" || [.awaitingApproval, .handedOff, .completed].contains(other.phase))
+                }) else {
+                    throw NativeFileError("Provider returned a conversation owned by another active task or origin.")
                 }
                 if task.targetThread != route {
                     try change(id) { current in current.targetThread = route; current.candidateThread = nil }
@@ -479,6 +488,31 @@ final class AgentOrchestrator: ObservableObject {
                 }
             }
         }
+    }
+
+    private func observeManual(_ task: AgentDelegation, sessions: ChatGPTProfileSessionPool) async {
+        guard let agent = agents.first(where: { $0.id == task.agentID }), available(agent),
+              agent.provider != .chatGPT, let target = task.targetThread,
+              let store = sessions.existingStore(providerID: agent.provider, profileID: agent.profileID),
+              store.agentSessionAvailable, let url = store.webView.url,
+              AgentProviderAdapter.thread(provider: agent.provider, slot: agent.slot, url: url) == target else { return }
+        do {
+            let result = try await AgentProviderAdapter.call(store.webView, provider: agent.provider,
+                expectedURL: url, prompt: task.handoffText, action: "observe")
+            guard !Task.isCancelled, ChatHealth.enabled, AIFilePermissions.allows("agent_delegate"),
+                  available(agent), store.agentSessionAvailable, store.webView.url == url,
+                  tasks.contains(where: { $0.id == task.id && $0.phase == .handedOff && $0.targetThread == target }),
+                  result.userMatched, !result.streaming, result.finalProof,
+                  let answer = result.answer, !answer.isEmpty else {
+                observations.removeValue(forKey: task.id); return
+            }
+            if let previous = observations[task.id], previous.answer == answer {
+                if Date().timeIntervalSince(previous.at) >= 5 {
+                    try finishCapture(task.id, text: answer, evidence: agent.provider.rawValue + "_manual_bound_dom_final_controls_stable", turnID: nil)
+                    observations.removeValue(forKey: task.id)
+                }
+            } else { observations[task.id] = (answer, Date()) }
+        } catch { trace("manual_capture_failed", task.id, agent.slot) }
     }
 
     private func finishCapture(_ id: String, text: String, evidence: String, turnID: String?) throws {
