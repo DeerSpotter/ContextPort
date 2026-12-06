@@ -19,5 +19,5 @@ void CPInstallConversationScrollGuard(WKWebView * _Nonnull webView);
 // Read-only process metadata using the app's existing identity.
 NSDictionary<NSString *, id> * _Nonnull CPProcessSnapshot(void);
 
-// Local terminal only; uses normal app identity, not the protected helper.
+// Locally approved terminal commands; normal app identity, not the protected helper.
 NSDictionary<NSString *, id> * _Nonnull CPLocalShell(NSString * _Nonnull command, NSString * _Nonnull directory);

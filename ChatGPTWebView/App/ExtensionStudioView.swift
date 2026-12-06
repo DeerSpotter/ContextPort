@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import CryptoKit
+import UIKit
 
 private final class PackageDownloadDelegate: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -65,6 +66,7 @@ struct ExtensionStudioView: View {
     @State private var document: LocalToolBackupDocument?
     @State private var confirm = false
     @State private var restoring = false
+    @State private var enableAfterInstall = false
     init(prefillURL: String = "", prefillDigest: String = "") {
         _address = State(initialValue: prefillURL)
         _hash = State(initialValue: prefillDigest)
@@ -105,6 +107,12 @@ struct ExtensionStudioView: View {
                 Text("Downloads are staged in app memory, checksum-verified and reviewed before installation. The app chooses its own storage location; no arbitrary destination or automatic execution. A package link tapped in chat pre-fills these fields.")
             }
             Section("Package editor") {
+                Button("Paste package JSON for review") {
+                    if let pasted = UIPasteboard.general.string, pasted.utf8.count <= ExtensionPackage.maxBytes {
+                        source = pasted; staged = nil; enableAfterInstall = false
+                        status = "Pasted source. Validate and review before installation."
+                    } else { status = "Clipboard has no package text within 2 MiB." }
+                }.disabled(safeMode)
                 TextEditor(text: $source).font(.system(.footnote, design: .monospaced))
                     .frame(minHeight: 220).autocorrectionDisabled().textInputAutocapitalization(.never)
                 Button("Validate and preview package") {
@@ -133,6 +141,7 @@ struct ExtensionStudioView: View {
                     }.disabled(safeMode || engine.busy)
                     Text("Tests execute trusted Python with app permissions, but native package state is disposable during tests.")
                         .font(.caption)
+                    Toggle("Enable this exact version for chat requests after install", isOn: $enableAfterInstall)
                     Button("Review and install or replace") { confirm = true }
                         .disabled(!loaded || safeMode || engine.busy)
                 }
@@ -166,7 +175,7 @@ struct ExtensionStudioView: View {
             Section("Online monitoring") {
                 NavigationLink("Cloud Watches") { CloudWatchView() }
             }
-            Section("Native capability registry · API 1") {
+            Section("Native capability registry · API 2") {
                 ForEach(ExtensionPackage.Step.allCases, id: \.rawValue) { step in
                     LabeledContent(step.rawValue, value: step.detail).font(.caption)
                 }
@@ -201,7 +210,7 @@ struct ExtensionStudioView: View {
                             isPresented: $confirm, titleVisibility: .visible) {
             Button(restoring ? "Validate and restore" : "Validate and install") {
                 if restoring, let restored = stagedLibrary { Task { await restore(restored) } }
-                else if let staged { Task { await install(staged) } }
+                else if let staged { let enable = enableAfterInstall; Task { await install(staged, enable: enable) } }
                 restoring = false
             }
             Button("Cancel", role: .cancel) { restoring = false }
@@ -219,6 +228,7 @@ struct ExtensionStudioView: View {
         catch { status = error.localizedDescription }
     }
     private func stage(_ package: ExtensionPackage) {
+        enableAfterInstall = false
         staged = package
         stagedLibrary = nil
         edit(package)
@@ -234,7 +244,7 @@ struct ExtensionStudioView: View {
             status = "Downloaded and SHA-256 verified. Review staged package."
         } catch { status = error.localizedDescription }
     }
-    private func install(_ package: ExtensionPackage) async {
+    private func install(_ package: ExtensionPackage, enable: Bool) async {
         guard ExtensionSafety.permitsPython, !engine.busy else { return }
         do {
             try await engine.validate(package)
@@ -242,7 +252,7 @@ struct ExtensionStudioView: View {
             var current = try ExtensionLibrary.load()
             try current.replace(package)
             try current.save()
-            registry.setPackageEnabled(false, package: package)
+            registry.setPackageEnabled(enable, package: package)
             library = current
             status = "Installed \(package.id) \(package.version) into Application Support. Previous version retained. No IPA rebuild."
         } catch { status = error.localizedDescription }
@@ -290,7 +300,7 @@ struct ExtensionRunnerView: View {
                     get: { registry.packageEnabled(package) },
                     set: { registry.setPackageEnabled($0, package: package) }
                 )).disabled(safeMode)
-                Text("Chat requests require local approval and explicit result release. Input and output are sent only through the existing authorized-chat flow.").font(.caption)
+                Text("Chat requests require local approval. You may approve execution and returning its output together, or review the result separately.").font(.caption)
             }
             Section("Input") {
                 if package.fields.isEmpty {

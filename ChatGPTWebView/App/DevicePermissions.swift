@@ -12,6 +12,7 @@ enum AIFilePermissions {
     static let approvalOperations = ["request_approval"]
     static let storageOperations = ["storage_scan"]
     static let processOperations = ["process_list"]
+    static let terminalOperations = ["terminal_propose"]
 
     static func allows(_ operation: String, defaults: UserDefaults = .standard) -> Bool {
         if operation == "diagnostics" { return true }
@@ -23,6 +24,7 @@ enum AIFilePermissions {
         case "request_approval": return enabled("device.ai.approvalPopup", true)
         case "storage_scan": return enabled("device.ai.storageScan", true) && enabled("device.ai.approvalPopup", true)
         case "process_list": return enabled("device.ai.processList", true) && enabled("device.ai.approvalPopup", true)
+        case "terminal_propose": return enabled("device.ai.terminal", false) && enabled("device.ai.approvalPopup", true) && !defaults.bool(forKey: "device.extensionSafeMode")
         case "inspect_ui": return enabled("device.ai.inspectUI", true)
         case "cloud_watch_status": return enabled("device.ai.cloudWatch", true)
         case "agent_list", "agent_delegate", "agent_status": return enabled("device.ai.agents", false)
@@ -49,6 +51,7 @@ struct AIFilePermissionControls: View {
     @AppStorage("device.ai.approvalPopup") private var approvalPopup = true
     @AppStorage("device.ai.storageScan") private var storageScan = true
     @AppStorage("device.ai.processList") private var processList = true
+    @AppStorage("device.ai.terminal") private var terminal = false
     @AppStorage("device.nativeFileGrant") private var grant = Data()
     @AppStorage("device.healthThread") private var thread = ""
     @AppStorage("device.automaticRequests") private var automaticRequests = true
@@ -67,7 +70,9 @@ struct AIFilePermissionControls: View {
                 Toggle("Allow general approval requests", isOn: $approvalPopup)
                 Toggle("Allow reviewed device storage scans", isOn: $storageScan)
                 Toggle("Allow reviewed process snapshots", isOn: $processList)
+                Toggle("Allow chat to propose shell commands for local approval", isOn: $terminal)
             }.disabled(!enabled)
+            Text("Terminal proposals never run without your exact-command approval. Commands have the app’s actual permissions and can read or change accessible files. Approved output returns to the originating chat.").font(.caption)
             Text("Live UI inspection returns current app and ChatGPT control geometry, structural markers and composer state. It does not return message text, draft text, credentials, screenshots or other apps.").font(.caption)
             Text(thread.isEmpty ? "No active saved chat." : "Active authorized chat " + String(thread.split(separator: "|").last ?? ""))
             Toggle("Automatic authorization for all saved chats", isOn: Binding(

@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 import Darwin
 
-// Locally typed commands only. Never connected to the chat request parser.
+// The manual console and reviewed chat proposals use the same native shell runner.
 struct DeviceTerminalView: View {
     @State private var input = ""
     @State private var directory = "/"
@@ -15,11 +15,14 @@ struct DeviceTerminalView: View {
     @State private var reviewedDirectory = ""
     @State private var reviewedMode = ""
     @AppStorage("device.localTerminal") private var enabled = false
+    @AppStorage("device.ai.terminal") private var chatProposals = false
 
     var body: some View {
         Form {
             Section("Local terminal") {
                 Toggle("Enable local terminal", isOn: $enabled).disabled(busy)
+                Toggle("Allow chat-proposed shell commands", isOn: $chatProposals).disabled(busy)
+                Text("Chat proposals appear in the native approval popup. You approve the exact command and its output returning to that chat.").font(.caption)
                 Text("Commands run with ContextPort’s existing app permissions (UID \(geteuid())). Shell launch may be blocked by iOS. Python uses the bundled interpreter. Neither mode uses the privileged reader. Commands can change files; only enter code you trust.").font(.caption)
                 Picker("Interpreter", selection: $mode) {
                     Text("Shell").tag("Shell")
@@ -37,6 +40,10 @@ struct DeviceTerminalView: View {
                     .textInputAutocapitalization(.never)
                     .frame(minHeight: 90)
                     .disabled(busy)
+                Button("Paste command for review") {
+                    guard let text = UIPasteboard.general.string, !text.utf8.contains(0), text.utf8.count <= 32768 else { append("Clipboard has no valid command within 32 KiB."); return }
+                    input = text
+                }.disabled(busy)
                 Button("Review and run") {
                     reviewedInput = input
                     reviewedDirectory = directory
@@ -52,6 +59,7 @@ struct DeviceTerminalView: View {
                 Button("Copy output") { UIPasteboard.general.string = output }.disabled(output.isEmpty)
                 Button("Clear output") { output = "" }.disabled(busy)
                 Button("App diagnostics") { output = DeviceMCPLauncher.diagnostics() }.disabled(busy)
+                NavigationLink("Develop and install extensions") { ExtensionStudioView() }
             }
         }
         .navigationTitle("Terminal")

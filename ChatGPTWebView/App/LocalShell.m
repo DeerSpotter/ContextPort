@@ -13,8 +13,8 @@ static NSDictionary *CPShellError(NSString *stage, int code) {
     return @{@"error": [NSString stringWithFormat:@"%@: %s (errno %d)", stage, strerror(code), code]};
 }
 
-// Invoked by the native user-operated terminal only. No persona attributes,
-// root helper, network endpoint or chat command dispatch.
+// Invoked only after local review of an exact command. No persona attributes,
+// root helper or network endpoint.
 NSDictionary<NSString *, id> *CPLocalShell(NSString *command, NSString *directory) {
     const char *shell = "/bin/sh";
     if (access(shell, X_OK) != 0) shell = "/var/jb/bin/sh";

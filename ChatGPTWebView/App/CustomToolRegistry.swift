@@ -143,7 +143,7 @@ final class CustomToolRegistry: ObservableObject {
                         "output_format": package.output.rawValue, "requires_local_approval": true]
             }
             } catch { packageFailure = error.localizedDescription }
-            result = ["tools": catalog + packages, "execution": "local approval and result release required"]
+            result = ["tools": catalog + packages, "execution": "local approval required; optional separate result review"]
             if let packageFailure { result["extension_library_error"] = packageFailure }
         case "request_tool":
             // A released result is durably retained by the receipt ledger.
@@ -186,7 +186,7 @@ final class CustomToolRegistry: ObservableObject {
         return try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
     }
 
-    func runApproved() async {
+    func runApproved(returnAutomatically: Bool = false) async {
         guard !busy, let item = pending, output == nil, error == nil else { return }
         do {
             try validatePending(item)
@@ -209,6 +209,7 @@ final class CustomToolRegistry: ObservableObject {
                 output = value
             }
         } catch { self.error = error.localizedDescription }
+        if returnAutomatically && pending == item && !busy { release() }
     }
 
     func release() {
@@ -256,7 +257,7 @@ struct CustomToolReviewControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-                Text("Only locally installed and enabled code versions are discoverable. A tool runs with this app's actual permissions. Inspect its source in Local Updates & Tools before approving. Results are private until separately released to the authorized chat.")
+                Text("Only locally installed and enabled code versions are discoverable. A tool runs with this app's actual permissions. Inspect its source in Local Updates & Tools before approving. Approve execution and return together, or choose to review the result separately.")
                 if let item = registry.pending {
                     Text(item.tool).font(.headline)
                     Text("Request " + item.id).font(.caption.monospaced())
@@ -287,7 +288,8 @@ struct CustomToolReviewControls: View {
                 } else { Text("No pending custom tool request.") }
         }
         .confirmationDialog("Run this installed tool with ContextPort’s permissions?", isPresented: $confirm, titleVisibility: .visible) {
-            Button("Approve execution") { Task { await registry.runApproved() } }
+            Button("Run and return output to chat") { Task { await registry.runApproved(returnAutomatically: true) } }
+            Button("Run and review result separately") { Task { await registry.runApproved() } }
         }
     }
 }

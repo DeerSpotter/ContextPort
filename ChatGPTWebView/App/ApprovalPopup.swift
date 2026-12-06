@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 
-// General decisions are not execution permissions. Only local UI can decide.
+// Local decisions are bound to the displayed operation and exact request. General questions are not execution permissions.
 // The request is session-local; the existing command ledger retains its final reply.
 @MainActor
 final class ApprovalRequestCenter: ObservableObject {
@@ -45,7 +45,7 @@ final class ApprovalRequestCenter: ObservableObject {
 
 // This is an in-app native overlay rather than injected HTML or an iOS
 // notification. It uses the existing review models and cannot authorize
-// arbitrary execution. One exact request/stage at a time; Later is not approval.
+// unreviewed execution. One exact request/stage at a time; Later is not approval.
 struct ApprovalPopupHost: View {
     let active: Bool
     let conversation: String
@@ -78,6 +78,7 @@ struct ApprovalPopupHost: View {
             case .question(let request):
                 if request.operation == "storage_scan" { return "Approve storage scan and return result" }
                 if request.operation == "process_list" { return "Approve process snapshot and return result" }
+                if request.operation == "terminal_propose" { return "Review proposed shell command" }
                 return "Approval requested"
             }
         }
@@ -171,10 +172,14 @@ struct ApprovalPopupHost: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Request " + request.id).font(.caption.monospaced())
                 Text(verbatim: request.text).textSelection(.enabled)
+                if request.operation == "terminal_propose" {
+                    Text("This is a real shell command. It may read or modify files accessible to ContextPort. Approve only the exact command you intend to run and whose output you want returned to this chat. No privileged helper is used.").font(.caption)
+                } else {
                 Text(["storage_scan", "process_list"].contains(request.operation) ? "Approval runs this read-only request and automatically returns its metadata to this originating chat provider. No file contents or changes." : "Your decision is returned to this chat only. It does not run a tool, release data or change device permissions.").font(.caption)
+                }
                 HStack {
                     approvalButton("Reject", destructive: true) { general.decide(request, approved: false) }
-                    approvalButton("Approve", primary: true) { general.decide(request, approved: true) }
+                    approvalButton(request.operation == "terminal_propose" ? "Run exact command and return output" : "Approve", primary: true) { general.decide(request, approved: true) }
                 }
             }
         case .agent(let task):
