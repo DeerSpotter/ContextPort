@@ -1,5 +1,40 @@
 import Foundation
 
+// Exact data attributes, never arbitrary selectors or executable JavaScript.
+struct ConversationMarkers: Codable, Equatable {
+    var root = "data-turn-key"
+    var identity = "data-turn-key"
+    var assistant = "data-markdown-text-style"
+    var assistantValue = "assistant-message"
+    var user = "data-user-message-bubble"
+    var userValue = ""
+    var finishing = "data-turn-finishing"
+    var finishingValue = ""
+
+    func validate() throws {
+        func attribute(_ name: String) -> Bool {
+            name.range(of: #"^data-[a-z0-9][a-z0-9-]{0,78}$"#, options: .regularExpression) != nil
+        }
+        func value(_ text: String) -> Bool {
+            text.isEmpty || text.range(of: #"^[A-Za-z0-9_-]{1,80}$"#, options: .regularExpression) != nil
+        }
+        guard [root, identity, assistant, user].allSatisfy(attribute),
+              finishing.isEmpty || attribute(finishing),
+              [assistantValue, userValue, finishingValue].allSatisfy(value),
+              assistant != user || (!assistantValue.isEmpty && !userValue.isEmpty && assistantValue != userValue),
+              root != assistant, root != user else {
+            throw NSError(domain: "ContextPort.ProviderRules", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "Specify distinct structural role markers, a turn root and stable identity using exact data-* attributes. Values may contain letters, digits, underscore or hyphen."
+            ])
+        }
+    }
+
+    var arguments: [String: String] {
+        ["root": root, "identity": identity, "assistant": assistant, "assistantValue": assistantValue,
+         "user": user, "userValue": userValue, "finishing": finishing, "finishingValue": finishingValue]
+    }
+}
+
 // Data-only provider rules. No downloaded JavaScript, evaluation, or change
 // to conversation authorization. The selector is an exact button identity.
 struct ProviderSendRules: Codable, Equatable {
@@ -14,7 +49,8 @@ struct ProviderSendRules: Codable, Equatable {
     var editorTestID: String? = nil
     var composerContainer: String? = nil
     var conversationMode: String? = nil
-    static let conversationModes = ["automatic", "modern", "legacy"]
+    var conversationMarkers: ConversationMarkers? = nil
+    static let conversationModes = ["automatic", "modern", "legacy", "custom"]
 
     static let containerKinds = ["form", "background", "testid", "body", "floating", "layout"]
 
@@ -27,6 +63,7 @@ struct ProviderSendRules: Codable, Equatable {
         guard valid(inputID), valid(inputTestID), inputID.isEmpty || inputTestID.isEmpty,
               composerContainer == nil || Self.containerKinds.contains(composerContainer ?? ""),
               conversationMode == nil || Self.conversationModes.contains(conversationMode ?? ""),
+              conversationMode != "custom" || conversationMarkers != nil,
               valid(sendTestID), valid(sendButtonID), labelValid, count <= 1,
               allowNearbySend != true || count == 1,
               (8...40).contains(minimumSize), (2...30).contains(waitSeconds) else {
@@ -34,6 +71,7 @@ struct ProviderSendRules: Codable, Equatable {
                 NSLocalizedDescriptionKey: "Specify at most one exact identity each for editor and Send, a supported composer container, size 8–40, wait 2–30 seconds. Nearby matching requires an exact Send identity."
             ])
         }
+        try conversationMarkers?.validate()
     }
 
     var javascriptArguments: [String: Any] {
@@ -41,7 +79,8 @@ struct ProviderSendRules: Codable, Equatable {
          "sendAriaLabel": sendAriaLabel ?? "", "allowNearbySend": allowNearbySend == true,
          "editorID": editorID ?? "", "editorTestID": editorTestID ?? "",
          "composerContainer": composerContainer ?? "",
-         "conversationMode": conversationMode ?? "automatic"]
+         "conversationMode": conversationMode ?? "automatic",
+         "conversationMarkers": conversationMarkers?.arguments ?? [:]]
     }
 }
 

@@ -1106,13 +1106,31 @@ enum ChatHealth {
     // delivery confirmation. Modern CSS markers were identified in the device
     // source export, not inferred from message text.
     static let turnRecognition = #"""
-    const modernTurnSelector = '[data-turn-key]';
-    const modernAssistantSelector = '[data-turn-response="answer"],[data-local-conversation-final-assistant],[data-markdown-text-style="assistant-message"]';
-    const modernUserSelector = '[data-user-message-bubble]';
     function recognitionMode() {
       const rules = typeof providerRules !== 'undefined' ? providerRules : {};
       return rules.conversationMode || 'automatic';
     }
+    const markerRules = (typeof providerRules !== 'undefined' ? providerRules.conversationMarkers : null) || {};
+    // Revalidate even in JavaScript; no CSS fragments, escapes or executable code.
+    function exactMarker(name, value = '') {
+      if (!/^data-[a-z0-9][a-z0-9-]{0,78}$/.test(name || '') ||
+          (value && !/^[A-Za-z0-9_-]{1,80}$/.test(value))) return null;
+      return '[' + name + (value ? '="' + value + '"' : '') + ']';
+    }
+    const customLayout = recognitionMode() === 'custom';
+    const customRoot = exactMarker(markerRules.root);
+    const customAssistant = exactMarker(markerRules.assistant, markerRules.assistantValue);
+    const customUser = exactMarker(markerRules.user, markerRules.userValue);
+    const customIdentity = exactMarker(markerRules.identity);
+    const customFinish = markerRules.finishing ? exactMarker(markerRules.finishing, markerRules.finishingValue) : null;
+    const validCustom = !!(customRoot && customAssistant && customUser && customIdentity &&
+      customAssistant !== customUser && (!markerRules.finishing || customFinish));
+    const modernTurnSelector = customLayout && validCustom ? customRoot : '[data-turn-key]';
+    const modernAssistantSelector = customLayout && validCustom ? customAssistant :
+      '[data-turn-response="answer"],[data-local-conversation-final-assistant],[data-markdown-text-style="assistant-message"]';
+    const modernUserSelector = customLayout && validCustom ? customUser : '[data-user-message-bubble]';
+    const markerAttributes = customLayout && validCustom ?
+      [markerRules.root,markerRules.identity,markerRules.assistant,markerRules.user,markerRules.finishing].filter(Boolean) : [];
     function outermost(nodes) {
       return nodes.filter(node => !nodes.some(other => other !== node && other.contains(node)));
     }
@@ -1141,12 +1159,13 @@ enum ChatHealth {
       return outermost(nodes).map(node => ({node,root:node,role:node.getAttribute('data-message-author-role')}));
     }
     function currentLayout() {
+      if (customLayout) return validCustom && modernRoots().length ? 'custom' : 'incompatible';
       const roots = modernRoots(), mode = recognitionMode();
       if (roots.length) return mode === 'legacy' ? 'incompatible' : 'modern';
       return mode === 'modern' ? 'incompatible' : 'legacy';
     }
     function latestRenderedTurn() {
-      if (currentLayout() === 'modern') {
+      if (['modern','custom'].includes(currentLayout())) {
         const root = modernRoots().pop();
         if (!root) return null;
         // An empty or ambiguous newest turn blocks detection. Never look back
@@ -1159,6 +1178,11 @@ enum ChatHealth {
     function renderedTurnID(turn) {
       if (!turn) return '';
       const {node,root,role} = turn;
+      if (customLayout) {
+        const key = root.getAttribute(markerRules.identity);
+        return key && modernRoots().filter(item => item.getAttribute(markerRules.identity) === key).length === 1 ?
+          'custom:' + key + ':' + role : '';
+      }
       const key = root.getAttribute('data-turn-key');
       if (key) return 'modern:' + key + ':' + role;
       const id = node.dataset.messageId || node.closest('[data-turn-id]')?.dataset.turnId ||
@@ -1171,10 +1195,11 @@ enum ChatHealth {
     function responseStreaming() {
       if (document.querySelector('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Stop response"],button[aria-label="Stop streaming"],button[aria-label="Stop"],[data-is-streaming="true"]')) return true;
       const root = latestRenderedTurn()?.root;
-      return !!root && (root.matches('[data-turn-finishing]') || !!root.querySelector('[data-turn-finishing]'));
+      return !!root && (root.matches('[data-turn-finishing]') || !!root.querySelector('[data-turn-finishing]') ||
+        (customLayout && customFinish && (root.matches(customFinish) || !!root.querySelector(customFinish))));
     }
     function latestRenderedUser() {
-      if (currentLayout() === 'modern') {
+      if (['modern','custom'].includes(currentLayout())) {
         const roots = modernRoots();
         for (let index = roots.length - 1; index >= 0; index--) {
           const messages = modernMessages(roots[index]);
@@ -1283,7 +1308,7 @@ enum ChatHealth {
       }
       observer = new MutationObserver(schedule);
       observer.observe(document.documentElement, {subtree:true,childList:true,characterData:true,
-        attributes:true,attributeFilter:['aria-hidden','aria-label','inert','hidden','data-testid','data-message-author-role','data-message-id','data-turn-id','data-is-streaming','data-turn-key','data-markdown-text-style','data-user-message-bubble','data-turn-response','data-local-conversation-final-assistant','data-turn-finishing','data-virtualized-turn','data-d-streaming-reveal']});
+        attributes:true,attributeFilter:['aria-hidden','aria-label','inert','hidden','data-testid','data-message-author-role','data-message-id','data-turn-id','data-is-streaming','data-turn-key','data-markdown-text-style','data-user-message-bubble','data-turn-response','data-local-conversation-final-assistant','data-turn-finishing','data-virtualized-turn','data-d-streaming-reveal',...markerAttributes]});
       document.addEventListener('visibilitychange', schedule);
       timeout = setTimeout(() => {
         const value = snapshot();
@@ -1310,6 +1335,7 @@ enum ChatHealth {
       'data-turn-response','data-local-conversation-final-assistant','data-turn-finishing',
       'data-virtualized-turn','data-dil-response','data-d-streaming-reveal','data-d-stream-run',
       'data-message-author-role','data-message-id','data-turn-id','data-is-streaming','aria-hidden'];
+    for (const name of markerAttributes) if (!markers.includes(name)) markers.push(name);
     const counts = Object.fromEntries(markers.map(name => [name,document.querySelectorAll('['+name+']').length]));
     const describe = turn => {
       const ancestors = [];
@@ -1318,7 +1344,7 @@ enum ChatHealth {
       return {role:turn.role,hasIdentity:!!renderedTurnID(turn),hidden:hiddenTurn(turn.node),
         ancestors};
     };
-    const turns = currentLayout() === 'modern' ? modernRoots().slice(-8).flatMap(root => {
+    const turns = ['modern','custom'].includes(currentLayout()) ? modernRoots().slice(-8).flatMap(root => {
       const items = modernMessages(root);
       return items.length ? items : [{node:root,root,role:'unknown'}];
     }) : legacyMessages().slice(-8);
