@@ -110,6 +110,110 @@ def run_tool(params, grants):
         return base64.b64encode(data).decode("ascii")
 
 
+def relative_open(root, parts):
+    fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=root)
+    try:
+        for index, part in enumerate(parts):
+            if part in ("", ".", "..") or "/" in part or "\0" in part:
+                raise ValueError("Invalid shared path")
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            if index + 1 < len(parts):
+                flags |= os.O_DIRECTORY
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        return os.dup(fd)
+    finally:
+        os.close(fd)
+
+
+class DeviceServer(HTTPServer):
+    def __init__(self, *args):
+        import threading
+        self.lock = threading.Lock()
+        self.shared = None
+        self.scope = ""
+        super().__init__(*args)
+
+    def mount(self, fd, scope):
+        with self.lock:
+            previous = self.shared
+            self.shared = os.dup(fd) if fd >= 0 else None
+            self.scope = scope
+            if previous is not None:
+                os.close(previous)
+
+    def server_close(self):
+        self.mount(-1, "")
+        super().server_close()
+
+    def open_shared(self, parts, scope=None):
+        with self.lock:
+            if self.shared is None or (scope is not None and scope != self.scope):
+                raise PermissionError("Shared folder changed or unavailable")
+            return relative_open(self.shared, parts)
+
+
+def shared_tool(params, server):
+    args = params["arguments"]
+    listing = params["name"] == "list_files"
+    path = args.get("path", ".")
+    if not isinstance(path, str) or len(path) > 4096:
+        raise ValueError("Invalid path")
+    parts = [] if path in ("", ".") else path.split("/")
+    offset = args.get("offset", 0)
+    limit = args.get("limit", 50 if listing else 8192)
+    if type(offset) != int or type(limit) != int or offset < 0 or not 1 <= limit <= (100 if listing else 16384):
+        raise ValueError("Invalid offset or limit")
+    fd = server.open_shared(parts, args.get("scope"))
+    try:
+        info = os.fstat(fd)
+        result = dict(path=path)
+        if listing:
+            names = []
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    if entry.is_symlink():
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        names.append(entry.name + "/")
+                    elif entry.is_file(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_nlink == 1:
+                        names.append(entry.name)
+                    if len(names) > 10000:
+                        raise ValueError("Select a smaller folder")
+            names.sort()
+            start = min(offset, len(names))
+            end = min(start + limit, len(names))
+            result.update(entries=names[start:end], next_offset=end, eof=end == len(names))
+        else:
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or offset > info.st_size:
+                raise ValueError("Expected a regular single-link file and valid offset")
+            os.lseek(fd, offset, os.SEEK_SET)
+            data = os.read(fd, limit)
+            end = offset + len(data)
+            result.update(size=info.st_size, next_offset=end, eof=end >= info.st_size or not data)
+            try:
+                if b"\0" in data:
+                    raise ValueError()
+                result["text"] = data.decode()
+            except ValueError:
+                result["base64"] = base64.b64encode(data).decode()
+        return json.dumps(result)
+    finally:
+        os.close(fd)
+
+
+SHARED_TOOLS = [
+    dict(name=name, description=description, inputSchema=dict(type="object",
+         properties=dict(path=dict(type="string"), offset=dict(type="integer", minimum=0),
+                         limit=dict(type="integer", minimum=1, maximum=maximum),
+                         scope=dict(type="string")), additionalProperties=False))
+    for name, description, maximum in (
+        ("list_files", "List a page under WebDAV /shared/. Use relative paths and entry offsets.", 100),
+        ("read_chunk", "Read a page under WebDAV /shared/. Use relative paths and byte offsets.", 16384))
+]
+
+
 class Handler(BaseHTTPRequestHandler):
     def authorized_read(self):
         supplied = self.headers.get("Authorization", "")
@@ -151,7 +255,15 @@ class Handler(BaseHTTPRequestHandler):
         try:
             raw = unquote(self.path.split("?", 1)[0], errors="strict").rstrip("/")
             parts = components(raw) if raw else ()
-            grants = self.server.grants
+            grants = dict(self.server.grants)
+            mounted = self.server.shared is not None
+            if mounted:
+                grants[("shared",)] = "read"
+
+            def open_path(path):
+                if mounted and path[:1] == ("shared",):
+                    return self.server.open_shared(path[1:])
+                return open_file(path, False)
             permitted = any(parts[:len(g)] == g for g in grants)
             children = {g[len(parts)] for g in grants if len(g) > len(parts) and g[:len(parts)] == parts}
             if not permitted and not children:
@@ -159,7 +271,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.command != "PROPFIND":
                 if not permitted or not parts:
                     return self.send_json(403)
-                with os.fdopen(open_file(parts, False), "rb") as stream:
+                with os.fdopen(open_path(parts), "rb") as stream:
                     info = os.fstat(stream.fileno())
                     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                         return self.send_json(403)
@@ -201,7 +313,7 @@ class Handler(BaseHTTPRequestHandler):
                     add(prop, "getcontentlength", str(info.st_size))
                 add(group, "status", "HTTP/1.1 200 OK")
             if permitted:
-                fd = open_file(parts, False) if parts else os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+                fd = open_path(parts) if parts else os.open("/", os.O_RDONLY | os.O_DIRECTORY)
                 try:
                     info = os.fstat(fd)
                     entry(parts, info)
@@ -216,7 +328,7 @@ class Handler(BaseHTTPRequestHandler):
                     for name in sorted(children):
                         child = parts + (name,)
                         if child in grants:
-                            fd = open_file(child, False)
+                            fd = open_path(child)
                             try:
                                 entry(child, os.fstat(fd))
                             finally:
@@ -282,10 +394,14 @@ class Handler(BaseHTTPRequestHandler):
         elif method == "ping":
             result = {}
         elif method == "tools/list":
-            result = {"tools": TOOLS}
+            result = {"tools": [tool for tool in TOOLS if tool["name"] != "write_file" or "read-write" in self.server.grants.values()] + (SHARED_TOOLS if self.server.shared is not None else [])}
         elif method == "tools/call":
             try:
-                answer = run_tool(request["params"], self.server.grants)
+                params = request["params"]
+                if params["name"] in ("list_files", "read_chunk"):
+                    answer = shared_tool(params, self.server)
+                else:
+                    answer = run_tool(params, self.server.grants)
                 result = {"content": [{"type": "text", "text": answer}]}
             except (OSError, ValueError, KeyError, TypeError) as error:
                 result = {"isError": True, "content": [{"type": "text", "text": str(error)}]}
@@ -308,7 +424,7 @@ def create_server(token, path, port=8091):
             grants[scope] = access
     if any(access not in ("read", "read-write") for access in grants.values()):
         raise ValueError("Unknown grant mode")
-    server = HTTPServer(("127.0.0.1", port), Handler)
+    server = DeviceServer(("127.0.0.1", port), Handler)
     server.grants = grants
     server.authorization = ("Bearer " + token).encode("utf-8")
     return server

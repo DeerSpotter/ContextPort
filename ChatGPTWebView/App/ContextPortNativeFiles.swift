@@ -1,8 +1,7 @@
 import Foundation
 import Darwin
 
-// A folder selected in Files is the only scope shared with an authorized chat.
-// No network listener, Python, extension, shell or elevated privileges needed.
+// A saved Files bookmark replaces the default AI Files share for its authorized chat.
 struct ContextPortFileGrant: Codable {
     static let key = "device.nativeFileGrant"
     let conversation: String
@@ -24,10 +23,15 @@ struct ContextPortFileGrant: Codable {
         return try JSONEncoder().encode(Self(conversation: conversation, name: url.lastPathComponent, bookmark: bookmark))
     }
 
-    func withFolder<T>(_ work: (Int32) throws -> T) throws -> T {
+    func resolvedFolder() throws -> URL {
         var stale = false
         let url = try URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale)
         guard !stale else { throw NativeFileError("Folder grant expired. Select the folder again.") }
+        return url
+    }
+
+    func withFolder<T>(_ work: (Int32) throws -> T) throws -> T {
+        let url = try resolvedFolder()
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let root = url.resolvingSymlinksInPath().path

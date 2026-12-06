@@ -1,9 +1,10 @@
 # ContextPort iPhone local tools
 
-Two independent paths run inside ContextPort on iOS 16 or later:
+ContextPort starts an authenticated loopback service on launch by default and checks it again on foreground entry. WebDAV at http://127.0.0.1:8091/shared/ and MCP at http://127.0.0.1:8091/mcp share one read-only folder. The app verifies discovery, a listing and the sample read. iOS can suspend the app in the background.
 
-- Native Swift file access: authorize the saved ChatGPT conversation in Device MCP, then choose a folder from Files. The grant is bound to that conversation and persisted as an iOS bookmark. No additional extension or Python is required. Revoke access in the same screen. A stale bookmark must be selected again.
-- Embedded Python MCP: the loopback service remains available for explicitly granted MCP files and the diagnostic sample. It is not a remotely registered provider connector. The native WebView route is not contingent on the Python service passing.
+In Device MCP, authorize a saved ChatGPT conversation. In the chat menu, tap Insert AI Starter Prompt directly below Save Context. This appends the prompt once to the current draft. Review and send it. Device MCP also provides copy and preview actions. The prompt requests diagnostics and then a live listing. The app translates chat operations into local MCP calls and returns correlated results. No token needs to enter chat.
+
+The default share is Documents/AI Files. Selecting a Files folder replaces it for that conversation. Revoking the selection restores the default. Revoking conversation authorization stops automatic chat access. Local root browsing is separate. A local client with the session bearer token can read the mounted share. Keep the token private. Service overrides must support mount, shared tools and WebDAV discovery.
 
 ## Native request format
 
@@ -35,7 +36,7 @@ The native panel's Send connection test to chat button attempts insertion and su
 
 ## Scan Last Command
 
-Open the middle chat-action menu and tap Scan Last Command. The native executor examines only the latest assistant message and only its final command marker. It never searches earlier turns for commands. It refuses unfinished, invalid or already-submitted requests, shares the executor lock with automatic monitoring, and reports the outcome. Explicitly initiated diagnostic scans can run in Temporary Chat; file commands still require a saved authorized conversation and folder grant. A pending memory handoff retains the existing middle-button behavior until completed.
+Open the middle chat-action menu and tap Scan Last Command. The native executor examines only the latest assistant message and only its final command marker. It never searches earlier turns for commands. It refuses unfinished, invalid or already-submitted requests, shares the executor lock with automatic monitoring, and reports the outcome. Explicitly initiated diagnostic scans can run in Temporary Chat; file commands still require a saved authorized conversation. A pending memory handoff retains the existing middle-button behavior until completed.
 
 ## Live capture: native app diagnostics
 
@@ -65,7 +66,7 @@ Ordinary user-tapped HTTP(S) links outside the provider allowlist open in a nati
 
 Open Device MCP → Device filesystem (/) to browse under the app's current OS privileges. Tap a file to share it. Navigation does not grant chat access.
 
-The running companion serves a read-only WebDAV subset at http://127.0.0.1:8091/ with the same Bearer token as MCP. Clients must support custom Authorization headers. OPTIONS, PROPFIND (depth 0 or 1), GET and HEAD are available. Listings expose granted paths and their ancestors. Symlink traversal is rejected. Embedded sample grants only expose the sample. A custom service override remains active until restored.
+The running companion serves a read-only WebDAV subset at http://127.0.0.1:8091/ with the same Bearer token as MCP. Clients must support custom Authorization headers. OPTIONS, PROPFIND (depth 0 or 1), GET and HEAD are available. Listings expose granted paths and their ancestors. Symlink traversal is rejected. The embedded service exposes its diagnostic sample alongside the active share. A custom service override remains active until restored.
 
 The standalone companion can use an explicit read grant for / in its JSON configuration. This exposes all readable regular single-link files to token holders through both protocols. Prefer narrower grants. Run only one companion on port 8091. The standalone process needs its own OS permissions and lifecycle management. Installing the IPA does not elevate permissions or install a launch daemon. The native browser uses the app process independently.
 

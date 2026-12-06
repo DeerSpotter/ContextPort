@@ -2,6 +2,7 @@ import SwiftUI
 
 enum ChatRibbonAction {
     case saveContext
+    case insertStarterPrompt
     case pasteContext
     case attachFiles
     case refresh
@@ -56,6 +57,8 @@ struct RootView: View {
     @State private var selectedTab: AppTab = .assistant
     @State private var isShowingProfiles = false
     @Environment(\.scenePhase) private var companionPhase
+    @AppStorage("device.nativeFileGrant") private var sharedGrant = Data()
+    @AppStorage("device.healthThread") private var sharedThread = ""
     @AppStorage("device.autoStart") private var autoStart = true
     @State private var deviceRequest: ChatDeviceRequest?
     @State private var isShowingSettings = false
@@ -178,6 +181,9 @@ struct RootView: View {
             }
         }
         .task { await DeviceReaderStatus.shared.verify() }
+        .onChange(of: DeviceMCPLauncher.scope(sharedGrant, thread: sharedThread)) { _ in
+            Task { await CompanionSession.shared.updateShare() }
+        }
         .task(id: autoStart && companionPhase == .active) {
             if autoStart && companionPhase == .active {
                 await CompanionSession.shared.refresh()
@@ -341,6 +347,13 @@ private struct ChatActionRibbonControl: View {
                     }
 
                     Button {
+                        bridge.request(.insertStarterPrompt)
+                    } label: {
+                        Label("Insert AI Starter Prompt", systemImage: "text.bubble")
+                    }
+                    .accessibilityIdentifier("insertAIStarterPrompt")
+
+                    Button {
                         onScan()
                     } label: {
                         Label("Scan Last Command", systemImage: "text.magnifyingglass")
@@ -368,9 +381,10 @@ private struct ChatActionRibbonControl: View {
                 } label: {
                     actionCircle(isReady: false)
                 }
+                .menuOrder(.fixed)
                 .accessibilityLabel("Chat actions")
                 .accessibilityIdentifier("contextPortChatActions")
-                .accessibilityHint("Opens Save Context, Scan Last Command, refresh, stop, and scroll actions")
+                .accessibilityHint("Opens Save Context, Insert AI Starter Prompt, Scan Last Command, refresh, stop, and scroll actions")
             }
         }
         .buttonStyle(.plain)

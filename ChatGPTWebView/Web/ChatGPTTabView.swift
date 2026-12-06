@@ -122,7 +122,7 @@ struct AIChatTabView: View {
                                 ChatHealth.bind(webViewStore.webView, activeSessionID)
                                 deviceStage = UserDefaults.standard.string(forKey: "device.healthStatus") ?? ""
                             }.disabled(deviceBusy || provider.id != .chatGPT)
-                            Text("Temporary chats support the manual diagnostic report below. Persistent automatic file access requires an authorized saved conversation and a separately selected folder.")
+                            Text("Temporary chats support the manual diagnostic report below. Authorizing a saved chat enables reads from Documents/AI Files or your selected folder and lets you use Insert AI Starter Prompt from the chat menu.")
                         }
                         Section("Report") {
                             Text(deviceReport.isEmpty ? "No checks yet." : deviceReport)
@@ -264,6 +264,16 @@ struct AIChatTabView: View {
         switch action {
         case .saveContext:
             presentSaveContextChoices()
+        case .insertStarterPrompt:
+            guard !isPastingContext else { return }
+            isPastingContext = true
+            Task { @MainActor in
+                defer { isPastingContext = false }
+                let inserted = await webViewStore.injectComposerText(ChatHealth.toolInstructions, appendOnce: true)
+                appModel.statusMessage = inserted
+                    ? "AI starter prompt is in the composer. Review and send."
+                    : "Could not insert the starter prompt. Check the composer and try again."
+            }
         case .pasteContext:
             guard let pendingPasteContextText else {
                 appModel.statusMessage = "No saved context is waiting to be pasted."
