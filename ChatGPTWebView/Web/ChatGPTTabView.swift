@@ -1,6 +1,11 @@
 import SwiftUI
 import UIKit
 
+// Reference state shared with the in-flight monitor; SwiftUI view values are snapshots.
+private final class ChatPresentationGate: ObservableObject {
+    var visible = false
+}
+
 struct AIChatTabView: View {
     @EnvironmentObject private var appModel: AppModel
     @EnvironmentObject private var providerManager: AIProviderManager
@@ -10,6 +15,8 @@ struct AIChatTabView: View {
     @ObservedObject var actionBridge: ChatActionBridge
     let isChatActive: Bool
     @State private var manualScanTask: Task<Void, Never>?
+    @StateObject private var commandPresentation = ChatPresentationGate()
+    private var canPresentCommand: Bool { scenePhase == .active && isChatActive && !devicePanel }
     @AppStorage("device.healthThread") private var healthThread = ""
     @AppStorage("device.nativeFileGrant") private var nativeFileGrant = Data()
     @AppStorage("device.autoStart") private var automaticCompanion = true
@@ -46,19 +53,21 @@ struct AIChatTabView: View {
                 ChatHealth.bind(webViewStore.webView, activeSessionID)
             }
             .task(id: [activeSessionID, healthThread, nativeFileGrant.base64EncodedString(),
-                       String(scenePhase == .active && automaticCompanion && isChatActive && !devicePanel)]) {
+                       String(scenePhase == .active && automaticCompanion)]) {
                 guard provider.id == .chatGPT else { ChatHealth.monitorStatus("Unsupported provider."); return }
                 guard automaticCompanion else { ChatHealth.monitorStatus("Automatic requests are disabled."); return }
                 guard !healthThread.isEmpty else { ChatHealth.monitorStatus("No saved conversation authorized."); return }
-                guard scenePhase == .active, isChatActive, !devicePanel else {
-                    ChatHealth.monitorStatus("Paused while a native panel is open or the app is inactive.")
+                guard scenePhase == .active else {
+                    ChatHealth.monitorStatus("Paused while the app is inactive.")
                     return
                 }
-                await ChatHealth.monitor(webViewStore.webView, activeSessionID)
+                let gate = commandPresentation
+                await ChatHealth.monitor(webViewStore.webView, activeSessionID, canPresent: { gate.visible })
             }
             .ignoresSafeArea(.container, edges: .bottom)
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .onAppear {
+                commandPresentation.visible = canPresentCommand
                 lastProviderID = provider.id
                 lastProfileID = activeProfile.id
                 handleActiveSessionAppearance()
@@ -83,8 +92,12 @@ struct AIChatTabView: View {
             .onChange(of: actionBridge.actionRequestID) { _ in
                 handleRibbonActionRequest()
             }
-            .onChange(of: isChatActive) { active in
-                if !active { manualScanTask?.cancel() }
+            .onChange(of: canPresentCommand) { visible in
+                commandPresentation.visible = visible
+            }
+            .onDisappear {
+                commandPresentation.visible = false
+                manualScanTask?.cancel()
             }
             .onChange(of: appModel.toolDraft) { _ in
                 acceptToolDraft()
@@ -137,7 +150,7 @@ struct AIChatTabView: View {
                             NavigationLink("Calibrate Send button") {
                                 SendCalibrationView(web: webViewStore.webView, profile: activeSessionID)
                             }.disabled(provider.id != .chatGPT)
-                            Text("Inspect the live composer and choose its exact Send control without changing the current draft.")
+                            Text("Automatic Send recognizes the current ChatGPT Send label. Calibration is optional recovery; an empty composer displays Start Voice instead of Send.")
                         }
                         Section("Command monitor") {
                             Text(verbatim: monitorStatus)
@@ -348,7 +361,8 @@ struct AIChatTabView: View {
                     actionBridge.scanInProgress = false
                     manualScanTask = nil
                 }
-                let result = await ChatHealth.scanOnce(web, session, onProgress: { message in
+                let gate = commandPresentation
+                let result = await ChatHealth.scanOnce(web, session, canPresent: { gate.visible }, onProgress: { message in
                     actionBridge.scanStatus = message
                 })
                 actionBridge.scanStatus = result

@@ -297,17 +297,19 @@ enum ChatHealth {
         }
     }
 
-    static func monitor(_ web: WKWebView, _ profile: String) async {
+    static func monitor(_ web: WKWebView, _ profile: String, canPresent: @escaping () -> Bool = { true }) async {
         while !Task.isCancelled {
             if !enabled {
                 monitorStatus("Automatic requests are disabled.")
+            } else if !canPresent() {
+                monitorStatus("Native panel open. Automatic scan will resume when you return to chat.")
             } else if web.window == nil {
                 monitorStatus("Waiting for the chat WebView to attach.")
             } else if web.isLoading {
                 monitorStatus("Waiting for the chat page to finish loading.")
             } else if let id = thread(web, profile), id == defaults.string(forKey: key) {
                 monitorStatus("Reading the newest turn in the authorized conversation.")
-                let result = await scanOnce(web, profile, manual: false)
+                let result = await scanOnce(web, profile, manual: false, canPresent: canPresent)
                 if !Task.isCancelled { monitorStatus(result) }
             } else {
                 monitorStatus("Current page is not the authorized saved conversation.")
@@ -318,6 +320,7 @@ enum ChatHealth {
     }
 
     static func scanOnce(_ web: WKWebView, _ profile: String, manual: Bool = true,
+                         canPresent: @escaping () -> Bool = { true },
                          onProgress: ((String) -> Void)? = nil) async -> String {
         let started = Date()
         var correlation: String?
@@ -419,7 +422,21 @@ enum ChatHealth {
                 return request.operation == "diagnostics" ||
                     (authorized && defaults.data(forKey: ContextPortFileGrant.key) == grantData)
             }
-            guard stillAllowed() else {
+            // Opening a native overlay pauses presentation, not authorization.
+            // Keep this one in-flight operation alive; never replay a claimed operation.
+            func waitForPresentation() async throws -> Bool {
+                if !canPresent() {
+                    status("Paused for native panel. Return to chat to continue.")
+                    monitorStatus("Paused for native panel. Return to chat to continue.")
+                    onProgress?("Paused for native panel. Return to chat to continue.")
+                    trace("presentation_paused", "Waiting for the authorized chat to become visible.")
+                }
+                while !canPresent() && stillAllowed() {
+                    try await Task.sleep(nanoseconds: 250_000_000)
+                }
+                return stillAllowed() && canPresent()
+            }
+            guard try await waitForPresentation(), stillAllowed() else {
                 trace("cancelled", "Conversation or permissions changed before execution.")
                 return finish("Conversation or permissions changed.")
             }
@@ -492,24 +509,38 @@ enum ChatHealth {
                 trace("revalidation", "latest_turn_unchanged=\(same)")
                 return same
             }
-            guard try await verifyLatest(), stillAllowed() else {
+            func verifyForPresentation() async throws -> Bool {
+                while try await waitForPresentation() {
+                    guard try await verifyLatest(), stillAllowed() else { return false }
+                    if canPresent() { return true }
+                }
+                return false
+            }
+            guard try await verifyForPresentation(), stillAllowed() else {
                 trace("cancelled", "Conversation or permissions changed before composer insertion.")
                 return finish("Command cancelled: conversation or permissions changed.")
             }
             let report = resultReport(request, passed: passed, data: data)
             onProgress?("Returning command result to chat…")
-            let rules = try ProviderRuleStore.load().active
-            let args: [String: Any] = ["path": path, "message": message, "report": report,
+            var rules = try ProviderRuleStore.load().active
+            var args: [String: Any] = ["path": path, "message": message, "report": report,
                                        "mapVerified": mappedTurn != nil, "providerRules": rules.javascriptArguments]
             var result = try await web.callAsyncJavaScript(send, arguments: args,
                 in: nil, contentWorld: .page) as? String
             trace("composer_insert", result ?? "No insertion result.")
             if result == "inserted" {
                 try ledger.advance(requestKey, to: .drafted)
-                let deadline = Date().addingTimeInterval(TimeInterval(rules.waitSeconds))
+                var deadline = Date().addingTimeInterval(TimeInterval(rules.waitSeconds))
                 var readiness = "composer_unavailable"
                 var clicked = false
-                while Date() < deadline && stillAllowed() {
+                while stillAllowed() {
+                    if !canPresent() {
+                        guard try await verifyForPresentation() else { break }
+                        rules = try ProviderRuleStore.load().active
+                        args["providerRules"] = rules.javascriptArguments
+                        deadline = Date().addingTimeInterval(TimeInterval(rules.waitSeconds))
+                    }
+                    guard Date() < deadline else { break }
                     readiness = (try await web.callAsyncJavaScript(submitReadiness, arguments: args,
                         in: nil, contentWorld: .page) as? String) ?? "no_readiness_result"
                     trace("composer_readiness", readiness, distinct: true)
@@ -526,10 +557,14 @@ enum ChatHealth {
                     }
                     if readiness == "route_changed" || readiness == "attachments_present" { break }
                     if readiness == "ready" {
-                        guard try await verifyLatest(), stillAllowed() else {
+                        guard try await verifyForPresentation(), stillAllowed() else {
                             trace("cancelled", "Latest turn or permissions changed before submission; review draft.")
                             return finish("Command cancelled before submission; review the draft.")
                         }
+                        // Re-read local rules after a panel/calibration pause. The JS
+                        // submit routine rechecks the exact report and unique control.
+                        rules = try ProviderRuleStore.load().active
+                        args["providerRules"] = rules.javascriptArguments
                         try ledger.advance(requestKey, to: .submitting)
                         result = try await web.callAsyncJavaScript(submit, arguments: args,
                             in: nil, contentWorld: .page) as? String
@@ -561,7 +596,7 @@ enum ChatHealth {
             }
             for _ in 0..<(mappedTurn == nil ? 10 : 3) {
                 try await Task.sleep(nanoseconds: mappedTurn == nil ? 500_000_000 : 1_500_000_000)
-                guard stillAllowed() else { break }
+                guard try await waitForPresentation(), stillAllowed() else { break }
                 let delivered: Bool
                 if mappedTurn != nil {
                     let fresh = try await ChatGPTConversationMapCapture.captureLatest(from: web)
@@ -667,8 +702,18 @@ enum ChatHealth {
         b.bottom >= e.top - 100 && b.top <= e.bottom + 120 &&
         b.right > 0 && b.bottom > 0 && b.left < window.innerWidth && b.top < window.innerHeight;
     }
+    function sendSemantic(button) {
+      if (!button || button.tagName !== 'BUTTON' ||
+          button.closest('[data-dictation-button],[data-dictation-recording-controls],[data-message-author-role]')) return false;
+      const label = button.getAttribute('aria-label') || '';
+      if (['Copy','Read aloud','Share','More actions','Scroll to bottom','Add files and more','Expand','Select ChatGPT model','Dictate','Start Voice','Stop'].includes(label)) return false;
+      return ['Send','Send prompt','Send message'].includes(label) ||
+        button.getAttribute('data-testid') === 'send-button' ||
+        (button.getAttribute('id') === 'composer-submit-button' && label.includes('Send')) ||
+        button.getAttribute('type') === 'submit';
+    }
     function findSendButton(editor) {
-      const defaults = '[data-testid="send-button"],#composer-submit-button[aria-label*="Send"],button[aria-label="Send prompt"],button[aria-label="Send message"]';
+      const defaults = 'button[data-testid="send-button"],button#composer-submit-button[aria-label*="Send"],button[aria-label="Send"],button[aria-label="Send prompt"],button[aria-label="Send message"]';
       const rules = typeof providerRules !== 'undefined' ? providerRules : {};
       const simple = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value);
       const exact = simple(rules.sendTestID) ? ['data-testid',rules.sendTestID] :
@@ -678,7 +723,7 @@ enum ChatHealth {
       const scopes = sendScopes(editor), candidates = new Set();
       const consider = button => {
         if (exact && (button.tagName !== 'BUTTON' || button.getAttribute(exact[0]) !== exact[1])) return;
-        if (button.closest('[data-dictation-button],[data-dictation-recording-controls]')) return;
+        if (!sendSemantic(button)) return;
         if (sendControlVisible(button)) candidates.add(button);
       };
       for (const scope of scopes) {
@@ -722,7 +767,7 @@ enum ChatHealth {
       return editorText(editor) === report.trim();
     }
     """#
-    // Read-only DOM metadata. No draft text, message bodies, clicks or input.
+    // Read-only DOM metadata and empty/nonempty state. No exported draft text, message bodies, clicks or input.
     static let sendCalibration = composerHelpers + """
     if (location.origin !== 'https://chatgpt.com' || location.href !== expectedURL)
       return JSON.stringify({status:'Conversation changed.',candidates:[],editors:[],containers:[],selectedCount:0});
@@ -759,11 +804,14 @@ enum ChatHealth {
       candidates.push({testID:field(button,'data-testid'),buttonID:field(button,'id'),ariaLabel:field(button,'aria-label'),
         width:Math.round(r.width),height:Math.round(r.height),inScope,
         visible:sendControlVisible(button),enabled:buttonReady(button),matched:found === button,
-        ancestors:structure(button)});
+        sendEligible:sendSemantic(button),ancestors:structure(button)});
       if (candidates.length >= 60) break;
     }
-    return JSON.stringify({status:found ? 'Unique configured control found.' :
-      'No unique configured control. Select the real Send button.',candidates,editors,containers,selectedCount:found ? 1 : 0});
+    const empty = !editorText(editor);
+    return JSON.stringify({status:found ? 'Unique configured Send control found.' :
+      empty ? 'Composer is empty. Start Voice replaces Send until text is entered. Automatic Send is checked when a report is prepared.' :
+      'No unique configured Send control. Choose the eligible Send candidate or restore automatic detection.',
+      candidates,editors,containers,selectedCount:found ? 1 : 0});
     """
     static let composerProbe = composerHelpers + """
     

@@ -30,6 +30,7 @@ struct SendCalibrationView: View {
         let visible: Bool
         let enabled: Bool
         let matched: Bool
+        let sendEligible: Bool?
         let ancestors: [Ancestor]
 
         var title: String {
@@ -40,13 +41,15 @@ struct SendCalibrationView: View {
         }
 
         func rules(basedOn original: ProviderSendRules) throws -> ProviderSendRules {
+            guard sendEligible == true else { throw NativeFileError("This control is not a recognized Send or submit button.") }
             var next = original
             next.sendTestID = ""
             next.sendButtonID = ""
             next.sendAriaLabel = nil
             let valid = { (s: String) in s.range(of: #"^[A-Za-z0-9_-]{1,80}$"#, options: .regularExpression) != nil }
-            if valid(testID) { next.sendTestID = testID }
-            else if valid(buttonID) { next.sendButtonID = buttonID }
+            if ["Send", "Send prompt", "Send message"].contains(ariaLabel) { next.sendAriaLabel = ariaLabel }
+            else if valid(testID) { next.sendTestID = testID }
+            else if valid(buttonID) && !buttonID.hasPrefix("radix-") { next.sendButtonID = buttonID }
             else if !ariaLabel.isEmpty { next.sendAriaLabel = ariaLabel }
             else { throw NativeFileError("No stable identity on this control.") }
             next.allowNearbySend = !inScope
@@ -70,11 +73,13 @@ struct SendCalibrationView: View {
     @State private var busy = false
     @State private var status = ""
     @State private var capturedURL: URL?
+    @State private var restoreAutomatic = false
 
     var body: some View {
         Form {
             Section("Read-only inspection") {
-                Text("For the best result, open this screen while a result draft is waiting in the chat. Select only the real Send control. Inspection does not click, read message text or send anything.")
+                Text("Automatic detection supports Send, Send prompt and Send message. When the composer is empty it may show Start Voice instead. No calibration is needed for the bundled Send rule. Inspection exports only control metadata and draft presence, never draft contents.")
+                Button("Restore automatic Send detection") { restoreAutomatic = true }.disabled(busy)
                 Button("Inspect live composer") { Task { await inspect() } }
                     .disabled(busy)
                     .accessibilityIdentifier("inspectSendControl")
@@ -119,7 +124,7 @@ struct SendCalibrationView: View {
                         .disabled(busy)
                 }
                 Section("Composer controls") {
-                    ForEach(Array(report.candidates.enumerated()), id: \.offset) { entry in
+                    ForEach(Array(report.candidates.sorted { ($0.sendEligible == true ? 0 : 1) < ($1.sendEligible == true ? 0 : 1) }.enumerated()), id: \.offset) { entry in
                         let item = entry.element
                         VStack(alignment: .leading, spacing: 5) {
                             Text(verbatim: item.title).font(.headline)
@@ -135,11 +140,15 @@ struct SendCalibrationView: View {
                                         .font(.caption).textSelection(.enabled)
                                 }
                             }
-                            Button("Select as Send") {
-                                pending = item
-                                confirming = true
+                            if item.sendEligible == true {
+                                Button(item.matched ? "Use this Send control" : "Select as Send") {
+                                    pending = item
+                                    confirming = true
+                                }
+                                .disabled(busy || (item.buttonID.isEmpty && item.testID.isEmpty && item.ariaLabel.isEmpty))
+                            } else {
+                                Text("Not a Send control — inspection only").font(.caption).foregroundStyle(.secondary)
                             }
-                            .disabled(busy || (item.buttonID.isEmpty && item.testID.isEmpty && item.ariaLabel.isEmpty))
                         }
                     }
                 }
@@ -149,6 +158,21 @@ struct SendCalibrationView: View {
             }
         }
         .navigationTitle("Send Calibration")
+        .task { if report == nil && !busy { await inspect() } }
+        .alert("Restore bundled composer and Send rules?", isPresented: $restoreAutomatic) {
+            Button("Restore automatic") {
+                Task {
+                    do {
+                        var store = try ProviderRuleStore.load()
+                        try store.replace(ProviderSendRules())
+                        await inspect()
+                    } catch { status = error.localizedDescription }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Your previous configuration is retained for rollback. No message will be sent.")
+        }
         .confirmationDialog("Use this exact control for automatic Send?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Validate and save selection") {
                 if let pending { Task { await save(pending) } }

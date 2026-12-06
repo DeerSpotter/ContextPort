@@ -6,15 +6,16 @@ const composer = source.split('static let composer = checks + composerHelpers + 
 const checks = source.split('static let submissionChecks = composer + """')[1].split('"""')[0];
 const readiness = source.split('static let submitReadiness = submissionChecks + """')[1].split('"""')[0];
 const submit = source.split('static let submit = submissionChecks + """')[1].split('"""')[0];
-function fixture({width=32, disabled=false, ambiguous=false, edited=false, hidden=false, streaming=false, pointerEvents='auto',nearby=false,custom=false,far=false,modern=false,attachment=false,dictation=false,twoEditors=false,editorRule=false,wrongContainer=false}={}) {
+function fixture({width=32, disabled=false, ambiguous=false, edited=false, hidden=false, streaming=false, pointerEvents='auto',nearby=false,custom=false,far=false,modern=false,attachment=false,dictation=false,twoEditors=false,editorRule=false,wrongContainer=false,label='Send',testID=null,messageControl=false}={}) {
   const report = 'GF_COMPLETE\nid=sample';
   let clicks = 0;
-  const button = {isConnected:true,tagName:'BUTTON',disabled,getAttribute:name=>name==='data-testid'?'real-send':null,closest:s=>dictation&&s.includes('data-dictation-button')?{}:null,
+  const button = {isConnected:true,tagName:'BUTTON',disabled,getAttribute:name=>name==='data-testid'?(custom?'real-send':testID):name==='aria-label'?label:null,closest:s=>(dictation&&s.includes('data-dictation-button'))||(messageControl&&s.includes('data-message-author-role'))?{}:null,
     getBoundingClientRect:()=>({width,height:32,left:far?900:120,right:far?932:152,top:100,bottom:132}),
     style:{visibility:hidden?'hidden':'visible',display:'block',pointerEvents},click:()=>{clicks++;}};
   const scope = {querySelector:()=>null,querySelectorAll:s=>{
     if(s==='input[type=file]'||s==='[data-composer-trailing-controls]')return [];
     if(s.includes('data-composer-attachments'))return attachment?[{childElementCount:1}]:[];
+    if(s!=='button' && !s.includes('aria-label="'+label+'"') && !(testID && s.includes('data-testid="'+testID+'"')))return [];
     return nearby?[]:ambiguous?[button,{...button}]:[button];
   },contains:()=>true};
   const editor = {isConnected:true,tagName:'TEXTAREA',value:edited?'user draft':report,
@@ -45,4 +46,12 @@ x=fixture({modern:true,dictation:true});assert.equal(x.ready(),'send_button_miss
 x=fixture({modern:true,twoEditors:true});assert.equal(x.ready(),'composer_unavailable');
 x=fixture({modern:true,twoEditors:true,editorRule:true});assert.equal(x.ready(),'ready');
 x=fixture({modern:true,wrongContainer:true});assert.equal(x.ready(),'composer_unavailable');
+// Captured device: no ID or test ID; exact aria-label Send, 36x36.
+x=fixture({modern:true,width:36});assert.equal(x.ready(),'ready');assert.equal(x.submit(),'Requested submission. Check the conversation for delivery.');
+for(const label of ['Start Voice','Copy','Share','Read aloud','Select ChatGPT model','Dictate','Add files and more']){
+  x=fixture({modern:true,custom:true,label});assert.equal(x.ready(),'send_button_missing_or_ambiguous');assert.equal(x.clicks(),0);
+}
+x=fixture({modern:true,custom:true,messageControl:true});assert.equal(x.ready(),'send_button_missing_or_ambiguous');
+x=fixture({label:'Send prompt'});assert.equal(x.ready(),'ready');
+x=fixture({label:'Send message'});assert.equal(x.ready(),'ready');
 console.log('Composer submission fixtures passed.');
