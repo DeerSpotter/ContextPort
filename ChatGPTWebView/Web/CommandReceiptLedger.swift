@@ -2,14 +2,23 @@ import Foundation
 
 // A durable, local-only execution ledger. Persist the claim before execution.
 // An interrupted operation is never automatically replayed. A new request ID
-// requires an explicit new assistant request. Do not store file contents here.
+// requires an explicit new assistant request. A bounded result outbox retains
+// only completed reports until delivery is verified. No pending input is stored.
 struct CommandReceiptLedger {
-    enum Phase: String, Codable { case claimed, completed, drafted, submitting, delivered }
+    enum Phase: String, Codable {
+        case claimed, running, awaitingApproval, completed, drafted, submitting, delivered
+    }
     struct Receipt: Codable {
         let key: String
         let operation: String
         let timestamp: Date
         var phase: Phase
+        // Optional fields retain compatibility with existing v1 ledgers.
+        var fingerprint: String? = nil
+        var scope: String? = nil
+        var report: String? = nil
+        var succeeded: Bool? = nil
+        var updated: Date? = nil
     }
 
     let url: URL
@@ -27,13 +36,24 @@ struct CommandReceiptLedger {
 
     private func save(_ entries: [String: Receipt]) throws {
         // Atomic write; corrupted or inaccessible storage fails closed.
-        try JSONEncoder().encode(entries).write(to: url, options: .atomic)
+        let data = try JSONEncoder().encode(entries)
+        #if os(iOS)
+        try data.write(to: url, options: [.atomic, .completeFileProtection])
+        #else
+        try data.write(to: url, options: .atomic)
+        #endif
+        // The outbox can contain explicitly requested file data. Keep it on-device.
+        var local = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try local.setResourceValues(values)
     }
 
-    func claim(_ key: String, operation: String) throws -> Bool {
+    func claim(_ key: String, operation: String, fingerprint: String? = nil, scope: String? = nil) throws -> Bool {
         var entries = try read()
         guard entries[key] == nil else { return false }
-        entries[key] = Receipt(key: key, operation: operation, timestamp: Date(), phase: .claimed)
+        entries[key] = Receipt(key: key, operation: operation, timestamp: Date(), phase: .claimed,
+                               fingerprint: fingerprint, scope: scope, updated: Date())
         try save(entries)
         return true
     }
@@ -46,8 +66,36 @@ struct CommandReceiptLedger {
         }
         if receipt.phase == .delivered { return }
         receipt.phase = phase
+        receipt.updated = Date()
+        if phase == .delivered { receipt.report = nil }
         entries[key] = receipt
         try save(entries)
+    }
+
+    // Atomically record both completion and the exact report before UI work.
+    func complete(_ key: String, report: String, succeeded: Bool) throws {
+        var entries = try read()
+        guard var receipt = entries[key], receipt.phase != .delivered,
+              let id = key.split(separator: "|").last,
+              Self.matchesReport(report, id: String(id)),
+              report.utf8.count <= 262144 else {
+            throw NSError(domain: "ContextPort.CommandLedger", code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "Cannot persist completed command report."])
+        }
+        receipt.report = report
+        receipt.succeeded = succeeded
+        receipt.updated = Date()
+        receipt.phase = .completed
+        entries[key] = receipt
+        try save(entries)
+    }
+
+    // Only a previously completed, unsubmitted result is eligible to resume.
+    // A submitting receipt is uncertain until the exact user report is visible.
+    func recoverable(_ key: String, fingerprint: String, scope: String) throws -> Receipt? {
+        guard let item = try read()[key], item.fingerprint == fingerprint, item.scope == scope,
+              item.report != nil, item.phase == .completed || item.phase == .drafted else { return nil }
+        return item
     }
 
     static func matchesReport(_ content: String, id: String) -> Bool {

@@ -8,7 +8,7 @@ struct CommandReceiptRecoveryView: View {
     var body: some View {
         List {
             Section("Execution recovery") {
-                Text("Each request is claimed before execution. Interrupted requests are not repeated automatically. Check the chat or pending file review before requesting another operation.")
+                Text("Completed results are retained until delivery is verified. Return to the original conversation and scan the latest command to resume delivery without running it again. An uncertain Send is never repeated automatically. Interrupted execution is not replayed.")
                 Button("Refresh receipts") { reload() }
                 Button("Copy diagnostic summary") {
                     UIPasteboard.general.string = records.prefix(50).map {
@@ -21,7 +21,13 @@ struct CommandReceiptRecoveryView: View {
                 ForEach(records.prefix(100), id: \.key) { receipt in
                     VStack(alignment: .leading) {
                         Text(receipt.operation + " — " + receipt.phase.rawValue)
-                        Text(receipt.timestamp.formatted()).font(.caption)
+                        if let succeeded = receipt.succeeded {
+                            Text(succeeded ? "Execution succeeded" : "Execution failed").font(.caption)
+                        }
+                        if receipt.report != nil {
+                            Text(receipt.phase == .submitting ? "Result retained · delivery uncertain" : "Result retained · not delivered").font(.caption)
+                        }
+                        Text((receipt.updated ?? receipt.timestamp).formatted()).font(.caption)
                     }
                 }
                 if records.isEmpty { Text("No command receipts yet.") }

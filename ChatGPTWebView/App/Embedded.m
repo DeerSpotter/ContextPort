@@ -15,6 +15,24 @@ static PyObject *scopedOpen(PyObject *self, PyObject *args) {
 }
 static PyMethodDef openMethod = {"scoped_open", scopedOpen, METH_VARARGS, NULL};
 
+// Local-only progress from installed trusted tools. No network or chat action.
+static PyObject *toolProgress(PyObject *self, PyObject *args) {
+    const char *requestID, *message;
+    if (!PyArg_ParseTuple(args, "ss", &requestID, &message)) return NULL;
+    @autoreleasepool {
+        NSString *identifier = [NSString stringWithUTF8String:requestID];
+        NSString *label = [NSString stringWithUTF8String:message];
+        if (!identifier || !label || identifier.length > 96 || [label lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 240)
+            return PyErr_Format(PyExc_ValueError, "Invalid progress event");
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [NSNotificationCenter.defaultCenter postNotificationName:@"ContextPortToolProgress"
+                object:nil userInfo:@{@"requestID": identifier, @"message": label}];
+        });
+    }
+    Py_RETURN_NONE;
+}
+static PyMethodDef progressMethod = {"tool_progress", toolProgress, METH_VARARGS, NULL};
+
 // Called exclusively on the companion queue. Keep Python alive for the server thread.
 NSDictionary<NSString *, NSString *> *CPInvoke(NSString *source, NSString *mode, NSString *value, NSString *grants) {
     NSString *script = [NSBundle.mainBundle pathForResource:@"runtime_tools" ofType:@"py"];
@@ -40,10 +58,13 @@ NSDictionary<NSString *, NSString *> *CPInvoke(NSString *source, NSString *mode,
     if (!invoke) {
         PyObject *scope = Py_BuildValue("{s:s}", "script", script.UTF8String);
         PyObject *reader = PyCFunction_New(&openMethod, NULL);
-        int ready = scope && reader && PyDict_SetItemString(scope, "reader", reader) == 0;
+        PyObject *progress = PyCFunction_New(&progressMethod, NULL);
+        int ready = scope && reader && progress && PyDict_SetItemString(scope, "reader", reader) == 0 &&
+            PyDict_SetItemString(scope, "progress", progress) == 0;
         Py_XDECREF(reader);
+        Py_XDECREF(progress);
         PyObject *loaded = ready ? PyRun_String(
-            "__import__('runpy').run_path(script, init_globals={'native_reader': reader})['invoke']",
+            "__import__('runpy').run_path(script, init_globals={'native_reader': reader, 'native_progress': progress})['invoke']",
             Py_eval_input, scope, scope) : NULL;
         if (loaded && PyCallable_Check(loaded)) {
             invoke = loaded;

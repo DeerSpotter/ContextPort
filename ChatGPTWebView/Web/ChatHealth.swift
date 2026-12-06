@@ -1,6 +1,8 @@
 import Foundation
 import WebKit
 import UIKit
+import Combine
+import CryptoKit
 
 @MainActor
 enum ChatHealth {
@@ -407,6 +409,7 @@ enum ChatHealth {
                     if changed { await CompanionSession.shared.updateShare() }
                     guard !Task.isCancelled, canPresent(), enabled, web.url == url,
                           defaults.string(forKey: key) == id else { continue }
+                    try await reconcileDelivery(web, conversation: id)
                     let observed = try await observeCommand(web, path: url.path, previous: previous,
                                                             waitMilliseconds: 12000)
                     guard !Task.isCancelled else { return }
@@ -439,6 +442,49 @@ enum ChatHealth {
                 monitorStatus("Waiting for a saved ChatGPT conversation; automatic authorization is enabled.")
             }
             do { try await Task.sleep(nanoseconds: 750_000_000) } catch { return }
+        }
+    }
+
+    // Subscribe to local review state, route changes and permission changes.
+    // Initial state is checked after subscription, so completion cannot be lost
+    // between the current-state check and the first event. No provider polling.
+    private static func awaitLocalReview(_ web: WKWebView, changes: AnyPublisher<Void, Never>,
+                                         stillAllowed: () -> Bool, pending: () -> Bool,
+                                         update: () -> Void = {}) async {
+        var subscriptions: Set<AnyCancellable> = []
+        let events = AsyncStream<Void>(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            changes.sink { _ in continuation.yield(()) }.store(in: &subscriptions)
+            web.publisher(for: \.url, options: [.new])
+                .sink { _ in continuation.yield(()) }.store(in: &subscriptions)
+            NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+                .sink { _ in continuation.yield(()) }.store(in: &subscriptions)
+            continuation.yield(())
+        }
+        defer { subscriptions.removeAll() }
+        for await _ in events {
+            if Task.isCancelled || !stillAllowed() || !pending() { return }
+            update()
+        }
+    }
+
+    // Reconcile uncertain delivery only against an exact matching rendered user
+    // report in the same active saved chat. Never resend an uncertain submission.
+    private static func reconcileDelivery(_ web: WKWebView, conversation: String) async throws {
+        let ledger = try CommandReceiptLedger.deviceLedger()
+        let items = try ledger.read().values.filter {
+            $0.key.hasPrefix(conversation + "|") && $0.phase == .submitting && $0.report != nil
+        }
+        guard !items.isEmpty, let url = web.url else { return }
+        let rules = try ProviderRuleStore.load().active
+        for item in items {
+            guard let report = item.report, enabled,
+                  defaults.string(forKey: key) == conversation, web.url == url else { return }
+            let matched = try await web.callAsyncJavaScript(confirm, arguments: [
+                "path": url.path, "report": report, "providerRules": rules.javascriptArguments
+            ], in: nil, contentWorld: .defaultClient) as? Bool == true
+            if matched, enabled, defaults.string(forKey: key) == conversation, web.url == url {
+                try ledger.advance(item.key, to: .delivered)
+            }
         }
     }
 
@@ -513,16 +559,20 @@ enum ChatHealth {
             correlation = request.id
             let requestKey = (id ?? profile + "|" + url.absoluteString) + "|" + request.id
             let ledger = try CommandReceiptLedger.deviceLedger()
-            if let receipt = try ledger.read()[requestKey] {
+            let grantData = defaults.data(forKey: ContextPortFileGrant.key)
+            let scope = DeviceMCPLauncher.scope(grantData, thread: id ?? "")
+            let fingerprint = SHA256.hash(data: Data(observation.signature.utf8))
+                .map { String(format: "%02x", $0) }.joined()
+            let retained = try ledger.recoverable(requestKey, fingerprint: fingerprint, scope: scope)
+            if let receipt = try ledger.read()[requestKey], retained == nil {
                 trace("duplicate", "Durable request receipt: " + receipt.phase.rawValue, distinct: !manual)
-                return finish("No new command: already claimed (" + receipt.phase.rawValue + "). Use a new request ID only if another execution is intended.")
+                return finish("No new command: already claimed (" + receipt.phase.rawValue + "). Check Command Receipts; execution will not replay.")
             }
-            if defaults.string(forKey: "device.lastHealthRequest") == requestKey || lastManualRequest == requestKey {
+            if retained == nil && (defaults.string(forKey: "device.lastHealthRequest") == requestKey || lastManualRequest == requestKey) {
                 trace("duplicate", "Request already submitted.", distinct: !manual)
                 return finish("No new command: the latest request has already been submitted.")
             }
             trace("detected", "operation=\(request.operation); source=\(manual ? "manual" : "automatic")")
-            let grantData = defaults.data(forKey: ContextPortFileGrant.key)
             if request.operation != "diagnostics" && !authorized {
                 trace("permission_denied", "Saved conversation not authorized.")
                 return finish("Authorize this saved conversation before running file commands.")
@@ -558,9 +608,19 @@ enum ChatHealth {
             guard stillAllowed(), canPresent(), beforeClaim.signature == observation.signature else {
                 return finish("Newest rendered command changed before execution.")
             }
-            guard try ledger.claim(requestKey, operation: request.operation) else {
+            let report: String
+            if let existing = retained, let saved = existing.report {
+                guard authorized, permittedAtStart else {
+                    return finish("Retained result requires the original authorized share and permissions.")
+                }
+                report = saved
+                trace("delivery_resumed", "Using durable completed result; no execution replay.")
+                status("Resuming retained command result: " + request.operation)
+            } else {
+            guard try ledger.claim(requestKey, operation: request.operation, fingerprint: fingerprint, scope: scope) else {
                 return finish("No new command: request already claimed.")
             }
+            try ledger.advance(requestKey, to: .running)
             trace("execution_started", "authorized=\(authorized); operation=\(request.operation)")
             status("Running latest command: " + request.operation)
             onProgress?("Running " + request.operation + "…")
@@ -630,21 +690,20 @@ enum ChatHealth {
                    payload["status"] as? String == "pending_device_approval",
                    let ticket = payload["id"] as? String {
                     let review = PendingWriteReview.shared
-                    while review.busy && stillAllowed() {
-                        try await Task.sleep(nanoseconds: 250_000_000)
-                    }
+                    await awaitLocalReview(web, changes: review.objectWillChange.eraseToAnyPublisher(),
+                        stillAllowed: stillAllowed, pending: { review.busy })
                     guard stillAllowed() else {
                         return finish("File review interrupted before presentation.")
                     }
+                    try ledger.advance(requestKey, to: .awaitingApproval)
                     review.begin(ticket: ticket, conversation: conversation)
                     defer { review.end(ticket: ticket) }
                     status("Awaiting local file approval.")
                     monitorStatus("Awaiting local file approval.")
                     onProgress?("Review the file request in the chat.")
                     trace("approval_pending", "File ticket awaiting local review.")
-                    while review.outcome?.ticket != ticket && stillAllowed() {
-                        try await Task.sleep(nanoseconds: 250_000_000)
-                    }
+                    await awaitLocalReview(web, changes: review.objectWillChange.eraseToAnyPublisher(),
+                        stillAllowed: stillAllowed, pending: { review.outcome?.ticket != ticket })
                     guard stillAllowed(), let outcome = review.outcome, outcome.ticket == ticket else {
                         return finish("File review interrupted. Check the pending change and receipt before retrying.")
                     }
@@ -656,13 +715,22 @@ enum ChatHealth {
                 } else if request.operation == "request_tool",
                           payload["state"] as? String == "pending_device_approval" {
                     let registry = CustomToolRegistry.shared
+                    try ledger.advance(requestKey, to: .awaitingApproval)
                     status("Awaiting local tool approval and result release.")
                     monitorStatus("Awaiting local tool approval and result release.")
                     onProgress?("Review the tool request in the chat.")
                     trace("approval_pending", "Installed tool awaiting approval and release.")
-                    while registry.pending?.id == request.id && !registry.released && stillAllowed() {
-                        try await Task.sleep(nanoseconds: 250_000_000)
-                    }
+                    await awaitLocalReview(web, changes: registry.objectWillChange.eraseToAnyPublisher(),
+                        stillAllowed: stillAllowed,
+                        pending: { registry.pending?.id == request.id && !registry.released },
+                        update: {
+                            let message = registry.busy ? "Running approved tool: " + registry.progress :
+                                registry.output != nil || registry.error != nil ? "Tool finished; awaiting result release." :
+                                "Awaiting local tool approval."
+                            status(message)
+                            monitorStatus(message)
+                            onProgress?(message)
+                        })
                     guard stillAllowed() else { return finish("Tool review interrupted; no result released to chat.") }
                     if registry.pending?.id == request.id && registry.released {
                         let paramsJSON = try JSONSerialization.data(withJSONObject: ["request_id": request.id])
@@ -676,8 +744,12 @@ enum ChatHealth {
                     }
                 }
             }
-            try ledger.advance(requestKey, to: .completed)
-            trace("execution_finished", "success=\(passed); result_bytes=\(data.count)")
+            report = resultReport(request, passed: passed, data: data)
+            try ledger.complete(requestKey, report: report, succeeded: passed)
+            trace("execution_finished", "success=\(passed); result_bytes=\(data.count); retained=true")
+            status("Command completed; result retained for delivery.")
+            monitorStatus("Command completed; result retained for delivery.")
+            }
             func verifyLatest() async throws -> Bool {
                 let fresh = try await readCommand(web, path: path)
                 let same = fresh.signature == observation.signature && stillAllowed()
@@ -695,7 +767,6 @@ enum ChatHealth {
                 trace("cancelled", "Conversation or permissions changed before composer insertion.")
                 return finish("Command cancelled: conversation or permissions changed.")
             }
-            let report = resultReport(request, passed: passed, data: data)
             onProgress?("Returning command result to chat…")
             var rules = try ProviderRuleStore.load().active
             var args: [String: Any] = ["path": path, "message": message, "report": report,

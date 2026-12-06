@@ -31,6 +31,11 @@ struct LocalToolsView: View {
     @AppStorage("device.python") private var allowed = true
     @State private var tools = LocalTools()
     @State private var picking = false
+    @State private var importingBackup = false
+    @State private var exportingBackup = false
+    @State private var backupDocument: LocalToolBackupDocument?
+    @State private var stagedBackup: LocalTools?
+    @State private var confirmBackup = false
     @State private var name = ""
     @State private var source = ""
     @State private var input = ""
@@ -57,18 +62,30 @@ struct LocalToolsView: View {
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                 Text("Comma-separated changes apply on the next link tap.")
             }
+            Section("Persistent tool library") {
+                Button("Export tool library backup") {
+                    do {
+                        let data = try JSONEncoder().encode(LocalTools.load())
+                        backupDocument = LocalToolBackupDocument(data: data)
+                        exportingBackup = true
+                    } catch { status = error.localizedDescription }
+                }
+                Button("Import tool library backup") { importingBackup = true }.disabled(!allowed)
+                Text("Backups contain current and previous Python source, not credentials or pending results. Imported code requires local trust and exact-version opt-in again.")
+            }
             Section("Custom tool requests") {
                 NavigationLink("Review pending tool request") { CustomToolReviewView() }
                 Text("Enable reviewed custom tool requests in Device Permissions, then opt in each installed version below. Chat can propose input; execution and result release require local review.")
             }
             Section("Python updates") {
                 Text("Only install trusted code. It runs with the app’s permissions, including file and network access. A faulty tool can crash the app.")
-                Text("Tools define main(text) and return text. Import the same filename to replace a tool. file_service.py replaces the companion after a full app restart.")
+                Text("Tools define main(text) or main(text, progress) and return text. The optional progress(message) callback publishes local execution status. Import the same filename to replace a tool. file_service.py replaces the companion after a full app restart.")
+                Text("Installed source, previous versions and exact-version approvals are saved in app data outside the IPA. In-place updates with the same app identifier preserve them. Export a backup before uninstalling or changing the app identifier.")
                 Text("Enable trusted Python extensions in Settings → Device Permissions before installing or running tools.")
                 Button("Import Python file") { picking = true }.disabled(!allowed)
                 Button("Create or edit Python tool") {
                     draftName = name.isEmpty ? "custom_tool.py" : name
-                    draftSource = source.isEmpty ? "def main(text):\n    return text\n" : source
+                    draftSource = source.isEmpty ? "def main(text, progress):\n    progress(\"Processing input\")\n    return text\n" : source
                     editing = true
                 }.disabled(!allowed)
                 Button("Copy installed tool catalog") {
@@ -164,6 +181,41 @@ struct LocalToolsView: View {
                     } }
             }
         }
+        .fileExporter(isPresented: $exportingBackup, document: backupDocument,
+                      contentType: .json, defaultFilename: "ContextPort-Tools-v1.json") { result in
+            switch result {
+            case .success: status = "Tool library backup exported."
+            case .failure(let error): status = error.localizedDescription
+            }
+        }
+        .fileImporter(isPresented: $importingBackup, allowedContentTypes: [.json]) { result in
+            do {
+                let url = try result.get()
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let handle = try FileHandle(forReadingFrom: url)
+                defer { try? handle.close() }
+                let data = try handle.read(upToCount: 8388609) ?? Data()
+                guard data.count <= 8388608 else { throw NativeFileError("Backup exceeds 8 MiB.") }
+                let imported = try JSONDecoder().decode(LocalTools.self, from: data)
+                for (key, code) in Array(imported.active) + Array(imported.previous) {
+                    guard key.range(of: #"^[A-Za-z0-9_-]{1,100}\.py$"#, options: .regularExpression) != nil,
+                          !code.isEmpty, code.utf8.count <= 524288, !code.utf8.contains(0) else {
+                        throw NativeFileError("Invalid source or filename in backup.")
+                    }
+                }
+                stagedBackup = imported
+                confirmBackup = true
+            } catch { status = error.localizedDescription }
+        }
+        .confirmationDialog("Restore backed-up tool library?", isPresented: $confirmBackup, titleVisibility: .visible) {
+            Button("Validate and restore source", role: .destructive) {
+                if let stagedBackup { restoreBackup(stagedBackup) }
+            }
+            Button("Cancel", role: .cancel) { stagedBackup = nil }
+        } message: {
+            Text("This replaces the current source library after syntax validation. All restored AI tool versions must be enabled again. A companion override only becomes active after restarting the app.")
+        }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.data]) { result in
             do {
                 let url = try result.get()
@@ -179,6 +231,37 @@ struct LocalToolsView: View {
                 }
                 select(url.lastPathComponent, code)
             } catch { status = error.localizedDescription }
+        }
+    }
+
+    private func restoreBackup(_ imported: LocalTools) {
+        guard allowed else { return }
+        busy = true
+        DeviceMCPLauncher.queue.async {
+            var failure: String?
+            for (key, code) in Array(imported.active) + Array(imported.previous) {
+                let result = CPInvoke(code, key == "file_service.py" ? "check_service" : "check_tool", "", "")
+                if let error = result["error"] { failure = key + ": " + error; break }
+            }
+            DispatchQueue.main.async {
+                busy = false
+                stagedBackup = nil
+                if let failure { status = failure; return }
+                do {
+                    // Preserve the pre-restore library as a separate local backup.
+                    let url = try LocalTools.location()
+                    let current = try LocalTools.load()
+                    let old = url.deletingLastPathComponent().appendingPathComponent("LocalTools-before-restore.json")
+                    try JSONEncoder().encode(current).write(to: old, options: .atomic)
+                    try JSONEncoder().encode(imported).write(to: url, options: .atomic)
+                    for key in Set(current.active.keys).union(imported.active.keys) {
+                        registry.setEnabled(false, name: key, source: "")
+                    }
+                    tools = imported
+                    select("", "")
+                    status = "Tool library restored. Review and enable the exact versions before use."
+                } catch { status = error.localizedDescription }
+            }
         }
     }
 
@@ -218,5 +301,19 @@ struct LocalToolsView: View {
                 else { save(code) }
             }
         }
+    }
+}
+
+// Portable source-only backup; no runtime state, grants or execution approvals.
+struct LocalToolBackupDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    var data: Data
+    init(data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else { throw NativeFileError("Invalid backup file.") }
+        self.data = data
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
     }
 }

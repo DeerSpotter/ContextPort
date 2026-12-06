@@ -52,7 +52,25 @@ def invoke(source, mode, value, grants):
                 raise RuntimeError("Service extension must return (server, thread); quit the app before restarting a legacy extension")
             _service = handle
             return {"ok": "Started"}
-        result = scope[entry](value)
+        # An explicit second parameter named progress opts into the watcher
+        # API. Legacy main(text) and other existing signatures are unchanged.
+        import inspect
+        import time
+        parameters = list(inspect.signature(scope[entry]).parameters.values())
+        watched = len(parameters) >= 2 and parameters[1].name == "progress" and parameters[1].kind in (
+            inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        last_event = 0.0
+        def progress(message):
+            nonlocal last_event
+            if not isinstance(message, str) or not message or len(message.encode()) > 240 or "\0" in message:
+                raise ValueError("Progress must be nonempty text up to 240 bytes")
+            now = time.monotonic()
+            if mode == "run_watched" and now - last_event >= 0.25:
+                callback = globals().get("native_progress")
+                if callback is not None:
+                    callback(grants, message)
+                last_event = now
+        result = scope[entry](value, progress) if watched else scope[entry](value)
         if not isinstance(result, str):
             raise TypeError("main(text) must return text")
         if len(result.encode()) > 65536 or "\0" in result:
