@@ -1,39 +1,32 @@
 """Build standalone rootful and rootless Debian packages for the MCP companion."""
 import io
+import plistlib
 from pathlib import Path
 import sys
 import tarfile
 
 
 PACKAGE = "com.contextport.ios-mcp"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 SERVICE = Path(__file__).with_name("file_service.py")
-README = b"""ContextPort iOS MCP
-The package installs the companion script. It does not start it.
-Use Python 3 from your jailbreak environment and run the script as an
-account with the minimum filesystem access needed. Set a random
-CONTEXTPORT_MCP_TOKEN of at least 32 characters before starting.
-
-Rootful script: /usr/share/contextport-ios-mcp/file_service.py
-Rootless script: /var/jb/usr/share/contextport-ios-mcp/file_service.py
-
-Pass the absolute path to your grants JSON as the first argument:
-    python3 /path/to/file_service.py /path/to/grants.json
-
-Grants are canonical absolute paths mapped to "read" or "read-write".
-Start with a disposable file. The service listens on 127.0.0.1:8091.
-"""
-
-
 def archive(files):
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode="w:gz", format=tarfile.USTAR_FORMAT) as tar:
         for name, data in files.items():
             entry = tarfile.TarInfo("./" + name)
-            entry.mode = 0o644
+            entry.mode = 0o755 if name.endswith("ContextPortHelper") else 0o644
             entry.size = len(data)
             tar.addfile(entry, io.BytesIO(data))
     return output.getvalue()
+
+
+def launch_config(prefix):
+    root = "/" + prefix
+    helper = root + "usr/share/contextport-ios-mcp/ContextPortHelper"
+    return plistlib.dumps(dict(Label=PACKAGE, UserName="root", RunAtLoad=True,
+        KeepAlive=True, ThrottleInterval=30,
+        ProgramArguments=[root + "usr/bin/python3", "-I", helper],
+        StandardErrorPath="/var/log/contextport-helper.log"))
 
 
 def write_package(destination, architecture, prefix):
@@ -52,7 +45,9 @@ def write_package(destination, architecture, prefix):
         "control.tar.gz": archive({"control": control}),
         "data.tar.gz": archive({
             directory + "file_service.py": SERVICE.read_bytes(),
-            directory + "README.txt": README,
+            directory + "ContextPortHelper": SERVICE.with_name("helper.py").read_bytes(),
+            directory + PACKAGE + ".plist": launch_config(prefix),
+            directory + "README.txt": SERVICE.with_name("HELPER.md").read_bytes(),
         }),
     }
     with destination.open("wb") as output:
@@ -68,5 +63,12 @@ def write_package(destination, architecture, prefix):
 if __name__ == "__main__":
     folder = Path(sys.argv[1])
     folder.mkdir(parents=True, exist_ok=True)
+    helpers = folder / "helpers"
+    helpers.mkdir(exist_ok=True)
+    for name, source in [("ContextPortHelper", "helper.py"), ("file_service.py", "file_service.py"), ("HELPER.md", "HELPER.md")]:
+        (helpers / name).write_bytes(SERVICE.with_name(source).read_bytes())
+    (helpers / "ContextPortHelper").chmod(0o755)
+    for kind, prefix in [("rootful", ""), ("rootless", "var/jb/")]:
+        (helpers / (kind + ".plist")).write_bytes(launch_config(prefix))
     write_package(folder / "ContextPort-Device-MCP-Rootful.deb", "iphoneos-arm", "")
     write_package(folder / "ContextPort-Device-MCP-Rootless.deb", "iphoneos-arm64", "var/jb/")

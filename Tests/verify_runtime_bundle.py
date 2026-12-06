@@ -7,6 +7,9 @@ app = Path(sys.argv[1])
 required = [
     "Frameworks/Python.framework/Python",
     "runtime_tools.py",
+    "helpers/ContextPortHelper", "helpers/file_service.py", "helpers/HELPER.md",
+    "helpers/rootful.plist", "helpers/rootless.plist",
+    "ContextPort-Device-MCP-Rootful.deb", "ContextPort-Device-MCP-Rootless.deb",
     "file_service.py",
     "python/lib/python3.14/encodings/__init__.py",
     "python/lib/python3.14/http/server.py",

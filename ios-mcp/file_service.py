@@ -12,6 +12,7 @@ Restart after editing grants. Test with a disposable directory first.
 """
 import base64
 import hmac
+import time
 import json
 import os
 import stat
@@ -110,12 +111,36 @@ def run_tool(params, grants):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def authorized_read(self):
+        supplied = self.headers.get("Authorization", "")
+        if hmac.compare_digest(supplied.encode(), self.server.authorization):
+            return True
+        if not supplied.startswith("ContextPort "):
+            return False
+        try:
+            stamp, nonce, signature = supplied[12:].split(".")
+            now = int(time.time())
+            if abs(now - int(stamp)) > 30 or len(nonce) != 36:
+                return False
+            message = "\n".join((self.command, self.path, stamp, nonce))
+            expected = hmac.digest(self.server.authorization[7:], message.encode(), "sha256").hex()
+            if not hmac.compare_digest(signature, expected):
+                return False
+            used = getattr(self.server, "used", {})
+            self.server.used = {k: v for k, v in used.items() if v >= now - 30}
+            if nonce in self.server.used:
+                return False
+            self.server.used[nonce] = int(stamp)
+            return True
+        except (ValueError, TypeError):
+            return False
+
     def dav(self):
         from urllib.parse import quote, unquote
         from xml.etree import ElementTree as xml
-        if self.headers.get("Origin") or self.headers.get("Host") != "127.0.0.1:8091":
+        if self.headers.get("Origin") or self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
             return self.send_json(403)
-        if not hmac.compare_digest(self.headers.get("Authorization", "").encode(), self.server.authorization):
+        if not self.authorized_read():
             return self.send_json(401)
         if self.command == "OPTIONS":
             self.send_response(200)
@@ -154,6 +179,7 @@ class Handler(BaseHTTPRequestHandler):
             if depth not in ("0", "1"):
                 return self.send_json(403)
             tree = xml.Element("{DAV:}multistatus")
+            listing = []
             def add(parent, tag, value=None):
                 node = xml.SubElement(parent, "{DAV:}" + tag)
                 node.text = value
@@ -162,6 +188,8 @@ class Handler(BaseHTTPRequestHandler):
                 folder = info is None or stat.S_ISDIR(info.st_mode)
                 if not folder and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
                     return
+                if path != parts:
+                    listing.append(dict(name=path[-1], directory=folder))
                 row = add(tree, "response")
                 add(row, "href", quote("/" + "/".join(path)) + ("/" if folder and path else ""))
                 group = add(row, "propstat")
@@ -195,6 +223,8 @@ class Handler(BaseHTTPRequestHandler):
                                 os.close(fd)
                         else:
                             entry(child)
+            if self.headers.get("Accept") == "application/json":
+                return self.send_json(200, dict(uid=os.geteuid(), items=listing))
             data = xml.tostring(tree, encoding="utf-8", xml_declaration=True)
         except FileNotFoundError as error:
             return self.send_json(404, str(error))
@@ -223,7 +253,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path != "/mcp":
             return self.send_json(404)
-        if self.headers.get("Origin") or self.headers.get("Host") != "127.0.0.1:8091":
+        if self.headers.get("Origin") or self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
             return self.send_json(403)
         supplied = self.headers.get("Authorization", "").encode("utf-8")
         if not hmac.compare_digest(supplied, self.server.authorization):
@@ -266,7 +296,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(200, {**envelope, "result": result})
 
 
-def create_server(token, path):
+def create_server(token, path, port=8091):
     if len(token) < 32:
         raise ValueError("Use a random token of at least 32 characters")
     with open(path, encoding="utf-8") as config:
@@ -278,7 +308,7 @@ def create_server(token, path):
             grants[scope] = access
     if any(access not in ("read", "read-write") for access in grants.values()):
         raise ValueError("Unknown grant mode")
-    server = HTTPServer(("127.0.0.1", 8091), Handler)
+    server = HTTPServer(("127.0.0.1", port), Handler)
     server.grants = grants
     server.authorization = ("Bearer " + token).encode("utf-8")
     return server

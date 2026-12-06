@@ -1,0 +1,199 @@
+import Foundation
+import CryptoKit
+import Security
+import SwiftUI
+
+private struct HelperFailure: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+private enum Pairing {
+    static let query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "com.contextport.device-helper",
+        kSecAttrAccount as String: "loopback"
+    ]
+
+    static func check(_ status: OSStatus) throws {
+        guard status == errSecSuccess else { throw HelperFailure(message: "Keychain error \(status)") }
+    }
+
+    static func read() throws -> String {
+        var q = query
+        q[kSecReturnData as String] = true
+        var value: CFTypeRef?
+        let status = SecItemCopyMatching(q as CFDictionary, &value)
+        if status == errSecItemNotFound { return "" }
+        try check(status)
+        guard let data = value as? Data else { throw HelperFailure(message: "Invalid stored key") }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func save(_ key: String) throws {
+        if key.isEmpty {
+            let status = SecItemDelete(query as CFDictionary)
+            if status != errSecItemNotFound { try check(status) }
+            return
+        }
+        let values: [String: Any] = [
+            kSecValueData as String: Data(key.utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        ]
+        let status = SecItemUpdate(query as CFDictionary, values as CFDictionary)
+        if status == errSecItemNotFound {
+            try check(SecItemAdd(query.merging(values) { _, new in new } as CFDictionary, nil))
+        } else { try check(status) }
+    }
+}
+
+private struct HelperListing: Decodable {
+    struct Item: Decodable {
+        let name: String
+        let directory: Bool
+    }
+    let uid: Int
+    let items: [Item]
+}
+
+private enum HelperAPI {
+    static func fetch(_ path: [String], key: String, listing: Bool) async throws -> URL {
+        var url = URL(string: "http://127.0.0.1:8092/")!
+        for name in path {
+            guard !name.isEmpty, ![".", ".."].contains(name), !name.contains("/") else {
+                throw HelperFailure(message: "Invalid helper path")
+            }
+            url.appendPathComponent(name, isDirectory: false)
+        }
+        var request = URLRequest(url: url, timeoutInterval: 30)
+        request.httpMethod = listing ? "PROPFIND" : "GET"
+        let stamp = String(Int(Date().timeIntervalSince1970))
+        let nonce = UUID().uuidString
+        let message = [request.httpMethod!, url.path(percentEncoded: true), stamp, nonce].joined(separator: "\n")
+        let mac = HMAC<SHA256>.authenticationCode(for: Data(message.utf8), using: SymmetricKey(data: Data(key.utf8)))
+        let signature = mac.map { String(format: "%02x", $0) }.joined()
+        request.setValue("ContextPort " + [stamp, nonce, signature].joined(separator: "."), forHTTPHeaderField: "Authorization")
+        if listing {
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            request.setValue("1", forHTTPHeaderField: "Depth")
+        }
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+        let (file, response) = try await session.download(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let detail = String(decoding: try Data(contentsOf: file).prefix(512), as: UTF8.self)
+            throw HelperFailure(message: "Helper HTTP \(code) \(detail)")
+        }
+        return file
+    }
+
+    static func list(_ path: [String], key: String) async throws -> HelperListing {
+        let file = try await fetch(path, key: key, listing: true)
+        return try JSONDecoder().decode(HelperListing.self, from: Data(contentsOf: file))
+    }
+}
+
+struct IndependentHelperView: View {
+    @State private var key = ""
+    @State private var paired = false
+    @State private var errorText = ""
+    @State private var busy = false
+
+    var body: some View {
+        Form {
+            Section("Install once on a jailbroken device") {
+                Text("Install the matching package and follow the setup instructions to enable the independent service. Pairing allows local browsing from / within its grants.")
+                ForEach(["Rootless", "Rootful"], id: \.self) { kind in
+                    if let file = Bundle.main.url(forResource: "ContextPort-Device-MCP-" + kind, withExtension: "deb") {
+                        ShareLink("Export " + kind + " package", item: file)
+                    } else { Text(kind + " package missing from this build") }
+                }
+                if let file = Bundle.main.url(forResource: "HELPER", withExtension: "md", subdirectory: "helpers") {
+                    Text((try? String(contentsOf: file, encoding: .utf8)) ?? "Cannot read setup instructions").textSelection(.enabled)
+                }
+            }
+            Section("Device pairing") {
+                SecureField("Pairing key", text: Binding(get: { key }, set: { key = $0; paired = false }))
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+
+                Button("Verify and save") {
+                    busy = true
+                    Task {
+                        defer { busy = false }
+                        do {
+                            let result = try await HelperAPI.list([], key: key)
+                            try Pairing.save(key)
+                            paired = true
+                            errorText = "Connected with effective UID \(result.uid)"
+                        } catch { paired = false; errorText = error.localizedDescription }
+                    }
+                }.disabled(key.isEmpty)
+                Button("Forget local key", role: .destructive) {
+                    do { try Pairing.save(""); key = ""; paired = false; errorText = "" }
+                    catch { errorText = error.localizedDescription }
+                }
+                if !errorText.isEmpty { Text(errorText) }
+                if paired {
+                    NavigationLink("Browse helper filesystem (/)") { HelperDirectory(path: [], key: key) }
+                }
+            }.disabled(busy)
+        }
+        .navigationTitle("Device helper")
+        .onAppear {
+            do {
+                let saved = try Pairing.read()
+                if key != saved { key = saved }
+                paired = !saved.isEmpty
+            } catch { errorText = error.localizedDescription }
+        }
+    }
+}
+
+private struct HelperDirectory: View {
+    let path: [String]
+    let key: String
+    @State private var listing: HelperListing?
+    @State private var failure = ""
+    @State private var exported: URL?
+
+    var body: some View {
+        List {
+            Text("/" + path.joined(separator: "/")).textSelection(.enabled)
+            if !failure.isEmpty { Text(failure).foregroundColor(.red) }
+            if let exported { ShareLink("Share " + exported.lastPathComponent, item: exported) }
+            if let listing {
+                Text("Helper effective UID \(listing.uid)")
+                ForEach(listing.items, id: \.name) { item in
+                    if item.directory {
+                        NavigationLink {
+                            AnyView(HelperDirectory(path: path + [item.name], key: key))
+                        } label: { Label(item.name, systemImage: "folder") }
+                    } else {
+                        Button(item.name) {
+                            Task {
+                                do {
+                                    let file = try await HelperAPI.fetch(path + [item.name], key: key, listing: false)
+                                    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                                    let target = folder.appendingPathComponent(item.name)
+                                    try FileManager.default.moveItem(at: file, to: target)
+                                    exported = target
+                                    failure = ""
+                                } catch { failure = error.localizedDescription }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle(path.last ?? "/")
+        .task { await reload() }
+        .refreshable { await reload() }
+    }
+
+    private func reload() async {
+        do { listing = try await HelperAPI.list(path, key: key); failure = "" }
+        catch { listing = nil; failure = error.localizedDescription }
+    }
+}

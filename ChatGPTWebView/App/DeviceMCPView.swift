@@ -83,6 +83,7 @@ struct DeviceMCPView: View {
                 Text("The service stays on this iPhone. Chat access uses the request/result bridge, not a native provider MCP connector.")
             }
             Section("Native local file access") {
+                NavigationLink("Independent device helper") { IndependentHelperView() }
                 NavigationLink("Device filesystem (/)") { DeviceDirectory(url: URL(fileURLWithPath: "/", isDirectory: true)) }
                 Text("Select a folder once for the authorized chat. The conversation may list and read files in that folder without repeated prompts. Contents are sent to the chat provider. Do not select folders containing secrets or unrelated private files.")
                 if let grant = ContextPortFileGrant.load(nativeGrant), grant.conversation == healthThread {
