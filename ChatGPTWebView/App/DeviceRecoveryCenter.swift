@@ -90,6 +90,7 @@ struct DeviceRecoveryCenter: View {
                 if !command.isEmpty { Text(verbatim: command).font(.footnote).textSelection(.enabled) }
                 NavigationLink("Provider Send configuration") { ProviderRulesView() }
                 NavigationLink("Command receipts") { CommandReceiptRecoveryView() }
+                NavigationLink("Live UI recovery") { LiveUIRecoveryView() }
                 NavigationLink("Local Updates & Tools") { LocalToolsView() }
                 NavigationLink("Independent extension recovery") { ExtensionRecoveryView() }
                 Button("Restart MCP and WebDAV") {

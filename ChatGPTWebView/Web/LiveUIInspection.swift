@@ -6,6 +6,26 @@ import UIKit
 // structural inspection, not a remote browser, screenshot or arbitrary JS API.
 @MainActor
 enum LiveUIInspection {
+    // In-memory only, so recovery can inspect the most recent structure even
+    // when command recognition fails. Never capture other apps or background UI.
+    private(set) static var lastSnapshot: Data?
+    private(set) static var lastError = ""
+    private static var nextCapture = Date.distantPast
+    private static var capturedRoute: URL?
+
+    static func refreshCacheIfDue(_ web: WKWebView, profile: String, expectedURL: URL) async {
+        guard ChatHealth.enabled, AIFilePermissions.allows("inspect_ui"),
+              UIApplication.shared.applicationState == .active else { return }
+        if capturedRoute != expectedURL {
+            lastSnapshot = nil; lastError = ""; nextCapture = .distantPast
+            capturedRoute = expectedURL
+        }
+        guard Date() >= nextCapture else { return }
+        nextCapture = Date().addingTimeInterval(20)
+        do { _ = try await capture(web, profile: profile, expectedURL: expectedURL) }
+        catch { lastError = "Current structural inspection unavailable: " + error.localizedDescription }
+    }
+
     static func capture(_ web: WKWebView, profile: String, expectedURL: URL) async throws -> Data {
         func authorized() -> Bool {
             ChatHealth.enabled && AIFilePermissions.allows("inspect_ui") &&
@@ -14,7 +34,12 @@ enum LiveUIInspection {
             ChatHealth.thread(web, profile) == UserDefaults.standard.string(forKey: ChatHealth.key)
         }
         guard authorized() else { throw NativeFileError("Live UI inspection requires the active authorized saved chat.") }
-        let rules = try ProviderRuleStore.load().active
+        // Inspection can still report bundled structural metadata when the
+        // active configuration is corrupt. Never use fallback rules to execute.
+        let rules: ProviderSendRules
+        let configurationError: Bool
+        do { rules = try ProviderRuleStore.load().active; configurationError = false }
+        catch { rules = ProviderSendRules(); configurationError = true }
         let args: [String: Any] = ["path": expectedURL.path, "expectedURL": expectedURL.absoluteString,
                                    "providerRules": rules.javascriptArguments]
         guard let raw = try await web.callAsyncJavaScript(script, arguments: args,
@@ -40,10 +65,14 @@ enum LiveUIInspection {
             "developer_mode": UserDefaults.standard.bool(forKey: "developerModeEnabled")
         ]
         // No raw status strings (may include paths, tool output or request data).
-        return try JSONSerialization.data(withJSONObject: [
+        let data = try JSONSerialization.data(withJSONObject: [
             "schema_version": 1, "scope": "active_chatgpt_webview",
+            "provider_configuration_invalid": configurationError,
             "native": native, "web": page, "captured_at": ISO8601DateFormatter().string(from: Date())
         ], options: [.sortedKeys])
+        lastSnapshot = data
+        lastError = ""
+        return data
     }
 
     static let script = ChatHealth.probeHelpers + ChatHealth.composerHelpers + #"""

@@ -394,6 +394,7 @@ enum ChatHealth {
     static func monitor(_ web: WKWebView, _ profile: String, canPresent: @escaping () -> Bool = { true }) async {
         var previous = ""
         var previousRoute: URL?
+        var nextDeliveryRetry = Date.distantPast
         while !Task.isCancelled {
             if !enabled {
                 monitorStatus("Automatic requests are disabled.")
@@ -406,34 +407,44 @@ enum ChatHealth {
             } else if let url = web.url, let id = thread(web, profile) {
                 let changed = defaults.string(forKey: key) != id
                 guard activate(web, profile) else { continue }
-                if previousRoute != url { previous = ""; previousRoute = url }
+                if previousRoute != url {
+                    previous = ""; previousRoute = url; nextDeliveryRetry = .distantPast
+                }
                 do {
                     if changed { await CompanionSession.shared.updateShare() }
                     guard !Task.isCancelled, canPresent(), enabled, web.url == url,
                           defaults.string(forKey: key) == id else { continue }
                     try await reconcileDelivery(web, conversation: id)
+                    await LiveUIInspection.refreshCacheIfDue(web, profile: profile, expectedURL: url)
                     let observed = try await observeCommand(web, path: url.path, previous: previous,
                                                             waitMilliseconds: 12000)
                     guard !Task.isCancelled else { return }
                     guard web.url == url, canPresent(), enabled, thread(web, profile) == id,
                           defaults.string(forKey: key) == id else { continue }
-                    if !observed.message.isEmpty && observed.signature != previous && !scanning {
+                    if !observed.message.isEmpty && observed.signature != previous && !scanning && Date() >= nextDeliveryRetry {
                         let result = await scanOnce(web, profile, manual: false, canPresent: canPresent,
                                                     observed: observed)
                         if !Task.isCancelled { monitorStatus(result) }
                         // Only remember a detected command once it has a durable claim.
                         if let request = try? JSONDecoder().decode(Request.self, from: Data(observed.message.utf8)),
-                           try CommandReceiptLedger.deviceLedger().read()[id + "|" + request.id] != nil {
-                            previous = observed.signature
+                           let receipt = try CommandReceiptLedger.deviceLedger().read()[id + "|" + request.id] {
+                            if receipt.report != nil && (receipt.phase == .completed || receipt.phase == .drafted) {
+                                // Retry delivery only; never re-execute a claimed operation.
+                                previous = ""
+                                nextDeliveryRetry = Date().addingTimeInterval(15)
+                            } else { previous = observed.signature }
                         }
                     } else if observed.reason != "unchanged" {
                         monitorStatus("Watching rendered chat: " + observed.reason)
                     }
-                    if scanning { try await Task.sleep(nanoseconds: 750_000_000) }
+                    if scanning || Date() < nextDeliveryRetry {
+                        try await Task.sleep(nanoseconds: 750_000_000)
+                    }
                     continue
                 } catch {
                     if Task.isCancelled { return }
                     monitorStatus("Rendered chat observation failed: " + error.localizedDescription)
+                    await LiveUIInspection.refreshCacheIfDue(web, profile: profile, expectedURL: url)
                 }
             } else {
                 previous = ""; previousRoute = nil
@@ -475,13 +486,13 @@ enum ChatHealth {
         let ledger = try CommandReceiptLedger.deviceLedger()
         let items = try ledger.read().values.filter {
             $0.key.hasPrefix(conversation + "|") && $0.phase == .submitting && $0.report != nil
-        }
+        }.sorted { $0.timestamp > $1.timestamp }.prefix(16)
         guard !items.isEmpty, let url = web.url else { return }
         let rules = try ProviderRuleStore.load().active
         for item in items {
             guard let report = item.report, enabled,
                   defaults.string(forKey: key) == conversation, web.url == url else { return }
-            let matched = try await web.callAsyncJavaScript(confirm, arguments: [
+            let matched = try await web.callAsyncJavaScript(confirmRecent, arguments: [
                 "path": url.path, "report": report, "providerRules": rules.javascriptArguments
             ], in: nil, contentWorld: .defaultClient) as? Bool == true
             if matched, enabled, defaults.string(forKey: key) == conversation, web.url == url {
@@ -782,6 +793,19 @@ enum ChatHealth {
             var rules = try ProviderRuleStore.load().active
             var args: [String: Any] = ["path": path, "message": message, "report": report,
                                        "expectedTurnID": observation.turnID, "providerRules": rules.javascriptArguments]
+            // A previously inserted draft may have been manually sent or edited.
+            // Resume it only if the exact original report is still present.
+            if retained?.phase == .drafted {
+                let state = try await web.callAsyncJavaScript(submitReadiness, arguments: args,
+                    in: nil, contentWorld: .defaultClient) as? String
+                if state == "draft_changed_or_sent" {
+                    try ledger.advance(requestKey, to: .submitting)
+                    return finish("Retained draft changed or was sent; awaiting delivery verification.")
+                }
+                if state == "composer_unavailable" || state == "route_changed" || state == "attachments_present" {
+                    return finish("Retained draft waiting for its original composer.")
+                }
+            }
             var result = try await web.callAsyncJavaScript(send, arguments: args,
                 in: nil, contentWorld: .page) as? String
             trace("composer_insert", result ?? "No insertion result.")
@@ -1333,6 +1357,19 @@ enum ChatHealth {
     const user = latestRenderedUser();
     const normalize = text => String(text || '').replace(/\r\n?/g,'\n').replace(/\u00a0/g,' ').trim();
     return !!user && normalize(turnText(user)) === normalize(report);
+    """#
+
+    // An exact visible user report can be confirmed even after later turns.
+    // No message text leaves the WebView during reconciliation.
+    static let confirmRecent = turnRecognition + #"""
+    if (location.origin !== 'https://chatgpt.com' || location.pathname !== path) return false;
+    const mode = currentLayout();
+    const turns = ['modern','custom'].includes(mode) ?
+      modernRoots().slice(-64).flatMap(modernMessages) :
+      mode === 'legacy' ? legacyMessages().slice(-128) : [];
+    const normalize = text => String(text || '').replace(/\r\n?/g,'\n').replace(/\u00a0/g,' ').trim();
+    return turns.some(t => t.role === 'user' && !hiddenTurn(t.node) &&
+      !!renderedTurnID(t) && normalize(turnText(t)) === normalize(report));
     """#
 
     // Read-only allowlisted metadata. Do not export text, arbitrary attribute
