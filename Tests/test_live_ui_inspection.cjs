@@ -19,6 +19,14 @@ function node(tag, attrs={}, text='') {
     tagName:tag, isConnected:true, disabled:false, innerText:text, textContent:text,
     value:text, dataset:{messageId:attrs['data-message-id']}, attributes:Object.keys(attrs).map(name=>({name})),
     getAttribute:n=>attrs[n]??null, closest:()=>null, contains:other=>false,
+    // Minimal Element.matches double: only the attribute selectors used by
+    // responseStreaming are supported. Unexpected selectors fail explicitly.
+    matches:selector=>{
+      const match=/^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/.exec(selector);
+      assert.ok(match, 'Unsupported fixture matches selector: '+selector);
+      return Object.prototype.hasOwnProperty.call(attrs,match[1]) &&
+        (match[2]===undefined || attrs[match[1]]===match[2]);
+    },
     querySelector:()=>null, querySelectorAll:()=>[],
     getBoundingClientRect:()=>({x:20,y:40,width:180,height:36,left:20,top:40,right:200,bottom:76})
   };
