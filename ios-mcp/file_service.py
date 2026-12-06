@@ -56,7 +56,14 @@ def components(path, *, platform=sys.platform):
 
 def open_file(parts, writing):
     directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    directory = os.open("/", directory_flags)
+    # The sandbox can open its own container without enumerating /private/var.
+    home = os.path.realpath(os.path.expanduser("~"))
+    prefix = tuple(home.strip("/").split("/"))
+    if home.startswith("/private/var/mobile/Containers/Data/Application/") and parts[:len(prefix)] == prefix and len(parts) > len(prefix):
+        directory = os.open(home, directory_flags)
+        parts = parts[len(prefix):]
+    else:
+        directory = os.open("/", directory_flags)
     try:
         for part in parts[:-1]:
             child = os.open(part, directory_flags, dir_fd=directory)
@@ -103,6 +110,104 @@ def run_tool(params, grants):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def dav(self):
+        from urllib.parse import quote, unquote
+        from xml.etree import ElementTree as xml
+        if self.headers.get("Origin") or self.headers.get("Host") != "127.0.0.1:8091":
+            return self.send_json(403)
+        if not hmac.compare_digest(self.headers.get("Authorization", "").encode(), self.server.authorization):
+            return self.send_json(401)
+        if self.command == "OPTIONS":
+            self.send_response(200)
+            self.send_header("Allow", "OPTIONS, PROPFIND, GET, HEAD")
+            self.send_header("DAV", "1")
+            self.end_headers()
+            return
+        try:
+            raw = unquote(self.path.split("?", 1)[0], errors="strict").rstrip("/")
+            parts = components(raw) if raw else ()
+            grants = self.server.grants
+            permitted = any(parts[:len(g)] == g for g in grants)
+            children = {g[len(parts)] for g in grants if len(g) > len(parts) and g[:len(parts)] == parts}
+            if not permitted and not children:
+                return self.send_json(403)
+            if self.command != "PROPFIND":
+                if not permitted or not parts:
+                    return self.send_json(403)
+                with os.fdopen(open_file(parts, False), "rb") as stream:
+                    info = os.fstat(stream.fileno())
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                        return self.send_json(403)
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(info.st_size))
+                    self.end_headers()
+                    if self.command == "GET":
+                        remaining = info.st_size
+                        while remaining:
+                            chunk = stream.read(min(65536, remaining))
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            remaining -= len(chunk)
+                    return
+            depth = self.headers.get("Depth", "1")
+            if depth not in ("0", "1"):
+                return self.send_json(403)
+            tree = xml.Element("{DAV:}multistatus")
+            def add(parent, tag, value=None):
+                node = xml.SubElement(parent, "{DAV:}" + tag)
+                node.text = value
+                return node
+            def entry(path, info=None):
+                folder = info is None or stat.S_ISDIR(info.st_mode)
+                if not folder and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
+                    return
+                row = add(tree, "response")
+                add(row, "href", quote("/" + "/".join(path)) + ("/" if folder and path else ""))
+                group = add(row, "propstat")
+                prop = add(group, "prop")
+                kind = add(prop, "resourcetype")
+                if folder:
+                    add(kind, "collection")
+                else:
+                    add(prop, "getcontentlength", str(info.st_size))
+                add(group, "status", "HTTP/1.1 200 OK")
+            if permitted:
+                fd = open_file(parts, False) if parts else os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    info = os.fstat(fd)
+                    entry(parts, info)
+                    if depth == "1" and stat.S_ISDIR(info.st_mode):
+                        for name in sorted(os.listdir(fd)):
+                            entry(parts + (name,), os.stat(name, dir_fd=fd, follow_symlinks=False))
+                finally:
+                    os.close(fd)
+            else:
+                entry(parts)
+                if depth == "1":
+                    for name in sorted(children):
+                        child = parts + (name,)
+                        if child in grants:
+                            fd = open_file(child, False)
+                            try:
+                                entry(child, os.fstat(fd))
+                            finally:
+                                os.close(fd)
+                        else:
+                            entry(child)
+            data = xml.tostring(tree, encoding="utf-8", xml_declaration=True)
+        except FileNotFoundError as error:
+            return self.send_json(404, str(error))
+        except (ValueError, OSError) as error:
+            return self.send_json(403, str(error))
+        self.send_response(207)
+        self.send_header("Content-Type", "application/xml; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_OPTIONS = do_PROPFIND = do_GET = do_HEAD = dav
+
     def setup(self):
         self.request.settimeout(5)
         super().setup()
@@ -167,7 +272,7 @@ def create_server(token, path):
     with open(path, encoding="utf-8") as config:
         grants = {}
         for name, access in json.load(config).items():
-            scope = components(name)
+            scope = () if name == "/" and access == "read" else components(name)
             if scope in grants and grants[scope] != access:
                 raise ValueError("Conflicting permissions for the same file or directory")
             grants[scope] = access

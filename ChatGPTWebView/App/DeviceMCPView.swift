@@ -83,6 +83,7 @@ struct DeviceMCPView: View {
                 Text("The service stays on this iPhone. Chat access uses the request/result bridge, not a native provider MCP connector.")
             }
             Section("Native local file access") {
+                NavigationLink("Device filesystem (/)") { DeviceDirectory(url: URL(fileURLWithPath: "/", isDirectory: true)) }
                 Text("Select a folder once for the authorized chat. The conversation may list and read files in that folder without repeated prompts. Contents are sent to the chat provider. Do not select folders containing secrets or unrelated private files.")
                 if let grant = ContextPortFileGrant.load(nativeGrant), grant.conversation == healthThread {
                     Label(grant.name, systemImage: "folder")
@@ -475,6 +476,49 @@ private struct DeviceConsole: View {
             output = ""
         default:
             output = "Available commands: check, id, pwd, clear"
+        }
+    }
+}
+
+private struct DeviceDirectory: View {
+    let url: URL
+    @State private var items: [URL] = []
+    @State private var failure: String?
+
+    var body: some View {
+        List {
+            Text(url.path).textSelection(.enabled)
+            if let failure { Text(failure).foregroundColor(.red) }
+            ForEach(items, id: \.self) { item in
+                if item.hasDirectoryPath {
+                    NavigationLink {
+                        AnyView(DeviceDirectory(url: item))
+                    } label: {
+                        Label(item.lastPathComponent, systemImage: "folder")
+                    }
+                } else {
+                    ShareLink(item: item) {
+                        Label(item.lastPathComponent, systemImage: "doc")
+                    }
+                }
+            }
+        }
+        .navigationTitle(url.lastPathComponent)
+        .task(id: url) { await reload() }
+        .refreshable { await reload() }
+    }
+
+    @MainActor private func reload() async {
+        let directory = url
+        do {
+            items = try await Task.detached {
+                try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey])
+                    .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+            }.value
+            failure = nil
+        } catch {
+            items = []
+            failure = error.localizedDescription
         }
     }
 }

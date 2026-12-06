@@ -60,3 +60,11 @@ The app bundles its Python 3.14 framework, standard library, runtime_tools.py an
 ## External link handling
 
 Ordinary user-tapped HTTP(S) links outside the provider allowlist open in a native Safari browser without replacing the conversation. JavaScript-dispatched external GET links from the provider's main authenticated-content page require a native confirmation; cancellation retains the chat. New-window navigation is handled once by WKUIDelegate. Provider authentication, recognized downloads and local device-review routes retain their existing handlers. The long-press menu also offers explicit Open Link in Browser alongside Download to Files. Native capture records routing outcomes without link payloads. The simulator-only Debug offline fixture uses real WKWebView delegate callbacks to exercise normal, target-blank and JavaScript-dispatched links; it is not included in Release builds or device builds. Actual provider-specific link generation and download URLs still require live verification.
+
+## Device filesystem and WebDAV
+
+Open Device MCP → Device filesystem (/) to browse under the app's current OS privileges. Tap a file to share it. Navigation does not grant chat access.
+
+The running companion serves a read-only WebDAV subset at http://127.0.0.1:8091/ with the same Bearer token as MCP. Clients must support custom Authorization headers. OPTIONS, PROPFIND (depth 0 or 1), GET and HEAD are available. Listings expose granted paths and their ancestors. Symlink traversal is rejected. Embedded sample grants only expose the sample. A custom service override remains active until restored.
+
+The standalone companion can use an explicit read grant for / in its JSON configuration. This exposes all readable regular single-link files to token holders through both protocols. Prefer narrower grants. Run only one companion on port 8091. The standalone process needs its own OS permissions and lifecycle management. Installing the IPA does not elevate permissions or install a launch daemon. The native browser uses the app process independently.
