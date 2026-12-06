@@ -840,41 +840,6 @@ private struct SettingsView: View {
                     Text("Adds a Dev tab with separate Static source capture and Live WKWebView interception. Static indexing remains manual. Live capture runs only after Start Live Capture is pressed and continues while you return to an AI tab until explicitly stopped.")
                 }
 
-                Section("Tools") {
-                    NavigationLink("Component Workspace") { ComponentWorkspaceView() }
-                    NavigationLink("Extension Studio") { ExtensionStudioView() }
-                    NavigationLink("Cloud Watches") { CloudWatchView() }
-                    NavigationLink("Agent Orchestrator") { AgentOrchestrationView() }
-                    NavigationLink("Independent Extension Recovery") { ExtensionRecoveryView() }
-                    NavigationLink("Recovery & Device Tests") { DeviceRecoveryCenter() }
-                    NavigationLink("Device Permissions") { DevicePermissions() }
-                    NavigationLink("Tools and IPA Builds") { ContextPortToolsView() }
-                }
-
-                Section("Device MCP") {
-                    NavigationLink("Connect to Device Companion") {
-                        DeviceMCPView()
-                    }
-                    if let rootless = Bundle.main.url(
-                        forResource: "ContextPort-Device-MCP-Rootless", withExtension: "deb"
-                    ), let rootful = Bundle.main.url(
-                        forResource: "ContextPort-Device-MCP-Rootful", withExtension: "deb"
-                    ) {
-                        ShareLink(item: rootless) {
-                            Label("Export Rootless Package", systemImage: "square.and.arrow.up")
-                        }
-                        ShareLink(item: rootful) {
-                            Label("Export Rootful Package", systemImage: "square.and.arrow.up")
-                        }
-                        Text("Save the package to Files for separate installation. The companion requires Python 3.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text("Device packages are unavailable in this build.")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
                 Section("Updates") {
                     Toggle("Check for updates on start", isOn: $updateChecker.checkForUpdatesOnStart)
                 }

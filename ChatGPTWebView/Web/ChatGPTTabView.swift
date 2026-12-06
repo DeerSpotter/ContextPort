@@ -231,14 +231,9 @@ struct AIChatTabView: View {
                             }.disabled(deviceReport.isEmpty || deviceBusy || provider.id != .chatGPT)
                             Text("Sends only the displayed diagnostic report, not your files.")
                         }
-                        Section("Local tools") {
-                            NavigationLink("Component Workspace") { ComponentWorkspaceView() }
-                            NavigationLink("Folder permissions and MCP settings") {
-                                DeviceMCPView().environmentObject(appModel)
-                            }
-                        }
+                        ServerToolSections()
                     }
-                    .navigationTitle("Connect & Test")
+                    .navigationTitle("ContextPort Server")
                     .toolbar { Button("Done") { devicePanel = false }
                         .accessibilityIdentifier("contextPortConnectDone") }
                     .task {
