@@ -727,7 +727,7 @@ final class PendingWriteReview: ObservableObject {
     }
 
     func review(_ action: String) {
-        guard !busy else { return }
+        guard !busy, expectedTicket == nil || outcome == nil else { return }
         let reviewed = proposal
         let ticket = reviewed?.id ?? ""
         let defaults = UserDefaults.standard
@@ -747,7 +747,7 @@ final class PendingWriteReview: ObservableObject {
             let scope = DeviceMCPLauncher.scope(grant, thread: thread)
             let response: [String: String]
             do {
-                guard defaults.string(forKey: "device.healthThread") ?? "" == thread,
+                guard (defaults.string(forKey: "device.healthThread") ?? "") == thread,
                       defaults.data(forKey: ContextPortFileGrant.key) == grant else {
                     throw NativeFileError("Authorized share changed before review.")
                 }
@@ -805,7 +805,13 @@ final class PendingWriteReview: ObservableObject {
                     } else { self.status = error }
                     return
                 }
-                let value = response["ok"] ?? ""
+                guard let value = response["ok"], !value.isEmpty else {
+                    self.status = "File review returned no outcome. No change confirmed."
+                    if let expected = self.expectedTicket {
+                        self.outcome = Outcome(ticket: expected, state: "failed", detail: self.status)
+                    }
+                    return
+                }
                 self.proposal = nil
                 if value == "{}" {
                     self.status = "No pending file change."
@@ -816,7 +822,10 @@ final class PendingWriteReview: ObservableObject {
                 }
                 if action != "preview" {
                     self.status = value
-                    self.outcome = Outcome(ticket: ticket, state: action == "reject" ? "rejected" : "completed", detail: value)
+                    let completed = action == "approve" && (value.hasPrefix("Saved ") || value.hasPrefix("Deleted ")) ||
+                        action == "claim_device" && value.hasPrefix("Protected change completed.")
+                    let rejected = action == "reject" && value == "Rejected"
+                    self.outcome = Outcome(ticket: ticket, state: completed ? "completed" : rejected ? "rejected" : "failed", detail: value)
                     return
                 }
                 do {
@@ -832,7 +841,12 @@ final class PendingWriteReview: ObservableObject {
                     self.previewGrant = grant
                     self.proposal = candidate
                     self.status = "Verify the destination and contents before approving."
-                } catch { self.status = error.localizedDescription }
+                } catch {
+                    self.status = error.localizedDescription
+                    if let expected = self.expectedTicket {
+                        self.outcome = Outcome(ticket: expected, state: "failed", detail: self.status)
+                    }
+                }
             }
         }
     }

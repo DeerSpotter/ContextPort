@@ -249,9 +249,11 @@ struct RootView: View {
             guard draft != nil else { return }
             selectedTab = .assistant
             isShowingSettings = false
+            isShowingWorkspace = false
         }
         .onChange(of: appModel.openChatGPTTabRequestID) { _ in
             selectedTab = .assistant
+            isShowingWorkspace = false
             isShowingProfiles = false
         }
         .onChange(of: developerModeEnabled) { isEnabled in

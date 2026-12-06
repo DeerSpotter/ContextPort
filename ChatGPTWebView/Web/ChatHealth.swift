@@ -560,6 +560,12 @@ enum ChatHealth {
                    payload["status"] as? String == "pending_device_approval",
                    let ticket = payload["id"] as? String {
                     let review = PendingWriteReview.shared
+                    while review.busy && stillAllowed() {
+                        try await Task.sleep(nanoseconds: 250_000_000)
+                    }
+                    guard stillAllowed() else {
+                        return finish("File review interrupted before presentation.")
+                    }
                     review.begin(ticket: ticket)
                     defer { review.end(ticket: ticket) }
                     status("Awaiting local file approval.")
