@@ -13,6 +13,8 @@ struct ProviderSendRules: Codable, Equatable {
     var editorID: String? = nil
     var editorTestID: String? = nil
     var composerContainer: String? = nil
+    var conversationMode: String? = nil
+    static let conversationModes = ["automatic", "modern", "legacy"]
 
     static let containerKinds = ["form", "background", "testid", "body", "floating", "layout"]
 
@@ -24,6 +26,7 @@ struct ProviderSendRules: Codable, Equatable {
         let inputID = editorID ?? "", inputTestID = editorTestID ?? ""
         guard valid(inputID), valid(inputTestID), inputID.isEmpty || inputTestID.isEmpty,
               composerContainer == nil || Self.containerKinds.contains(composerContainer ?? ""),
+              conversationMode == nil || Self.conversationModes.contains(conversationMode ?? ""),
               valid(sendTestID), valid(sendButtonID), labelValid, count <= 1,
               allowNearbySend != true || count == 1,
               (8...40).contains(minimumSize), (2...30).contains(waitSeconds) else {
@@ -37,7 +40,8 @@ struct ProviderSendRules: Codable, Equatable {
         ["sendTestID": sendTestID, "sendButtonID": sendButtonID, "minimumSize": minimumSize,
          "sendAriaLabel": sendAriaLabel ?? "", "allowNearbySend": allowNearbySend == true,
          "editorID": editorID ?? "", "editorTestID": editorTestID ?? "",
-         "composerContainer": composerContainer ?? ""]
+         "composerContainer": composerContainer ?? "",
+         "conversationMode": conversationMode ?? "automatic"]
     }
 }
 

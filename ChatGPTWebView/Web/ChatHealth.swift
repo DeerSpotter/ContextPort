@@ -320,6 +320,7 @@ enum ChatHealth {
     // Bounded, read-only, isolated-world observation. No provider fetches.
     private static func observeCommand(_ web: WKWebView, path: String, previous: String,
                                        waitMilliseconds: Int) async throws -> DOMCommandProbe {
+        let rules = try ProviderRuleStore.load().active
         let raw: Any = try await withCheckedThrowingContinuation { continuation in
             var finished = false
             func finish(_ result: Result<Any, Error>) {
@@ -328,7 +329,8 @@ enum ChatHealth {
                 continuation.resume(with: result)
             }
             web.callAsyncJavaScript(observeProbe, arguments: [
-                "path": path, "previous": previous, "waitMilliseconds": waitMilliseconds
+                "path": path, "previous": previous, "waitMilliseconds": waitMilliseconds,
+                "providerRules": rules.javascriptArguments
             ], in: nil, in: .defaultClient) { result in finish(result) }
             DispatchQueue.main.asyncAfter(deadline: .now() + Double(waitMilliseconds) / 1000 + 3) {
                 finish(.failure(NativeFileError("Rendered chat observer did not return before its deadline.")))
@@ -339,7 +341,8 @@ enum ChatHealth {
     }
 
     private static func readCommand(_ web: WKWebView, path: String) async throws -> DOMCommandProbe {
-        guard let json = try await web.callAsyncJavaScript(probe, arguments: ["path": path],
+        let rules = try ProviderRuleStore.load().active
+        guard let json = try await web.callAsyncJavaScript(probe, arguments: ["path": path, "providerRules": rules.javascriptArguments],
             in: nil, contentWorld: .defaultClient) as? String else {
             throw NativeFileError("Rendered chat probe returned no result.")
         }
@@ -665,7 +668,7 @@ enum ChatHealth {
                         in: nil, contentWorld: .page) as? String) ?? "no_readiness_result"
                     trace("composer_readiness", readiness, distinct: true)
                     if readiness == "draft_changed_or_sent" {
-                        if (try await web.callAsyncJavaScript(confirm, arguments: ["path": path, "report": report],
+                        if (try await web.callAsyncJavaScript(confirm, arguments: ["path": path, "report": report, "providerRules": rules.javascriptArguments],
                             in: nil, contentWorld: .defaultClient) as? Bool) == true {
                             try ledger.advance(requestKey, to: .delivered)
                             trace("delivery_confirmed", "Manually submitted matching rendered report.")
@@ -716,7 +719,7 @@ enum ChatHealth {
                 try await Task.sleep(nanoseconds: 500_000_000)
                 guard try await waitForPresentation(), stillAllowed() else { break }
                 let delivered = (try await web.callAsyncJavaScript(confirm,
-                    arguments: ["path": path, "report": report], in: nil, contentWorld: .defaultClient) as? Bool) == true
+                    arguments: ["path": path, "report": report, "providerRules": rules.javascriptArguments], in: nil, contentWorld: .defaultClient) as? Bool) == true
                 if delivered {
                     try ledger.advance(requestKey, to: .delivered)
                     trace("delivery_confirmed", "Matching result visible in user message.")
@@ -816,7 +819,7 @@ enum ChatHealth {
     }
     function sendSemantic(button) {
       if (!button || button.tagName !== 'BUTTON' ||
-          button.closest('[data-dictation-button],[data-dictation-recording-controls],[data-message-author-role]')) return false;
+          button.closest('[data-dictation-button],[data-dictation-recording-controls],[data-message-author-role],[data-turn-key]')) return false;
       const label = button.getAttribute('aria-label') || '';
       if (['Copy','Read aloud','Share','More actions','Scroll to bottom','Add files and more','Expand','Select ChatGPT model','Dictate','Start Voice','Stop'].includes(label)) return false;
       return ['Send','Send prompt','Send message'].includes(label) ||
@@ -955,26 +958,101 @@ enum ChatHealth {
       .some(node => node.innerText.trim() === report.trim());
     """
 
-    static let checks = """
-    function latestRenderedTurn() {
-      const messages = Array.from(document.querySelectorAll('[data-message-author-role]'));
-      // Keep the newest role even if optimization has hidden it; never fall
-      // back to an older assistant command in that case.
-      return messages.filter(node => !node.parentElement?.closest('[data-message-author-role]')).pop() || null;
+    // The structural adapter is shared by observer, pre-submit validation and
+    // delivery confirmation. Modern CSS markers were identified in the device
+    // source export, not inferred from message text.
+    static let turnRecognition = #"""
+    const modernTurnSelector = '[data-turn-key]';
+    const modernAssistantSelector = '[data-turn-response="answer"],[data-local-conversation-final-assistant],[data-markdown-text-style="assistant-message"]';
+    const modernUserSelector = '[data-user-message-bubble]';
+    function recognitionMode() {
+      const rules = typeof providerRules !== 'undefined' ? providerRules : {};
+      return rules.conversationMode || 'automatic';
     }
-    function renderedTurnID(node) {
-      return node?.dataset.messageId || node?.closest('[data-turn-id]')?.dataset.turnId ||
-        node?.closest('[data-testid^=conversation-turn-]')?.dataset.testid || '';
+    function outermost(nodes) {
+      return nodes.filter(node => !nodes.some(other => other !== node && other.contains(node)));
+    }
+    function hiddenTurn(node) {
+      return !node || !!node.closest('[aria-hidden="true"],[inert],[hidden]');
+    }
+    function modernRoots() {
+      return outermost(Array.from(document.querySelectorAll(modernTurnSelector)));
+    }
+    function modernMessages(root) {
+      if (!root) return [];
+      const matches = selector => [ ...(root.matches(selector) ? [root] : []),
+        ...Array.from(root.querySelectorAll(selector)) ].filter(node => node.closest(modernTurnSelector) === root);
+      // A final-answer wrapper can contain multiple markdown blocks. Use its
+      // entire content, rather than selecting a single block in the middle.
+      const assistants = outermost(matches(modernAssistantSelector));
+      const users = outermost(matches(modernUserSelector));
+      const mixed = assistants.some(a => users.some(u => a.contains(u) || u.contains(a)));
+      if (mixed || assistants.length > 1 || users.length > 1) return [];
+      return [...assistants.map(node => ({node,root,role:'assistant'})),
+              ...users.map(node => ({node,root,role:'user'}))]
+        .sort((a,b) => a.node === b.node ? 0 : a.node.compareDocumentPosition(b.node) & 4 ? -1 : 1);
+    }
+    function legacyMessages() {
+      const nodes = Array.from(document.querySelectorAll('[data-message-author-role]'));
+      return outermost(nodes).map(node => ({node,root:node,role:node.getAttribute('data-message-author-role')}));
+    }
+    function currentLayout() {
+      const roots = modernRoots(), mode = recognitionMode();
+      if (roots.length) return mode === 'legacy' ? 'incompatible' : 'modern';
+      return mode === 'modern' ? 'incompatible' : 'legacy';
+    }
+    function latestRenderedTurn() {
+      if (currentLayout() === 'modern') {
+        const root = modernRoots().pop();
+        if (!root) return null;
+        // An empty or ambiguous newest turn blocks detection. Never look back
+        // to a previous recognized command when a newer turn exists.
+        return modernMessages(root).pop() || {node:root,root,role:'unknown'};
+      }
+      if (currentLayout() === 'legacy') return legacyMessages().pop() || null;
+      return null;
+    }
+    function renderedTurnID(turn) {
+      if (!turn) return '';
+      const {node,root,role} = turn;
+      const key = root.getAttribute('data-turn-key');
+      if (key) return 'modern:' + key + ':' + role;
+      const id = node.dataset.messageId || node.closest('[data-turn-id]')?.dataset.turnId ||
+        node.closest('[data-testid^=conversation-turn-]')?.dataset.testid || '';
+      return id ? 'legacy:' + id : '';
+    }
+    function turnText(turn) {
+      return String(turn?.node?.innerText || '').replace(/\u00a0/g, ' ').trim();
     }
     function responseStreaming() {
-      return !!document.querySelector('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Stop response"],button[aria-label="Stop streaming"],[data-is-streaming="true"]');
+      if (document.querySelector('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Stop response"],button[aria-label="Stop streaming"],button[aria-label="Stop"],[data-is-streaming="true"]')) return true;
+      const root = latestRenderedTurn()?.root;
+      return !!root && (root.matches('[data-turn-finishing]') || !!root.querySelector('[data-turn-finishing]'));
     }
+    function latestRenderedUser() {
+      if (currentLayout() === 'modern') {
+        const roots = modernRoots();
+        for (let index = roots.length - 1; index >= 0; index--) {
+          const messages = modernMessages(roots[index]);
+          if (!messages.length) return null;
+          const user = messages.find(item => item.role === 'user');
+          if (user) return hiddenTurn(user.node) ? null : user;
+        }
+        return null;
+      }
+      if (currentLayout() !== 'legacy') return null;
+      const user = legacyMessages().filter(item => item.role === 'user').pop();
+      return user && !hiddenTurn(user.node) ? user : null;
+    }
+    """#
+
+    static let checks = turnRecognition + """
     function requestID() {
       if (location.origin !== 'https://chatgpt.com' || location.pathname !== path ||
           document.visibilityState !== 'visible' || responseStreaming()) return '';
       const last = latestRenderedTurn();
-      if (!last || last.closest('[aria-hidden="true"],[inert]') || last.dataset.messageAuthorRole !== 'assistant') return '';
-      const text = (last.innerText || last.textContent || '').replace(/\\u00a0/g, ' ').trim();
+      if (!last || hiddenTurn(last.node) || hiddenTurn(last.root) || last.role !== 'assistant' || !renderedTurnID(last)) return '';
+      const text = turnText(last);
       // Inspect only the final command marker in the newest assistant turn.
       // Do not fall back to an earlier command if the last one is incomplete.
       const start = Math.max(text.lastIndexOf('[[CP_REQUEST]]'), text.lastIndexOf('[[GFTASK]]'));
@@ -1006,11 +1084,13 @@ enum ChatHealth {
         if (location.origin !== 'https://chatgpt.com' || location.pathname !== path) reason = 'Conversation URL changed';
         else if (document.visibilityState !== 'visible') reason = 'Web document not visible';
         else if (responseStreaming()) reason = 'Assistant response still streaming';
-        else if (!last) reason = 'No message-role nodes found';
-        else if (last.closest('[aria-hidden="true"],[inert]')) reason = 'Latest turn is hidden';
-        else if (last.dataset.messageAuthorRole !== 'assistant') reason = 'Latest turn is not an assistant response';
+        else if (!last) reason = 'No compatible conversation turn found; inspect conversation structure';
+        else if (hiddenTurn(last.node) || hiddenTurn(last.root)) reason = 'Latest turn is hidden';
+        else if (last.role === 'unknown') reason = 'Newest conversation turn is empty or ambiguous';
+        else if (last.role !== 'assistant') reason = 'Latest turn is not an assistant response';
+        else if (!turnID) reason = 'Latest assistant turn has no stable identity';
         else {
-          const text = last.innerText || last.textContent || '';
+          const text = turnText(last);
           const hasMarker = text.includes('[[CP_REQUEST]]') || text.includes('[[GFTASK]]') || text.includes('CONTEXTPORT_HEALTH_REQUEST');
           reason = hasMarker ? 'Latest command marker found but incomplete, invalid, or not at end of response' : 'Latest assistant response contains no supported command marker';
         }
@@ -1059,7 +1139,7 @@ enum ChatHealth {
       }
       observer = new MutationObserver(schedule);
       observer.observe(document.documentElement, {subtree:true,childList:true,characterData:true,
-        attributes:true,attributeFilter:['aria-hidden','aria-label','inert','data-testid','data-message-author-role','data-message-id','data-turn-id','data-is-streaming']});
+        attributes:true,attributeFilter:['aria-hidden','aria-label','inert','hidden','data-testid','data-message-author-role','data-message-id','data-turn-id','data-is-streaming','data-turn-key','data-markdown-text-style','data-user-message-bubble','data-turn-response','data-local-conversation-final-assistant','data-turn-finishing','data-virtualized-turn','data-d-streaming-reveal']});
       document.addEventListener('visibilitychange', schedule);
       timeout = setTimeout(() => {
         const value = snapshot();
@@ -1070,12 +1150,37 @@ enum ChatHealth {
     });
     """#
 
-    static let confirm = #"""
+    static let confirm = turnRecognition + #"""
     if (location.origin !== 'https://chatgpt.com' || location.pathname !== path) return false;
-    const users = Array.from(document.querySelectorAll('[data-message-author-role="user"]'))
-      .filter(node => !node.parentElement?.closest('[data-message-author-role]'));
+    const user = latestRenderedUser();
     const normalize = text => String(text || '').replace(/\r\n?/g,'\n').replace(/\u00a0/g,' ').trim();
-    return users.length > 0 && normalize(users[users.length-1].innerText) === normalize(report);
+    return !!user && normalize(turnText(user)) === normalize(report);
+    """#
+
+    // Read-only allowlisted metadata. Do not export text, arbitrary attribute
+    // values, URLs, conversation IDs, local storage or session bootstrap data.
+    static let conversationStructure = probeHelpers + #"""
+    if (location.origin !== 'https://chatgpt.com' || location.href !== expectedURL)
+      return JSON.stringify({layout:'unavailable',status:'Conversation changed',counts:{},turns:[],streaming:false});
+    const markers = ['data-turn-key','data-markdown-text-style','data-user-message-bubble',
+      'data-turn-response','data-local-conversation-final-assistant','data-turn-finishing',
+      'data-virtualized-turn','data-dil-response','data-d-streaming-reveal','data-d-stream-run',
+      'data-message-author-role','data-message-id','data-turn-id','data-is-streaming','aria-hidden'];
+    const counts = Object.fromEntries(markers.map(name => [name,document.querySelectorAll('['+name+']').length]));
+    const describe = turn => {
+      const ancestors = [];
+      for (let node=turn.node, depth=0; node && depth<8; node=node.parentElement, depth++)
+        ancestors.push({tag:node.tagName,markers:markers.filter(name=>node.hasAttribute(name))});
+      return {role:turn.role,hasIdentity:!!renderedTurnID(turn),hidden:hiddenTurn(turn.node),
+        ancestors};
+    };
+    const turns = currentLayout() === 'modern' ? modernRoots().slice(-8).flatMap(root => {
+      const items = modernMessages(root);
+      return items.length ? items : [{node:root,root,role:'unknown'}];
+    }) : legacyMessages().slice(-8);
+    const state = snapshot();
+    return JSON.stringify({layout:currentLayout(),status:state.reason,counts,streaming:responseStreaming(),
+      turns:turns.map(describe)});
     """#
     static let composer = checks + composerHelpers + """
 

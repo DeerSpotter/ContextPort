@@ -173,6 +173,9 @@ struct AIChatTabView: View {
                             Text("Automatic Send recognizes the current ChatGPT Send label. Calibration is optional recovery; an empty composer displays Start Voice instead of Send.")
                         }
                         Section("Command monitor") {
+                            NavigationLink("Inspect conversation structure") {
+                                ConversationCalibrationView(web: webViewStore.webView, profile: activeSessionID)
+                            }.disabled(provider.id != .chatGPT)
                             Text(verbatim: monitorStatus)
                                 .font(.footnote).textSelection(.enabled)
                                 .accessibilityIdentifier("commandMonitorState")
