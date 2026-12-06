@@ -65,7 +65,10 @@ struct ExtensionStudioView: View {
     @State private var document: LocalToolBackupDocument?
     @State private var confirm = false
     @State private var restoring = false
-    @State private var selection = ""
+    init(prefillURL: String = "", prefillDigest: String = "") {
+        _address = State(initialValue: prefillURL)
+        _hash = State(initialValue: prefillDigest)
+    }
 
     var body: some View {
         Form {
@@ -99,7 +102,7 @@ struct ExtensionStudioView: View {
                 Button("Download and inspect") {
                     Task { await download() }
                 }.disabled(fetching || safeMode || engine.busy || address.isEmpty || hash.isEmpty)
-                Text("Downloads are staged in app memory, checksum-verified and reviewed before installation. The app chooses its own storage location; no arbitrary destination or automatic execution.")
+                Text("Downloads are staged in app memory, checksum-verified and reviewed before installation. The app chooses its own storage location; no arbitrary destination or automatic execution. A package link tapped in chat pre-fills these fields.")
             }
             Section("Package editor") {
                 TextEditor(text: $source).font(.system(.footnote, design: .monospaced))

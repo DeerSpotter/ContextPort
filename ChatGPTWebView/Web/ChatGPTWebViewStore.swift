@@ -591,7 +591,7 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
 
     private static let defaultDownloadExtensions: Set<String> = [
         "ipa", "zip", "gz", "7z", "tar", "pdf", "ppt", "pptx", "pps", "ppsx",
-        "doc", "docx", "xls", "xlsx", "csv", "txt", "md", "deb", "json", "py", "swift", "sh", "rar"
+        "doc", "docx", "xls", "xlsx", "csv", "txt", "md", "deb", "json", "py", "swift", "sh", "rar", "cpx"
     ]
     private var downloadDestinations: [WKDownload: URL] = [:]
 

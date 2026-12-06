@@ -125,7 +125,10 @@ final class CustomToolRegistry: ObservableObject {
                         "description": "Locally reviewed installed Python tool", "inputSchema": schema,
                         "requires_local_approval": true, "watcher_api": "main(text) or main(text, progress); return text"]
             }
-            let packages: [[String: Any]] = try ExtensionLibrary.load().active.values.sorted { $0.id < $1.id }.compactMap { package in
+            var packages: [[String: Any]] = []
+            var packageFailure: String?
+            do {
+                packages = try ExtensionLibrary.load().active.values.sorted { $0.id < $1.id }.compactMap { package in
                 guard packageEnabled(package) else { return nil }
                 let fields = package.fields.map { ["id": $0.id, "label": $0.label, "kind": $0.kind.rawValue, "initial": $0.initial] }
                 return ["name": package.id + ".cpx", "sha256": try package.digest,
@@ -134,7 +137,9 @@ final class CustomToolRegistry: ObservableObject {
                         "fields": fields, "input_format": package.fields.isEmpty ? "text" : "JSON object with string values for all fields",
                         "output_format": package.output.rawValue, "requires_local_approval": true]
             }
+            } catch { packageFailure = error.localizedDescription }
             result = ["tools": catalog + packages, "execution": "local approval and result release required"]
+            if let packageFailure { result["extension_library_error"] = packageFailure }
         case "request_tool":
             // A released result is durably retained by the receipt ledger.
             // It must not block every subsequent tool request.
@@ -191,15 +196,10 @@ final class CustomToolRegistry: ObservableObject {
                 output = value
             } else {
                 let code = try validatedSource(item)
-                let result: [String: String] = await withCheckedContinuation { continuation in
-                    DeviceMCPLauncher.queue.async {
-                        continuation.resume(returning: CPInvoke(code, "run_watched", item.input, item.id))
-                    }
-                }
+                let value = try await ExtensionEngine.shared.runLegacy(code, input: item.input, requestID: item.id)
                 guard pending == item else { return }
                 try validatePending(item)
-                if let failure = result["error"] { error = failure }
-                else { output = result["ok"] ?? "" }
+                output = value
             }
         } catch { self.error = error.localizedDescription }
     }

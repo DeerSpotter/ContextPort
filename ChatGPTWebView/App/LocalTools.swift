@@ -293,7 +293,16 @@ struct LocalToolsView: View {
         status = ""
         output = ""
         let code = source
-        let value = mode == "run" ? input : ""
+        if mode == "run" {
+            let value = input
+            Task { @MainActor in
+                defer { busy = false }
+                do { output = try await ExtensionEngine.shared.runLegacy(code, input: value); status = "Finished" }
+                catch { status = error.localizedDescription }
+            }
+            return
+        }
+        let value = ""
         DeviceMCPLauncher.queue.async {
             let result = CPInvoke(code, mode, value, "")
             DispatchQueue.main.async {

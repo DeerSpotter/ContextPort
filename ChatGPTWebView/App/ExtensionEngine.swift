@@ -27,6 +27,18 @@ final class ExtensionEngine: ObservableObject {
         guard let value = result["ok"] else { throw ExtensionFailure("Runtime returned no result.") }
         return value
     }
+    // Existing single-file tools use the job queue too; keep companion
+    // mounting and HTTP service control on their original owner queue.
+    func runLegacy(_ source: String, input: String, requestID: String = "") async throws -> String {
+        guard !busy, ExtensionSafety.permitsPython else { throw ExtensionFailure("Extension job already running or disabled.") }
+        busy = true
+        status = "Running trusted Python"
+        defer { busy = false }
+        let result = try await python(source, requestID.isEmpty ? "run" : "run_watched", input, requestID)
+        status = "Completed"
+        return result
+    }
+
     func validate(_ package: ExtensionPackage) async throws {
         try package.validate()
         if package.workflow.contains(.python) { _ = try await python(package.source, "check_tool", "", "") }

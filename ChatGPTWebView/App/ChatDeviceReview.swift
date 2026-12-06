@@ -8,15 +8,37 @@ struct ChatDeviceRequest: Identifiable {
     static let history = "ContextPortDownloadEvents"
     let id = UUID()
     let tool: String
+    let packageAddress: String?
+    let packageDigest: String?
 
-    init(tool: String) { self.tool = tool }
+    init(tool: String) {
+        self.tool = tool
+        packageAddress = nil
+        packageDigest = nil
+    }
 
     init?(_ url: URL) {
         guard url.scheme == "https", url.host == "contextport.invalid",
               url.user == nil, url.password == nil, url.port == nil,
-              url.query == nil, url.fragment == nil,
-              Self.tools.contains(String(url.path.dropFirst())) else { return nil }
-        self.init(tool: String(url.path.dropFirst()))
+              url.fragment == nil else { return nil }
+        if url.path == "/extension" {
+            guard let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                  query.count == 2,
+                  let address = query.first(where: { $0.name == "url" })?.value,
+                  let hash = query.first(where: { $0.name == "sha256" })?.value,
+                  address.utf8.count <= 2048, let remote = URL(string: address),
+                  remote.scheme == "https", remote.host != nil,
+                  remote.user == nil, remote.password == nil, remote.fragment == nil,
+                  hash.range(of: #"^[0-9a-fA-F]{64}$"#, options: .regularExpression) != nil else { return nil }
+            self.tool = "extension"
+            self.packageAddress = address
+            self.packageDigest = hash
+            return
+        }
+        guard url.query == nil, Self.tools.contains(String(url.path.dropFirst())) else { return nil }
+        self.tool = String(url.path.dropFirst())
+        self.packageAddress = nil
+        self.packageDigest = nil
     }
 
     static func record(_ event: String) {
@@ -50,6 +72,17 @@ struct ChatDeviceReview: View {
     @State private var busy = false
 
     var body: some View {
+        if let address = request.packageAddress, let hash = request.packageDigest {
+            NavigationStack {
+                ExtensionStudioView(prefillURL: address, prefillDigest: hash)
+                    .toolbar { Button("Close") { dismiss() } }
+            }
+        } else {
+            standardReview
+        }
+    }
+
+    private var standardReview: some View {
         NavigationStack {
             Form {
                 Section("Chat requested " + request.tool) {
