@@ -12,13 +12,23 @@ codesign --force --sign - --entitlements "$here/app.plist" "$app"
 test -x "$reader"
 for target in "$reader" "$app"; do
   codesign --verify "$target"
-  codesign -d --entitlements - "$target" | plutil -lint -
 done
 python3 - "$here" "$reader" "$app" <<'PY'
 import pathlib, plistlib, subprocess, sys
 for name, target in zip(("reader", "app"), sys.argv[2:]):
     expected = plistlib.loads((pathlib.Path(sys.argv[1]) / (name + ".plist")).read_bytes())
-    actual = plistlib.loads(subprocess.check_output(["codesign", "-d", "--entitlements", "-", target]))
+    result = subprocess.run(["codesign", "--display", "--entitlements", "-", "--xml", target],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.stderr:
+        sys.stderr.buffer.write(result.stderr)
+    if result.returncode:
+        raise SystemExit(f"error: cannot extract signed entitlements from {target} (codesign exit {result.returncode})")
+    try:
+        actual = plistlib.loads(result.stdout)
+        if not isinstance(actual, dict):
+            raise ValueError("expected a plist dictionary")
+    except Exception as error:
+        raise SystemExit(f"error: invalid signed entitlements for {target}: {error!r}; output starts with {result.stdout[:240]!r}") from error
     for key, value in expected.items():
         if actual.get(key) != value:
             raise SystemExit(f"error: {name} signature missing or changed entitlement {key}")
