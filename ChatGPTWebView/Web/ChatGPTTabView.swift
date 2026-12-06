@@ -44,9 +44,9 @@ struct AIChatTabView: View {
                 ChatHealth.bind(webViewStore.webView, activeSessionID)
             }
             .task(id: [activeSessionID, healthThread, nativeFileGrant.base64EncodedString(),
-                       String(scenePhase == .active && automaticCompanion && isChatActive && !actionBridge.scanInProgress && !devicePanel)]) {
+                       String(scenePhase == .active && automaticCompanion && isChatActive && !devicePanel)]) {
                 guard scenePhase == .active, automaticCompanion, isChatActive,
-                      !actionBridge.scanInProgress, !devicePanel, !healthThread.isEmpty,
+                      !devicePanel, !healthThread.isEmpty,
                       provider.id == .chatGPT else { return }
                 await ChatHealth.monitor(webViewStore.webView, activeSessionID)
             }

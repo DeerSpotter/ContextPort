@@ -376,6 +376,11 @@ enum ChatHealth {
             }
             correlation = request.id
             let requestKey = (id ?? profile + "|" + url.absoluteString) + "|" + request.id
+            let ledger = try CommandReceiptLedger.deviceLedger()
+            if let receipt = try ledger.read()[requestKey] {
+                trace("duplicate", "Durable request receipt: " + receipt.phase.rawValue, distinct: !manual)
+                return finish("No new command: already claimed (" + receipt.phase.rawValue + "). Use a new request ID only if another execution is intended.")
+            }
             if defaults.string(forKey: "device.lastHealthRequest") == requestKey || lastManualRequest == requestKey {
                 trace("duplicate", "Request already submitted.", distinct: !manual)
                 return finish("No new command: the latest request has already been submitted.")
@@ -399,6 +404,9 @@ enum ChatHealth {
                 trace("cancelled", "Conversation or permissions changed before execution.")
                 return finish("Conversation or permissions changed.")
             }
+            guard try ledger.claim(requestKey, operation: request.operation) else {
+                return finish("No new command: request already claimed.")
+            }
             trace("execution_started", "authorized=\(authorized); operation=\(request.operation)")
             status("Running latest command: " + request.operation)
             onProgress?("Running " + request.operation + "…")
@@ -411,6 +419,9 @@ enum ChatHealth {
                 let grant = grantData.flatMap { ContextPortFileGrant.load($0) }
                 passed = runtime.passed
                 data = try JSONSerialization.data(withJSONObject: [
+                    "source_commit": Bundle.main.object(forInfoDictionaryKey: "ContextPortSourceCommit") as? String ?? "unknown",
+                    "process_uid": Int(getuid()),
+                    "process_euid": Int(geteuid()),
                     "current_chat_authorized": authorized,
                     "root_reader": DeviceReaderStatus.shared.message,
                     "native_executor": runtime.native_executor,
@@ -446,6 +457,7 @@ enum ChatHealth {
                     data = try JSONSerialization.data(withJSONObject: ["error": error.localizedDescription])
                 }
             }
+            try ledger.advance(requestKey, to: .completed)
             trace("execution_finished", "success=\(passed); result_bytes=\(data.count)")
             func verifyLatest() async throws -> Bool {
                 guard let mappedTurn else { return stillAllowed() }
@@ -465,11 +477,22 @@ enum ChatHealth {
                 in: nil, contentWorld: .page) as? String
             trace("composer_insert", result ?? "No insertion result.")
             if result == "inserted" {
+                try ledger.advance(requestKey, to: .drafted)
                 try await Task.sleep(nanoseconds: 350_000_000)
+                if mappedTurn != nil {
+                    let fresh = try await ChatGPTConversationMapCapture.captureLatest(from: web)
+                    if let user = fresh.latestUser, CommandReceiptLedger.matchesReport(user.content, id: request.id) {
+                        try ledger.advance(requestKey, to: .delivered)
+                        trace("delivery_confirmed", "Manually submitted matching request ID.")
+                        return finish("Latest command result already delivered.")
+                    }
+                }
                 guard try await verifyLatest(), stillAllowed() else {
                     trace("cancelled", "Latest turn or permissions changed before submission; review draft.")
                     return finish("Command cancelled before submission; review the draft.")
                 }
+                // Record submission intent before touching the send control.
+                try ledger.advance(requestKey, to: .submitting)
                 result = try await web.callAsyncJavaScript(submit, arguments: args,
                     in: nil, contentWorld: .page) as? String
             }
@@ -488,12 +511,13 @@ enum ChatHealth {
                 let delivered: Bool
                 if mappedTurn != nil {
                     let fresh = try await ChatGPTConversationMapCapture.captureLatest(from: web)
-                    delivered = fresh.latestUser?.content == report.trimmingCharacters(in: .whitespacesAndNewlines)
+                    delivered = fresh.latestUser.map { CommandReceiptLedger.matchesReport($0.content, id: request.id) } ?? false
                 } else {
                     delivered = (try await web.callAsyncJavaScript(confirm,
                         arguments: ["path": path, "report": report], in: nil, contentWorld: .page) as? Bool) == true
                 }
                 if delivered {
+                    try ledger.advance(requestKey, to: .delivered)
                     trace("delivery_confirmed", "Matching result visible in user message.")
                     return finish("Latest command result delivered: " + request.operation)
                 }

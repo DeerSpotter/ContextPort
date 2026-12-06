@@ -73,6 +73,13 @@ jobs:
         run: |
           set -euo pipefail
           python3 Tests/test_command_bridge.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+          python3 Tests/test_command_receipts.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+          python3 Tests/test_ai_permissions.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+          python3 Tests/test_device_claim.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+          python3 Tests/test_reviewed_change.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+          python3 Tests/test_scoped_reader.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+          python3 Tests/test_embedded_share.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+          python3 Tests/test_device_dav.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
 
       - name: Restore an IPA already built for this commit
         id: ipa_cache
@@ -142,6 +149,8 @@ jobs:
             -destination 'generic/platform=iOS' \
             -archivePath "$PWD/$ARCHIVE_PATH" \
             IPHONEOS_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" \
+            CONTEXTPORT_SOURCE_COMMIT="$SOURCE_SHA" \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \

@@ -31,8 +31,11 @@ final class CompanionSession: ObservableObject {
         }
     }
 
-    func refresh() async {
-        if let checking { await checking.value; return }
+    func refresh(forceRestart: Bool = false) async {
+        if let checking {
+            await checking.value
+            if !forceRestart { return }
+        }
         let task = Task { @MainActor in
             defer { self.checking = nil }
             self.sampleVerified = false
@@ -43,7 +46,7 @@ final class CompanionSession: ObservableObject {
             do {
                 for attempt in 0...1 {
                     DeveloperLiveInterceptorModel.native("mcp", "launcher_started", detail: "attempt=\(attempt + 1); restart=\(attempt == 1)")
-                    let session = try await DeviceMCPLauncher.start(restart: attempt == 1)
+                    let session = try await DeviceMCPLauncher.start(restart: forceRestart || attempt == 1)
                     DeveloperLiveInterceptorModel.native("mcp", "launcher_ready", detail: "Local server handle returned; attempting handshake and sample read.")
                     do {
                         let shared = try await DeviceMCPLauncher.mount()
@@ -185,6 +188,13 @@ struct DeviceMCPView: View {
                 }
                 Button("Reconnect local companion") { startCompanion() }
                     .disabled(isBusy)
+                Button("Restart local services") {
+                    Task { await companion.refresh(forceRestart: true) }
+                }.disabled(isBusy)
+                Text("Build " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"))
+                Text("Source " + (Bundle.main.object(forInfoDictionaryKey: "ContextPortSourceCommit") as? String ?? "unknown"))
+                    .font(.caption.monospaced()).textSelection(.enabled)
+                NavigationLink("Command receipts and recovery") { CommandReceiptRecoveryView() }
                 Button("Test Connection") { run(readPath: nil) }
                     .disabled(!canConnect)
             }

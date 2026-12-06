@@ -38,6 +38,9 @@ struct LocalToolsView: View {
     @State private var status = ""
     @State private var busy = false
     @State private var confirming = false
+    @State private var editing = false
+    @State private var draftName = ""
+    @State private var draftSource = ""
     @AppStorage("ExtraDownloadExtensions") private var extensions = ""
 
     private var service: Bool { name == "file_service.py" }
@@ -55,6 +58,23 @@ struct LocalToolsView: View {
                 Text("Tools define main(text) and return text. Import the same filename to replace a tool. file_service.py replaces the companion after a full app restart.")
                 Text("Enable trusted Python extensions in Settings → Device Permissions before installing or running tools.")
                 Button("Import Python file") { picking = true }.disabled(!allowed)
+                Button("Create or edit Python tool") {
+                    draftName = name.isEmpty ? "custom_tool.py" : name
+                    draftSource = source.isEmpty ? "def main(text):\n    return text\n" : source
+                    editing = true
+                }.disabled(!allowed)
+                Button("Copy installed tool catalog") {
+                    let catalog = tools.active.keys.sorted().map { key in
+                        let code = tools.active[key] ?? ""
+                        return ["name": key, "sha256": SHA256.hash(data: Data(code.utf8)).map { String(format: "%02x", $0) }.joined(),
+                                "entry": key == "file_service.py" ? "service" : "main(text)", "execution": "local review required"]
+                    }
+                    do {
+                        let data = try JSONSerialization.data(withJSONObject: catalog, options: [.prettyPrinted, .sortedKeys])
+                        UIPasteboard.general.string = String(decoding: data, as: UTF8.self)
+                        status = "Copied local tool catalog."
+                    } catch { status = error.localizedDescription }
+                }.disabled(tools.active.isEmpty)
                 ForEach(Set(tools.active.keys).union(tools.previous.keys).sorted(), id: \.self) { key in
                     Button(key + (tools.active[key] == nil ? " (removed)" : "")) {
                         select(key, tools.active[key] ?? "")
@@ -104,6 +124,30 @@ struct LocalToolsView: View {
         }
         .confirmationDialog("Trust this code with ContextPort’s app permissions?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Trust and install " + name) { invoke(service ? "check_service" : "check_tool") }
+        }
+        .sheet(isPresented: $editing) {
+            NavigationStack {
+                Form {
+                    TextField("Tool filename", text: $draftName)
+                        .autocorrectionDisabled().textInputAutocapitalization(.never)
+                    TextEditor(text: $draftSource).font(.system(.footnote, design: .monospaced))
+                        .frame(minHeight: 240)
+                    Button("Review tool") {
+                        guard draftName.range(of: #"^[A-Za-z0-9_-]+\.py$"#, options: .regularExpression) != nil,
+                              !draftSource.isEmpty, draftSource.utf8.count <= 524288,
+                              !draftSource.utf8.contains(0) else {
+                            status = "Use a simple .py filename and UTF-8 source up to 512 KB."
+                            editing = false
+                            return
+                        }
+                        select(draftName, draftSource)
+                        editing = false
+                    }
+                }.navigationTitle("Edit Python Tool")
+                    .toolbar { ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { editing = false }
+                    } }
+            }
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.data]) { result in
             do {
