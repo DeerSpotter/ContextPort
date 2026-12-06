@@ -69,6 +69,8 @@ struct RootView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
+            AgentWorkerHost().allowsHitTesting(false).accessibilityHidden(true)
+                .zIndex(-1)
             ZStack {
                 AIChatTabView(actionBridge: chatActions,
                               isChatActive: selectedTab == .assistant && !isShowingSettings && !isShowingWorkspace && deviceRequest == nil,
@@ -257,7 +259,7 @@ struct RootView: View {
             guard companionPhase == .active else { return }
             while !Task.isCancelled {
                 await AgentOrchestrator.shared.runDue(sessions: profileSessionPool, canRun: { companionPhase == .active })
-                let active = AgentOrchestrator.shared.tasks.contains { $0.phase == .handedOff && $0.targetThread != nil }
+                let active = AgentOrchestrator.shared.tasks.contains { $0.phase == .handedOff && $0.transport != nil }
                 do { try await Task.sleep(nanoseconds: active ? 3_000_000_000 : 12_000_000_000) } catch { return }
             }
         }

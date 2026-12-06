@@ -185,16 +185,22 @@ struct ApprovalPopupHost: View {
             if let agent = agents.agents.first(where: { $0.id == task.agentID }) {
                 Text(agent.provider.provider.displayName).font(.headline)
                 Text("Agent " + agent.id).font(.caption.monospaced()).textSelection(.enabled)
-                if let target = agent.boundThread { Text(verbatim: target).font(.caption).textSelection(.enabled) }
+                if let target = task.targetThread { Text(verbatim: target).font(.caption).textSelection(.enabled) }
                 if task.phase == .awaitingApproval {
                     Text("Exact prompt to send")
                     Text(verbatim: task.prompt).textSelection(.enabled)
-                    if agent.boundThread != nil && agents.available(agent) {
-                        Button("Approve automatic dispatch") {
+                    if agents.available(agent) {
+                        Button("Approve new task conversation") {
                             attempt(task) { try agents.approveAutomatic(task.id, agent: agent) }
                         }.buttonStyle(.borderedProminent)
+                        if let target = agent.boundThread {
+                            Text("Optional existing conversation: " + target).font(.caption).textSelection(.enabled)
+                            Button("Approve resume existing conversation") {
+                                attempt(task) { try agents.approveAutomatic(task.id, agent: agent, resumeExisting: true) }
+                            }.buttonStyle(.bordered)
+                        }
                     } else {
-                        Text("No usable bound target. Use Agent Orchestrator to bind a saved conversation or review manual handoff.").font(.caption)
+                        Text("Agent unavailable. Review its enrolled provider profile.").font(.caption)
                     }
                 } else if task.phase == .completed {
                     Text(task.evidence ?? "Unverified result").font(.caption)

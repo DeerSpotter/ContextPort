@@ -26,8 +26,8 @@ enum AgentProviderAdapter {
         switch provider {
         case .chatGPT:
             return Rules(host: "chatgpt.com", route: #"^/(?:[^/]+/)*c/[A-Za-z0-9-]{8,}/?$"#,
-                editors: ["#prompt-textarea", "[data-testid='composer'] [contenteditable='true']"],
-                sends: "button[data-testid='send-button'],button#composer-submit-button[aria-label='Send prompt'],button[aria-label='Send prompt']",
+                editors: ["[data-composer-markdown][contenteditable='true']", "#prompt-textarea", "[data-testid='composer'] [contenteditable='true']"],
+                sends: "button[data-testid='send-button'],button#composer-submit-button[aria-label='Send prompt'],button[aria-label='Send prompt'],button[aria-label='Send'],button[aria-label='Send message']",
                 users: "[data-message-author-role='user'],[data-user-message-bubble]",
                 assistants: "[data-message-author-role='assistant'],[data-markdown-text-style='assistant-message']",
                 stops: commonStops + ",[data-turn-finishing]", finalActions: commonFinal)
@@ -69,6 +69,31 @@ enum AgentProviderAdapter {
         return slot + "|" + url.path
     }
 
+    static func isNewConversation(provider: AIProviderID, url: URL?) -> Bool {
+        guard let url, url.scheme == "https", url.host == rules(provider).host,
+              url.port == nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else { return false }
+        switch provider {
+        case .claude: return ["/new", "/new/"].contains(url.path)
+        case .gemini: return ["", "/", "/app", "/app/"].contains(url.path)
+        case .deepSeek: return ["", "/", "/a/chat", "/a/chat/"].contains(url.path)
+        case .chatGPT, .grok: return ["", "/"].contains(url.path)
+        }
+    }
+
+    static func isWorkerURL(provider: AIProviderID, url: URL?) -> Bool {
+        isNewConversation(provider: provider, url: url) || thread(provider: provider, slot: "worker", url: url) != nil
+    }
+
+    static func savedURL(provider: AIProviderID, slot: String, thread value: String) -> URL? {
+        guard value.hasPrefix(slot + "|") else { return nil }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = rules(provider).host
+        components.path = String(value.dropFirst(slot.count + 1))
+        guard let url = components.url, thread(provider: provider, slot: slot, url: url) == value else { return nil }
+        return url
+    }
+
     struct Observation {
         let state: String
         let draft: String
@@ -79,10 +104,10 @@ enum AgentProviderAdapter {
     }
     // Bounded callback; an uncertain mutating action is never automatically replayed.
     static func call(_ web: WKWebView, provider: AIProviderID, expectedURL: URL,
-                     prompt: String, action: String) async throws -> Observation {
+                     prompt: String, action: String, requireEmptyThread: Bool = false) async throws -> Observation {
         guard web.url == expectedURL, !web.isLoading else { throw NativeFileError("Target navigation changed.") }
         let args: [String: Any] = ["rule": rules(provider).arguments, "expectedURL": expectedURL.absoluteString,
-                                   "prompt": prompt, "action": action]
+                                   "prompt": prompt, "action": action, "requireEmptyThread": requireEmptyThread]
         let raw: Any = try await withCheckedThrowingContinuation { continuation in
             var finished = false
             func finish(_ result: Result<Any, Error>) {
@@ -134,8 +159,10 @@ enum AgentProviderAdapter {
     const answer=userMatched&&follows?text(a):null;
     const observation={userMatched,answer,finalProof,streaming};
     if(action==='observe')return out('observed',observation);
+    if(query('a[href*="/login"],a[href*="/sign-in"],a[href*="/signin"],button[data-testid="login-button"],button[data-testid="signup-button"]').some(shown))return out('sign_in_required',observation);
     if(streaming||query('[role="dialog"][aria-modal="true"]').some(shown))return out('provider_busy',observation);
     if(userMatched)return out('already_visible',observation);
+    if(requireEmptyThread&&(users.length!==0||assistants.length!==0))return out('new_thread_not_empty',observation);
     let editor=null;
     for(const selector of rule.editors){
       const candidates=top(query(selector).filter(e=>shown(e)&&!e.readOnly&&!e.disabled));
@@ -148,14 +175,14 @@ enum AgentProviderAdapter {
     const draft=current===''?'empty':current===expected?'matching':'other';
     // A provider's attachment chips or pending uploads can accompany an empty
     // editor. Refuse to submit in that case; no file transfer is authorized.
-    let scope=editor.closest('form,[data-testid="composer"],[data-testid="chat-input"],rich-textarea');
+    let scope=editor.closest('form,[data-testid="composer"],[data-testid="chat-input"],[data-composer-body],rich-textarea');
     if(!scope)scope=editor.parentElement?.parentElement;
     if(!scope||scope===document.body)return out('composer_scope_unknown',{...observation,draft});
     let attachmentScope=scope;
     for(let i=0;i<2;i++){const p=attachmentScope.parentElement;
       if(!p||p===document.body||users.some(n=>p.contains(n))||assistants.some(n=>p.contains(n)))break;
       attachmentScope=p;}
-    if(query('input[type="file"],[data-testid*="attachment"],[data-testid*="file-chip"],[class*="attachment"],[aria-label^="Remove file"],[aria-label^="Remove attachment"],[aria-label^="Remove image"],[class*="file-preview"]',attachmentScope).some(e=>shown(e)||(e.matches('input[type="file"]')&&e.files?.length)))
+    if(query('input[type="file"],[data-testid*="file-chip"],[aria-label^="Remove file"],[aria-label^="Remove attachment"],[aria-label^="Remove image"],[class*="file-preview"],[data-composer-attachments-scroll-container]',attachmentScope).some(e=>e.matches('input[type="file"]')?!!e.files?.length:shown(e)))
       return out('attachments_present',{...observation,draft});
     if(draft==='other')return out('unrelated_draft',{...observation,draft});
     if(action==='probe')return out('ready',{...observation,draft});

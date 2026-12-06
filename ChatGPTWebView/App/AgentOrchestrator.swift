@@ -31,6 +31,9 @@ struct AgentDelegation: Codable, Identifiable {
     // Optional fields preserve existing persisted v1 tasks.
     var transport: String? = nil
     var transportNote: String? = nil
+    var sessionID: String? = nil
+    var sessionMode: String? = nil
+    var candidateThread: String? = nil
     var handoffText: String { "ContextPort delegation " + id + "\n\n" + prompt }
     mutating func advance(_ next: Phase) {
         phase = next
@@ -136,26 +139,28 @@ final class AgentOrchestrator: ObservableObject {
         trace("thread_unbound", agent.id, agent.slot)
     }
 
-    func approveAutomatic(_ id: String, agent: ContextPortAgent) throws {
+    func approveAutomatic(_ id: String, agent: ContextPortAgent, resumeExisting: Bool = false) throws {
         guard AIFilePermissions.allows("agent_delegate"), available(agent),
-              let current = activeAgent(slot: agent.slot), let target = current.boundThread else {
-            throw NativeFileError("Bind the intended saved target conversation before approving automatic dispatch.")
-        }
+              let current = activeAgent(slot: agent.slot) else { throw NativeFileError("Agent unavailable.") }
+        let target = resumeExisting ? current.boundThread : nil
+        if resumeExisting && target == nil { throw NativeFileError("Bind a saved conversation to resume it.") }
         try change(id) { task in
-            guard task.agentID == agent.id, task.phase == .awaitingApproval, task.origin != target,
-                  !tasks.contains(where: { $0.id != id && $0.targetThread == target && $0.phase == .handedOff }) else {
+            guard task.agentID == agent.id, task.phase == .awaitingApproval, target != task.origin,
+                  target == nil || !tasks.contains(where: { $0.id != id && $0.targetThread == target && $0.phase == .handedOff }) else {
                 throw NativeFileError("Target unavailable or another delegation is active.")
             }
             task.targetThread = target
+            task.sessionID = UUID().uuidString.lowercased()
+            task.sessionMode = resumeExisting ? "resume" : "new"
             task.transport = "approved"
-            task.transportNote = "Approved; waiting for the bound session and an empty composer."
+            task.transportNote = "Approved; preparing an independent provider worker."
             task.advance(.handedOff)
         }
     }
 
     func isDedicatedTarget(_ thread: String) -> Bool {
         agents.contains { $0.revokedAt == nil && $0.boundThread == thread } ||
-            tasks.contains { $0.targetThread == thread && $0.transport != nil && $0.phase != .cancelled }
+            tasks.contains { ($0.targetThread == thread || $0.candidateThread == thread) && $0.transport != nil && $0.phase != .cancelled }
     }
 
     func revoke(slot: String) throws {
@@ -198,7 +203,7 @@ final class AgentOrchestrator: ObservableObject {
             return old
         }
         guard let agent = agents.first(where: { $0.id == agentID }), available(agent),
-              !isDedicatedTarget(origin), !origin.hasPrefix(agent.slot + "|") else { throw NativeFileError("Choose another enrolled, available agent.") }
+              !isDedicatedTarget(origin) else { throw NativeFileError("Choose an enrolled, available agent from a controlling conversation.") }
         guard tasks.count < 512,
               tasks.filter({ [.awaitingApproval, .handedOff, .completed].contains($0.phase) }).count < 32 else {
             throw NativeFileError("Delegation capacity reached.")
@@ -305,117 +310,171 @@ final class AgentOrchestrator: ObservableObject {
         trace(state, id)
     }
 
-    // Foreground-only driver. Work targets existing isolated session stores, never
-    // the currently selected profile's composer. No background execution guarantee.
-    // A durable intent precedes every insertion and click; uncertain clicks are observed
-    // but never repeated. One outstanding task per dedicated target thread.
+    // Foreground workers have independent navigation; never switch the user's tab.
+    // Submission intent is durable, and an uncertain click is never replayed.
     func runDue(sessions: ChatGPTProfileSessionPool, canRun: () -> Bool) async {
-        guard !driving, storageError == nil, AIFilePermissions.allows("agent_delegate"), canRun() else { return }
+        let pool = AgentWorkerSessions.shared
+        guard !driving else { return }
+        guard storageError == nil, AIFilePermissions.allows("agent_delegate"), canRun(), ChatHealth.enabled else {
+            pool.retain([]); return
+        }
         driving = true
         defer { driving = false }
-        let pending = tasks.filter { $0.phase == .handedOff && $0.targetThread != nil }
-        for task in pending.reversed() {
-            guard !Task.isCancelled, canRun(), AIFilePermissions.allows("agent_delegate") else { return }
-            guard let agent = agents.first(where: { $0.id == task.agentID }), available(agent),
-                  let bound = task.targetThread,
-                  let store = sessions.existingStore(providerID: agent.provider, profileID: agent.profileID),
-                  store.agentSessionAvailable, let url = store.webView.url,
-                  AgentProviderAdapter.thread(provider: agent.provider, slot: agent.slot, url: url) == bound else {
-                if task.transport != nil {
-                    do { try transport(task.id, state: task.transport ?? "approved", note: "Bound target is not loaded or signed in. Open its saved conversation to resume.") }
-                    catch { storageError = error.localizedDescription }
-                }
-                continue
-            }
-            let web = store.webView
-            func valid() -> Bool {
-                !Task.isCancelled && canRun() && AIFilePermissions.allows("agent_delegate") &&
-                    available(agent) && store.agentSessionAvailable && web.url == url &&
-                    tasks.contains { $0.id == task.id && $0.phase == .handedOff && $0.targetThread == bound }
-            }
-            func canMutate() -> Bool {
-                guard let providers, let profiles else { return false }
-                return valid() && (providers.activeProviderID != agent.provider ||
-                    profiles.activeProfileID(for: agent.provider) != agent.profileID)
-            }
+        let pending = tasks.filter { $0.phase == .handedOff && $0.transport != nil }
+        pool.retain(Set(pending.map { $0.sessionID ?? $0.id }))
+        for original in pending.reversed() {
+            guard !Task.isCancelled, canRun(), ChatHealth.enabled, AIFilePermissions.allows("agent_delegate") else { return }
+            guard let agent = agents.first(where: { $0.id == original.agentID }), available(agent),
+                  let profile = profiles?.profile(withID: agent.profileID, for: agent.provider) else { continue }
+            let id = original.id
             do {
-                if let state = task.transport, ["approved","draftIntent","drafted"].contains(state), canMutate() {
-                    let probe = try await AgentProviderAdapter.call(web, provider: agent.provider, expectedURL: url,
-                                                                    prompt: task.handoffText, action: "probe")
-                    guard canMutate() else { continue }
-                    if probe.userMatched {
-                        try transport(task.id, state: "submitted", note: "Matching user turn found; waiting for response.")
-                    } else if probe.state == "ready" {
-                        if state == "approved" && probe.draft == "empty" {
-                            try transport(task.id, state: "draftIntent", note: "Preparing approved prompt; never overwrites an existing draft.")
-                            let inserted = try await AgentProviderAdapter.call(web, provider: agent.provider, expectedURL: url,
-                                                                              prompt: task.handoffText, action: "insert")
-                            guard valid() else { continue }
-                            if inserted.state == "inserted" {
-                                try transport(task.id, state: "drafted", note: "Exact prompt staged; waiting for unique Send control.")
-                            } else {
-                                try transport(task.id, state: "draftIntent", note: "Insertion not verified: " + inserted.state + ". Review target; no blind reinsertion.")
-                            }
-                        } else if (state == "draftIntent" || state == "drafted") && probe.draft == "matching" {
-                            guard canMutate() else { continue }
-                            // Probe Send separately so a missing control does not create an uncertain click.
-                            let readiness = try await AgentProviderAdapter.call(web, provider: agent.provider, expectedURL: url,
-                                                                               prompt: task.handoffText, action: "sendProbe")
-                            guard canMutate() else { continue }
-                            if readiness.state != "send_ready" {
-                                try transport(task.id, state: "drafted", note: "Waiting for unique Send: " + readiness.state)
-                                continue
-                            }
-                            try transport(task.id, state: "submitIntent", note: "Send intent persisted; uncertain submission will not be retried.")
-                            let sent = try await AgentProviderAdapter.call(web, provider: agent.provider, expectedURL: url,
-                                                                          prompt: task.handoffText, action: "send")
-                            guard valid() else { continue }
-                            try transport(task.id, state: sent.state == "clicked" ? "submitted" : "submitIntent",
-                                          note: sent.state == "clicked" ? "Send clicked; awaiting matching provider turn." : "Send not verified: " + sent.state + ". No automatic replay.")
-                        } else {
-                            try transport(task.id, state: state, note: "Draft is " + probe.draft + "; automatic dispatch will not replace it. Review target.")
-                        }
-                    } else {
-                        try transport(task.id, state: state, note: "Provider blocked dispatch: " + probe.state)
+                if original.sessionID == nil {
+                    try change(id) { task in
+                        task.sessionID = task.id
+                        task.sessionMode = task.targetThread == nil ? "new" : "resume"
                     }
+                }
+                guard let task = tasks.first(where: { $0.id == id }), let sessionID = task.sessionID else { continue }
+                let source = sessions.store(for: agent.provider.provider, profile: profile, onDetectedDisplayName: { _, _ in })
+                source.loadIfNeeded()
+                guard source.agentSessionAvailable else {
+                    try transport(id, state: task.transport ?? "approved", note: "Restoring enrolled provider session; sign in locally if needed.")
+                    continue
+                }
+                let worker: AgentWorkerSessions.Worker
+                if let existing = pool.existing(sessionID) {
+                    worker = existing
+                } else {
+                    if pool.workers.count >= AgentWorkerSessions.capacity {
+                        try transport(id, state: task.transport ?? "approved", note: "Queued; all independent worker slots occupied.")
+                        continue
+                    }
+                    let destination: URL
+                    if let target = task.targetThread ?? task.candidateThread {
+                        guard let saved = AgentProviderAdapter.savedURL(provider: agent.provider, slot: agent.slot, thread: target) else {
+                            throw NativeFileError("Stored worker conversation route is invalid.")
+                        }
+                        destination = saved
+                    } else {
+                        guard task.transport == "approved" else {
+                            try transport(id, state: task.transport ?? "submitIntent", note: "Worker lost before conversation ID was recorded. No submission replay; review manually.")
+                            continue
+                        }
+                        destination = agent.provider.provider.startURL
+                    }
+                    worker = try pool.create(id: sessionID, agent: agent, source: source, destination: destination)
+                    trace("worker_created", id, agent.slot)
+                }
+                let web = worker.web
+                if let error = worker.navigationError {
+                    try transport(id, state: task.transport ?? "approved", note: error)
+                    continue
+                }
+                guard let url = web.url, !web.isLoading else { continue }
+                func valid() -> Bool {
+                    !Task.isCancelled && canRun() && ChatHealth.enabled && AIFilePermissions.allows("agent_delegate") &&
+                        available(agent) && source.agentSessionAvailable && pool.existing(sessionID) === worker &&
+                        web.url == url && !web.isLoading &&
+                        tasks.contains { $0.id == id && $0.phase == .handedOff && $0.sessionID == sessionID }
                 }
                 guard valid() else { continue }
-                // ChatGPT's active-branch reader gives authoritative complete/latest
-                // metadata; all other providers require role evidence, final controls,
-                // and two identical response snapshots at least five seconds apart.
+                let route = AgentProviderAdapter.thread(provider: agent.provider, slot: agent.slot, url: url)
+                let newRoute = AgentProviderAdapter.isNewConversation(provider: agent.provider, url: url)
+                let state = task.transport ?? "approved"
+                if let expected = task.targetThread ?? task.candidateThread {
+                    guard route == expected else { throw NativeFileError("Worker left its recorded conversation.") }
+                } else if !newRoute {
+                    guard let route, ["submitIntent", "submitted"].contains(state), route != task.origin,
+                          !tasks.contains(where: { $0.id != id && ($0.targetThread == route || $0.candidateThread == route || $0.origin == route) }) else {
+                        throw NativeFileError("Unexpected conversation before task submission.")
+                    }
+                    try change(id) { $0.candidateThread = route }
+                    trace("conversation_candidate", id, agent.slot)
+                }
+                if ["approved","draftIntent","drafted"].contains(state) {
+                    let fresh = task.sessionMode == "new"
+                    guard fresh ? newRoute : route == task.targetThread else { throw NativeFileError("Dispatch route changed.") }
+                    let probe = try await AgentProviderAdapter.call(web, provider: agent.provider, expectedURL: url,
+                                                                    prompt: task.handoffText, action: "probe", requireEmptyThread: fresh)
+                    guard valid() else { continue }
+                    if probe.userMatched {
+                        try transport(id, state: "submitted", note: "Matching user turn found; awaiting response.")
+                    } else if probe.state != "ready" {
+                        try transport(id, state: state, note: "Provider blocked dispatch: " + probe.state)
+                    } else if state == "approved" && probe.draft == "empty" {
+                        try transport(id, state: "draftIntent", note: "Staging exact approved prompt.")
+                        let inserted = try await AgentProviderAdapter.call(web, provider: agent.provider, expectedURL: url,
+                                                                         prompt: task.handoffText, action: "insert", requireEmptyThread: fresh)
+                        guard valid() else { continue }
+                        try transport(id, state: inserted.state == "inserted" ? "drafted" : "draftIntent",
+                                      note: inserted.state == "inserted" ? "Exact prompt staged." : "Insertion uncertain: " + inserted.state + "; no replay.")
+                    } else if ["draftIntent","drafted"].contains(state) && probe.draft == "matching" {
+                        let readiness = try await AgentProviderAdapter.call(web, provider: agent.provider, expectedURL: url,
+                                                                           prompt: task.handoffText, action: "sendProbe", requireEmptyThread: fresh)
+                        guard valid() else { continue }
+                        if readiness.state == "send_ready" {
+                            try transport(id, state: "submitIntent", note: "Send intent persisted; uncertain clicks never replayed.")
+                            let sent = try await AgentProviderAdapter.call(web, provider: agent.provider, expectedURL: url,
+                                                                         prompt: task.handoffText, action: "send", requireEmptyThread: fresh)
+                            // First send can navigate synchronously; the next pass correlates the new route.
+                            if valid(), sent.state == "clicked" {
+                                try transport(id, state: "submitted", note: "Send clicked; awaiting provider conversation.")
+                            }
+                        } else {
+                            try transport(id, state: "drafted", note: "Waiting for unique Send: " + readiness.state)
+                        }
+                    } else {
+                        try transport(id, state: state, note: "Draft is " + probe.draft + "; no automatic replacement or reinsertion.")
+                    }
+                    continue
+                }
+                guard valid(), let route, ["submitIntent","submitted"].contains(state) else { continue }
+                var resultText: String?
+                var resultID: String?
+                var evidence = ""
                 if agent.provider == .chatGPT {
-                    guard Date() >= (nextCapture[task.id] ?? .distantPast),
-                          !capturing.contains(task.id) else { continue }
-                    nextCapture[task.id] = Date().addingTimeInterval(15)
-                    capturing.insert(task.id)
-                    defer { capturing.remove(task.id) }
+                    guard Date() >= (nextCapture[id] ?? .distantPast), !capturing.contains(id) else { continue }
+                    nextCapture[id] = Date().addingTimeInterval(15)
+                    capturing.insert(id)
+                    defer { capturing.remove(id) }
                     let capture = try await ChatGPTConversationMapCapture.captureLatest(from: web)
                     guard valid(), let user = capture.latestUser, user.role == "user", user.complete,
-                          user.content.trimmingCharacters(in: .whitespacesAndNewlines) == task.handoffText.trimmingCharacters(in: .whitespacesAndNewlines),
-                          let answer = capture.latest, answer.role == "assistant", answer.complete, !answer.id.isEmpty,
-                          answer.id != user.id, !answer.content.isEmpty else { continue }
-                    try finishCapture(task.id, text: answer.content, evidence: "chatgpt_bound_thread_complete_turn", turnID: answer.id)
+                          user.content.trimmingCharacters(in: .whitespacesAndNewlines) == task.handoffText.trimmingCharacters(in: .whitespacesAndNewlines) else { continue }
+                    if let answer = capture.latest, answer.role == "assistant", answer.complete, answer.id != user.id {
+                        resultText = answer.content
+                        resultID = answer.id
+                        evidence = "chatgpt_task_thread_complete_turn"
+                    }
                 } else {
                     let result = try await AgentProviderAdapter.call(web, provider: agent.provider, expectedURL: url,
-                                                                     prompt: task.handoffText, action: "observe")
-                    guard valid(), result.userMatched else { observations.removeValue(forKey: task.id); continue }
-                    if task.transport != nil && tasks.first(where: { $0.id == task.id })?.transport != "submitted" {
-                        try transport(task.id, state: "submitted", note: "Matching user turn found; awaiting final response.")
-                    }
-                    guard !result.streaming, result.finalProof, let answer = result.answer, !answer.isEmpty else {
-                        observations.removeValue(forKey: task.id); continue
-                    }
-                    if let previous = observations[task.id], previous.answer == answer {
-                        if Date().timeIntervalSince(previous.at) >= 5 {
-                            try finishCapture(task.id, text: answer, evidence: agent.provider.rawValue + "_bound_dom_final_controls_stable", turnID: nil)
-                            observations.removeValue(forKey: task.id)
-                        }
-                    } else { observations[task.id] = (answer, Date()) }
+                                                                      prompt: task.handoffText, action: "observe")
+                    guard valid(), result.userMatched else { observations.removeValue(forKey: id); continue }
+                    if !result.streaming, result.finalProof, let answer = result.answer, !answer.isEmpty {
+                        if let previous = observations[id], previous.answer == answer {
+                            if Date().timeIntervalSince(previous.at) >= 5 {
+                                resultText = answer
+                                evidence = agent.provider.rawValue + "_task_dom_final_controls_stable"
+                            }
+                        } else { observations[id] = (answer, Date()) }
+                    } else { observations.removeValue(forKey: id) }
+                }
+                guard route != task.origin, !tasks.contains(where: { $0.id != id && ($0.targetThread == route || $0.origin == route) }) else {
+                    throw NativeFileError("Provider returned a conversation owned by another task or origin.")
+                }
+                if task.targetThread != route {
+                    try change(id) { current in current.targetThread = route; current.candidateThread = nil }
+                    trace("conversation_bound", id, agent.slot)
+                }
+                try transport(id, state: "submitted", note: "Task conversation bound; awaiting final response.")
+                if let answer = resultText, !answer.isEmpty, valid() {
+                    try finishCapture(id, text: answer, evidence: evidence, turnID: resultID)
+                    observations.removeValue(forKey: id)
+                    pool.close(sessionID)
                 }
             } catch {
-                trace("adapter_failed", task.id, agent.slot)
-                if let state = tasks.first(where: { $0.id == task.id })?.transport {
-                    do { try transport(task.id, state: state, note: error.localizedDescription) }
+                trace("adapter_failed", id, agent.slot)
+                if let state = tasks.first(where: { $0.id == id })?.transport {
+                    do { try transport(id, state: state, note: error.localizedDescription) }
                     catch { storageError = error.localizedDescription }
                 }
             }
@@ -440,6 +499,9 @@ final class AgentOrchestrator: ObservableObject {
         var result: [String: Any] = ["task_id": task.id, "agent_id": task.agentID,
                                      "origin_request_id": task.originRequestID, "phase": task.phase.rawValue]
         if let evidence = task.evidence { result["evidence"] = evidence }
+        if let session = task.sessionID { result["session_id"] = session }
+        if let mode = task.sessionMode { result["session_mode"] = mode }
+        if let thread = task.targetThread { result["target_thread"] = thread }
         if let transport = task.transport { result["transport"] = transport }
         if let note = task.transportNote { result["transport_note"] = note }
         if includeResult, task.phase == .released, let text = task.result { result["result"] = text }
@@ -453,7 +515,8 @@ final class AgentOrchestrator: ObservableObject {
         case "agent_list":
             response = ["agents": agents.filter { available($0) }.map {
                 ["agent_id": $0.id, "provider": $0.provider.rawValue,
-                 "adapter": $0.boundThread != nil ? "reviewed_bound_provider_adapter" : "reviewed_manual_handoff",
+                 "adapter": "reviewed_task_session_adapter",
+                 "new_conversation_supported": true,
                  "target_bound": $0.boundThread != nil] as [String: Any]
             }]
         case "agent_delegate":
@@ -569,11 +632,12 @@ private struct AgentDelegationDetail: View {
                         if let thread = task.targetThread { Text(thread).font(.caption).textSelection(.enabled) }
                         if task.phase == .awaitingApproval && center.available(agent) {
                             Button("Open target profile") { open(agent, profile: profile) }
+                            Button("Approve new task conversation") { attempt { try center.approveAutomatic(task.id, agent: agent) } }
                             if let bound = agent.boundThread {
-                                Text("Dedicated target: " + bound).font(.caption).textSelection(.enabled)
-                                Button("Approve automatic dispatch") { attempt { try center.approveAutomatic(task.id, agent: agent) } }
-                                Text("The loaded target profile receives this exact reviewed prompt while another profile is active. Existing drafts and attachments block dispatch.").font(.caption)
+                                Text("Optional resume target: " + bound).font(.caption).textSelection(.enabled)
+                                Button("Approve resume existing conversation") { attempt { try center.approveAutomatic(task.id, agent: agent, resumeExisting: true) } }
                             }
+                            Text("Each new task uses an independent provider WebView.").font(.caption)
                             Button("Approve transfer and copy prompt") {
                                 attempt {
                                     var target: String?
