@@ -20,6 +20,17 @@ struct ProviderRulesView: View {
                     .autocorrectionDisabled()
                 Toggle("Allow exact control near composer", isOn: Binding(
                     get: { draft.allowNearbySend == true }, set: { draft.allowNearbySend = $0 }))
+                TextField("Exact input editor ID", text: Binding(
+                    get: { draft.editorID ?? "" }, set: { draft.editorID = $0.isEmpty ? nil : $0 }))
+                    .autocorrectionDisabled().textInputAutocapitalization(.never)
+                TextField("Exact input editor test ID", text: Binding(
+                    get: { draft.editorTestID ?? "" }, set: { draft.editorTestID = $0.isEmpty ? nil : $0 }))
+                    .autocorrectionDisabled().textInputAutocapitalization(.never)
+                Picker("Composer container", selection: Binding(
+                    get: { draft.composerContainer ?? "" }, set: { draft.composerContainer = $0.isEmpty ? nil : $0 })) {
+                    Text("Automatic").tag("")
+                    ForEach(ProviderSendRules.containerKinds, id: \.self) { Text($0).tag($0) }
+                }
                 Stepper("Minimum button size: \(draft.minimumSize)", value: $draft.minimumSize, in: 8...40)
                 Stepper("Readiness wait: \(draft.waitSeconds) s", value: $draft.waitSeconds, in: 2...30)
                 Button("Validate and replace configuration") { confirming = true }

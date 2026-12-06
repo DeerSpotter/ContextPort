@@ -593,23 +593,49 @@ enum ChatHealth {
       const s = getComputedStyle(el);
       return r.width > 40 && r.height > 8 && s.visibility !== 'hidden' && s.display !== 'none';
     }
+    const containerSelectors = [
+      ['form','form'],['background','#composer-background'],['testid','[data-testid="composer"]'],
+      ['body','[data-composer-body]'],['floating','[data-composer-floating-surface]'],
+      ['layout','[data-composer-layout]']
+    ];
+    function activeRules() { return typeof providerRules !== 'undefined' ? providerRules : {}; }
+    function simpleIdentity(value) {
+      return typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value);
+    }
+    function editorEligible(el) {
+      return visible(el) && (el.tagName === 'TEXTAREA' || el.isContentEditable) &&
+        !el.closest('[aria-hidden="true"],[inert]');
+    }
+    function editorChoices() {
+      const selectors = ['#prompt-textarea',
+        '[data-composer-input][contenteditable="true"]','[data-composer-input][contenteditable="plaintext-only"]',
+        '[data-composer-input] [contenteditable="true"]','[data-composer-input] textarea',
+        '[data-composer-input] [contenteditable="plaintext-only"]',
+        '[data-testid="composer"] [contenteditable="true"]','[data-testid="composer"] textarea',
+        '#composer-background [contenteditable="true"]','#composer-background textarea',
+        '[data-composer-body] [contenteditable="true"]','[data-composer-body] textarea',
+        '[data-composer-floating-surface] [contenteditable="true"]','[data-composer-floating-surface] textarea',
+        '[data-composer-layout] [contenteditable="true"]','[data-composer-layout] textarea',
+        'form [contenteditable="true"][role="textbox"]','form textarea'];
+      return [...new Set(selectors.flatMap(selector => Array.from(document.querySelectorAll(selector))))]
+        .filter(el => editorEligible(el) && composerScopes(el).length);
+    }
     function findEditor() {
-      const selectors = ['#prompt-textarea', '[data-testid="composer"] [contenteditable="true"]',
-        '[data-testid="composer"] textarea', '#composer-background [contenteditable="true"]',
-        '#composer-background textarea', 'form [contenteditable="true"][role="textbox"]',
-        'form textarea'];
-      for (const selector of selectors) {
-        const matches = Array.from(document.querySelectorAll(selector)).filter(el =>
-          visible(el) && (el.tagName === 'TEXTAREA' || el.isContentEditable));
-        if (matches.length === 1) return matches[0];
-      }
-      return null;
+      const rules = activeRules(), choices = editorChoices();
+      const exact = simpleIdentity(rules.editorID) ? ['id',rules.editorID] :
+        simpleIdentity(rules.editorTestID) ? ['data-testid',rules.editorTestID] : null;
+      const matches = exact ? choices.filter(el => el.getAttribute(exact[0]) === exact[1]) : choices;
+      return matches.length === 1 ? matches[0] : null;
     }
     function editorText(el) {
       return (el.tagName === 'TEXTAREA' ? el.value : el.innerText || el.textContent || '').replace(/\r\n/g, '\n').trim();
     }
     function scopeFor(el) {
-      return el?.closest('form') || el?.closest('#composer-background') || el?.closest('[data-testid="composer"]');
+      if (!el) return null;
+      const scopes = composerScopeEntries(el), selected = activeRules().composerContainer;
+      if (selected) return scopes.find(item => item.kind === selected)?.element || null;
+      const elements = [...new Set(scopes.map(item => item.element))];
+      return elements.find(candidate => elements.every(other => candidate === other || candidate.contains(other))) || null;
     }
     function sendControlVisible(el) {
       if (!el || !el.isConnected) return false;
@@ -619,9 +645,19 @@ enum ChatHealth {
         s.display !== 'none' && s.pointerEvents !== 'none' &&
         !el.closest('[aria-hidden="true"],[inert]');
     }
+    function composerScopeEntries(editor) {
+      if (!editor) return [];
+      return containerSelectors.map(([kind,selector]) => ({kind,element:editor.closest(selector)}))
+        .filter(item => item.element);
+    }
     function composerScopes(editor) {
-      return [editor?.closest('form'), editor?.closest('#composer-background'),
-        editor?.closest('[data-testid="composer"]')].filter(Boolean);
+      return [...new Set(composerScopeEntries(editor).map(item => item.element))];
+    }
+    function sendScopes(editor) {
+      const root = scopeFor(editor);
+      if (!root) return [];
+      const trailing = Array.from(root.querySelectorAll('[data-composer-trailing-controls]'));
+      return [...new Set([...trailing,root])];
     }
     function nearComposer(editor, button) {
       if (!editor || !button || !button.isConnected) return false;
@@ -639,9 +675,10 @@ enum ChatHealth {
         simple(rules.sendButtonID) ? ['id',rules.sendButtonID] :
         typeof rules.sendAriaLabel === 'string' && rules.sendAriaLabel.length > 0 ?
           ['aria-label',rules.sendAriaLabel] : null;
-      const scopes = composerScopes(editor), candidates = new Set();
+      const scopes = sendScopes(editor), candidates = new Set();
       const consider = button => {
         if (exact && (button.tagName !== 'BUTTON' || button.getAttribute(exact[0]) !== exact[1])) return;
+        if (button.closest('[data-dictation-button],[data-dictation-recording-controls]')) return;
         if (sendControlVisible(button)) candidates.add(button);
       };
       for (const scope of scopes) {
@@ -660,11 +697,19 @@ enum ChatHealth {
       return !!button && !button.disabled && button.getAttribute('aria-disabled') !== 'true';
     }
     function hasAttachments(scope) {
-      return !scope || !!scope.querySelector('img,video,audio,[data-testid*="attachment"],[aria-label*="Remove"]') ||
-        Array.from(scope.querySelectorAll('input[type=file]')).some(el => el.files.length);
+      if (!scope) return true;
+      if (scope.querySelector('img,video,audio,[data-testid*="attachment"],[aria-label*="Remove"]')) return true;
+      for (const wrapper of scope.querySelectorAll('[data-composer-attachments],[data-composer-attachments-scroll-container]')) {
+        if (wrapper.childElementCount > 0 || (wrapper.textContent || '').trim()) return true;
+      }
+      return Array.from(scope.querySelectorAll('input[type=file]')).some(el => el.files.length);
+    }
+    function hasComposerAttachments(editor) {
+      const scopes = composerScopes(editor);
+      return !scopeFor(editor) || !scopes.length || scopes.some(hasAttachments);
     }
     function insertReport(editor, report) {
-      if (!editor || editorText(editor) || hasAttachments(scopeFor(editor))) return false;
+      if (!editor || editorText(editor) || hasComposerAttachments(editor)) return false;
       editor.focus();
       if (editor.tagName === 'TEXTAREA') {
         const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
@@ -680,30 +725,50 @@ enum ChatHealth {
     // Read-only DOM metadata. No draft text, message bodies, clicks or input.
     static let sendCalibration = composerHelpers + """
     if (location.origin !== 'https://chatgpt.com' || location.href !== expectedURL)
-      return JSON.stringify({status:'Conversation changed.',candidates:[],selectedCount:0});
-    const editor = findEditor(), scopes = composerScopes(editor);
-    if (!editor || !scopes.length)
-      return JSON.stringify({status:'Composer or composer scope not found.',candidates:[],selectedCount:0});
-    const found = findSendButton(editor);
-    const candidates = [];
+      return JSON.stringify({status:'Conversation changed.',candidates:[],editors:[],containers:[],selectedCount:0});
+    const field = (node,name) => (node.getAttribute(name) || '').slice(0,80);
+    const structure = node => {
+      const names = ['data-composer-input','data-composer-body','data-composer-trailing-controls',
+        'data-composer-attachments','data-composer-attachments-scroll-container','data-composer-floating-surface',
+        'data-composer-layout','data-dictation-button','data-dictation-recording-controls'];
+      const ancestors = [];
+      for (let current = node, depth = 0; current && depth < 8; current = current.parentElement, depth++) {
+        ancestors.push({tag:current.tagName,id:field(current,'id'),testID:field(current,'data-testid'),
+          markers:names.filter(name => current.hasAttribute(name))});
+      }
+      return ancestors;
+    };
+    const editor = findEditor();
+    const editors = editorChoices().slice(0,20).map(node => {
+      const r = node.getBoundingClientRect();
+      return {testID:field(node,'data-testid'),buttonID:field(node,'id'),ariaLabel:field(node,'aria-label'),
+        width:Math.round(r.width),height:Math.round(r.height),inScope:true,visible:true,enabled:true,
+        matched:node === editor,ancestors:structure(node)};
+    });
+    const root = scopeFor(editor), scopes = sendScopes(editor);
+    const containers = composerScopeEntries(editor).map(({kind,element}) => ({
+      kind,selected:element === root,ancestors:structure(element)}));
+    if (!editor || !root)
+      return JSON.stringify({status:'No unique editor or selected composer container. Inspect editor choices and choose an exact identity.',candidates:[],editors,containers,selectedCount:0});
+    const found = findSendButton(editor), candidates = [];
     for (const button of document.querySelectorAll('button')) {
       const inScope = scopes.some(scope => scope.contains(button));
       if (!inScope && !nearComposer(editor, button)) continue;
       const r = button.getBoundingClientRect(), s = getComputedStyle(button);
       if (r.width <= 0 || r.height <= 0 || s.display === 'none' || s.visibility === 'hidden') continue;
-      const field = name => (button.getAttribute(name) || '').slice(0,80);
-      candidates.push({testID:field('data-testid'),buttonID:field('id'),ariaLabel:field('aria-label'),
+      candidates.push({testID:field(button,'data-testid'),buttonID:field(button,'id'),ariaLabel:field(button,'aria-label'),
         width:Math.round(r.width),height:Math.round(r.height),inScope,
-        visible:sendControlVisible(button),enabled:buttonReady(button),matched:found === button});
+        visible:sendControlVisible(button),enabled:buttonReady(button),matched:found === button,
+        ancestors:structure(button)});
       if (candidates.length >= 60) break;
     }
     return JSON.stringify({status:found ? 'Unique configured control found.' :
-      'No unique configured control. Select the real Send button.',candidates,selectedCount:found ? 1 : 0});
+      'No unique configured control. Select the real Send button.',candidates,editors,containers,selectedCount:found ? 1 : 0});
     """
     static let composerProbe = composerHelpers + """
     
     const editor = findEditor();
-    return !editor ? 'not found' : hasAttachments(scopeFor(editor)) ? 'attachments present' :
+    return !editor ? 'not found' : hasComposerAttachments(editor) ? 'attachments present' :
         editorText(editor) ? 'draft present' : 'ready';
     """
     static let manualInsert = composerHelpers + """
@@ -719,7 +784,7 @@ enum ChatHealth {
     const editor = findEditor();
     const scope = scopeFor(editor);
     const button = findSendButton(editor);
-    if (!editor || editorText(editor) !== report.trim() || hasAttachments(scope) ||
+    if (!editor || editorText(editor) !== report.trim() || hasComposerAttachments(editor) ||
         !buttonReady(button)) return false;
     button.click();
     return true;
@@ -794,7 +859,7 @@ enum ChatHealth {
       const routeReady = location.origin === 'https://chatgpt.com' && location.pathname === path &&
         document.visibilityState === 'visible' && !document.querySelector('[data-testid="stop-button"]');
       return routeReady && (mapVerified === true || requestID() === message) &&
-        editor && editor.isConnected && !hasAttachments(form);
+        editor && editor.isConnected && !hasComposerAttachments(editor);
     }
     """
     static let send = composer + """
@@ -813,7 +878,7 @@ enum ChatHealth {
           document.visibilityState !== 'visible') return 'route_changed';
       if (!editor || !form) return 'composer_unavailable';
       if (editorText(editor) !== report.trim()) return 'draft_changed_or_sent';
-      if (hasAttachments(form)) return 'attachments_present';
+      if (hasComposerAttachments(editor)) return 'attachments_present';
       if (!clearToSend()) return 'response_streaming_or_command_changed';
       const button = findSendButton(editor);
       if (!button) return 'send_button_missing_or_ambiguous';

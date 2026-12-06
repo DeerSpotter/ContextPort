@@ -10,24 +10,34 @@ struct ProviderSendRules: Codable, Equatable {
     // Optional fields preserve decoding of build 559 configurations.
     var sendAriaLabel: String? = nil
     var allowNearbySend: Bool? = nil
+    var editorID: String? = nil
+    var editorTestID: String? = nil
+    var composerContainer: String? = nil
+
+    static let containerKinds = ["form", "background", "testid", "body", "floating", "layout"]
 
     func validate() throws {
         let valid = { (s: String) in s.isEmpty || s.range(of: #"^[A-Za-z0-9_-]{1,80}$"#, options: .regularExpression) != nil }
         let label = sendAriaLabel ?? ""
         let labelValid = label.isEmpty || (label.utf8.count <= 80 && label.rangeOfCharacter(from: .controlCharacters) == nil)
         let count = [sendTestID, sendButtonID, label].filter { !$0.isEmpty }.count
-        guard valid(sendTestID), valid(sendButtonID), labelValid, count <= 1,
+        let inputID = editorID ?? "", inputTestID = editorTestID ?? ""
+        guard valid(inputID), valid(inputTestID), inputID.isEmpty || inputTestID.isEmpty,
+              composerContainer == nil || Self.containerKinds.contains(composerContainer ?? ""),
+              valid(sendTestID), valid(sendButtonID), labelValid, count <= 1,
               allowNearbySend != true || count == 1,
               (8...40).contains(minimumSize), (2...30).contains(waitSeconds) else {
             throw NSError(domain: "ContextPort.ProviderRules", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "Specify one exact Send identity at most (ID, test ID or accessibility label), size 8–40, wait 2–30 seconds. Nearby matching requires an exact identity."
+                NSLocalizedDescriptionKey: "Specify at most one exact identity each for editor and Send, a supported composer container, size 8–40, wait 2–30 seconds. Nearby matching requires an exact Send identity."
             ])
         }
     }
 
     var javascriptArguments: [String: Any] {
         ["sendTestID": sendTestID, "sendButtonID": sendButtonID, "minimumSize": minimumSize,
-         "sendAriaLabel": sendAriaLabel ?? "", "allowNearbySend": allowNearbySend == true]
+         "sendAriaLabel": sendAriaLabel ?? "", "allowNearbySend": allowNearbySend == true,
+         "editorID": editorID ?? "", "editorTestID": editorTestID ?? "",
+         "composerContainer": composerContainer ?? ""]
     }
 }
 

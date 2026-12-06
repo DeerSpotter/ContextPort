@@ -7,6 +7,19 @@ struct SendCalibrationView: View {
     let web: WKWebView
     let profile: String
 
+    struct Ancestor: Codable {
+        let tag: String
+        let id: String
+        let testID: String
+        let markers: [String]
+    }
+
+    struct ContainerChoice: Codable {
+        let kind: String
+        let selected: Bool
+        let ancestors: [Ancestor]
+    }
+
     struct Candidate: Codable {
         let testID: String
         let buttonID: String
@@ -17,6 +30,7 @@ struct SendCalibrationView: View {
         let visible: Bool
         let enabled: Bool
         let matched: Bool
+        let ancestors: [Ancestor]
 
         var title: String {
             if !ariaLabel.isEmpty { return ariaLabel }
@@ -46,6 +60,8 @@ struct SendCalibrationView: View {
         let status: String
         let candidates: [Candidate]
         let selectedCount: Int
+        let editors: [Candidate]
+        let containers: [ContainerChoice]
     }
 
     @State private var report: Report?
@@ -65,7 +81,7 @@ struct SendCalibrationView: View {
                 if busy { ProgressView() }
                 if !status.isEmpty { Text(verbatim: status).textSelection(.enabled) }
                 if let report {
-                    Button("Copy control metadata") {
+                    Button("Copy composer structure & control metadata") {
                         do {
                             let encoder = JSONEncoder()
                             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -75,6 +91,33 @@ struct SendCalibrationView: View {
                 }
             }
             if let report {
+                Section("Input editor") {
+                    ForEach(Array(report.editors.enumerated()), id: \.offset) { entry in
+                        let item = entry.element
+                        VStack(alignment: .leading) {
+                            Text(verbatim: item.title).font(.headline)
+                            Text(item.matched ? "Selected editor" : "Candidate editor").font(.caption)
+                            Text(item.ancestors.flatMap(\.markers).joined(separator: " · ")).font(.caption)
+                            Button("Use this input editor") { Task { await saveEditor(item) } }
+                                .disabled(busy || (item.buttonID.isEmpty && item.testID.isEmpty))
+                        }
+                    }
+                }
+                Section("Composer container") {
+                    ForEach(report.containers, id: \.kind) { item in
+                        Button {
+                            Task { await saveContainer(item.kind) }
+                        } label: {
+                            HStack {
+                                Text(verbatim: item.kind)
+                                Spacer()
+                                if item.selected { Image(systemName: "checkmark") }
+                            }
+                        }.disabled(busy)
+                    }
+                    Button("Use automatic container discovery") { Task { await saveContainer(nil) } }
+                        .disabled(busy)
+                }
                 Section("Composer controls") {
                     ForEach(Array(report.candidates.enumerated()), id: \.offset) { entry in
                         let item = entry.element
@@ -86,6 +129,12 @@ struct SendCalibrationView: View {
                                 .font(.caption)
                             Text(item.matched ? "Current unique match" : (item.visible ? "Visible" : "Fails current visibility or size check"))
                                 .font(.caption)
+                            DisclosureGroup("Container relationships") {
+                                ForEach(Array(item.ancestors.enumerated()), id: \.offset) { entry in
+                                    Text(entry.element.tag + " " + entry.element.markers.joined(separator: " · "))
+                                        .font(.caption).textSelection(.enabled)
+                                }
+                            }
                             Button("Select as Send") {
                                 pending = item
                                 confirming = true
@@ -138,6 +187,52 @@ struct SendCalibrationView: View {
             report = inspected
             capturedURL = url
             status = inspected.status
+        } catch { status = error.localizedDescription }
+    }
+
+    private func saveEditor(_ candidate: Candidate) async {
+        busy = true
+        defer { busy = false }
+        do {
+            guard let url = capturedURL, web.url == url else { throw NativeFileError("Inspect the current conversation again.") }
+            var store = try ProviderRuleStore.load()
+            var proposed = store.active
+            proposed.editorID = nil
+            proposed.editorTestID = nil
+            let valid = { (s: String) in s.range(of: #"^[A-Za-z0-9_-]{1,80}$"#, options: .regularExpression) != nil }
+            if valid(candidate.buttonID) { proposed.editorID = candidate.buttonID }
+            else if valid(candidate.testID) { proposed.editorTestID = candidate.testID }
+            else { throw NativeFileError("No stable editor identity.") }
+            proposed.composerContainer = nil
+            try proposed.validate()
+            let validation = try await probe(proposed, url: url)
+            guard validation.editors.contains(where: { $0.matched && $0.buttonID == candidate.buttonID && $0.testID == candidate.testID }),
+                  validation.containers.contains(where: { $0.selected }) else {
+                throw NativeFileError("Editor or composer container is ambiguous or absent. Nothing saved.")
+            }
+            try store.replace(proposed)
+            report = validation
+            status = "Unique input editor validated. Inspect or select the Send control."
+        } catch { status = error.localizedDescription }
+    }
+
+    private func saveContainer(_ kind: String?) async {
+        busy = true
+        defer { busy = false }
+        do {
+            guard let url = capturedURL, web.url == url else { throw NativeFileError("Inspect the current conversation again.") }
+            var store = try ProviderRuleStore.load()
+            var proposed = store.active
+            proposed.composerContainer = kind
+            try proposed.validate()
+            let validation = try await probe(proposed, url: url)
+            guard validation.editors.contains(where: { $0.matched }),
+                  validation.containers.contains(where: { $0.selected && (kind == nil || $0.kind == kind) }) else {
+                throw NativeFileError("Container could not be validated. Nothing saved.")
+            }
+            try store.replace(proposed)
+            report = validation
+            status = "Composer container validated. All recognized enclosing containers remain checked for attachments."
         } catch { status = error.localizedDescription }
     }
 

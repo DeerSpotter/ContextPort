@@ -28,6 +28,15 @@ do {
 } catch {}
 let label = ProviderSendRules(sendAriaLabel: "Send prompt", allowNearbySend: true)
 try label.validate()
+try ProviderSendRules(editorID: "actual-editor", composerContainer: "body").validate()
+do {
+    try ProviderSendRules(editorID: "x", editorTestID: "y").validate()
+    fatalError("accepted conflicting input identities")
+} catch {}
+do {
+    try ProviderSendRules(composerContainer: "document").validate()
+    fatalError("accepted arbitrary container")
+} catch {}
 let after = try ProviderRuleStore.load(from: url)
 precondition(after.active == replacement)
 try store.replace(loaded.previous!, at: url)
