@@ -24,7 +24,7 @@ final class CompanionSession: ObservableObject {
             let shared = try await DeviceMCPLauncher.mount()
             try await DeviceMCPClient(token: token).verifySharing(scope: shared.scope)
             sampleVerified = true
-            status = "WebDAV and MCP verified. Sharing \(shared.name) read-only."
+            status = "WebDAV and MCP verified. Sharing \(shared.name) with local write approval."
         } catch {
             sampleVerified = false
             status = "Sharing failed. " + error.localizedDescription
@@ -56,7 +56,7 @@ final class CompanionSession: ObservableObject {
                         self.path = session.testPath
                         self.token = session.token
                         self.sampleVerified = true
-                        self.status = "WebDAV and MCP verified. Sharing \(shared.name) read-only."
+                        self.status = "WebDAV and MCP verified. Sharing \(shared.name) with local write approval."
                         DeveloperLiveInterceptorModel.native("mcp", "sample_passed", detail: "Handshake and expected sample content verified.")
                         return
                     } catch where attempt == 0 {
@@ -118,6 +118,7 @@ struct DeviceMCPView: View {
             }
             Section("Native local file access") {
                 BundledDeviceLink()
+                NavigationLink("Pending write") { PendingWriteView() }
                 NavigationLink("Optional persistent WebDAV") { IndependentHelperView() }
                 NavigationLink("Browse with app permissions") { DeviceDirectory(url: URL(fileURLWithPath: "/", isDirectory: true)) }
                 Text("Authorized chats start in Documents/AI Files. Select another folder to replace it. The conversation may list and read files in that folder without repeated prompts. Contents are sent to the chat provider. Do not select folders containing secrets or unrelated private files.")
@@ -341,12 +342,16 @@ final class DeviceMCPClient: NSObject, URLSessionTaskDelegate {
         _ = try await sharedFile("list_files", path: ".", offset: 0, limit: 1, scope: scope)
     }
 
-    func sharedFile(_ operation: String, path: String, offset: Int, limit: Int, scope: String) async throws -> Data {
+    func sharedFile(_ operation: String, path: String, offset: Int, limit: Int, scope: String, text: String? = nil) async throws -> Data {
         let session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        let arguments: [String: Any] = ["path": path, "offset": offset, "limit": limit, "scope": scope]
+        var arguments: [String: Any] = ["path": path, "offset": offset, "limit": limit, "scope": scope]
+        if operation == "request_write" {
+            guard let text else { throw DeviceMCPError(message: "Missing proposed text.") }
+            arguments = ["path": path, "text": text, "scope": scope]
+        }
         let result = try await request(in: session, method: "tools/call", id: 4,
-            params: ["name": operation == "list_files" ? "list_files" : "read_chunk", "arguments": arguments])
+            params: ["name": operation == "read_file" ? "read_chunk" : operation, "arguments": arguments])
         guard let blocks = result["content"] as? [[String: Any]], let text = blocks.first?["text"] as? String else {
             throw DeviceMCPError(message: "Missing MCP file result.")
         }
@@ -431,7 +436,12 @@ enum DeviceMCPLauncher {
                             throw DeviceMCPError(message: error)
                         }
                     }
-                    try publish(-1, "")
+                    var mounted = false
+                    defer {
+                        if !mounted, let error = CPInvoke("", "mount", "-1", "")["error"] {
+                            DeveloperLiveInterceptorModel.native("mcp", "unmount_failed", detail: error)
+                        }
+                    }
                     activeBookmark?.stopAccessingSecurityScopedResource()
                     activeBookmark = nil
                     let defaults = UserDefaults.standard
@@ -442,6 +452,15 @@ enum DeviceMCPLauncher {
                         guard let grant = ContextPortFileGrant.load(data), grant.conversation == thread else {
                             throw DeviceMCPError(message: "Folder authorization changed. Select the folder again.")
                         }
+                        if grant.devicePath != nil {
+                            try grant.withDeviceFolder { fd in
+                                if let error = CPInvoke("", "mount_device", String(fd), identifier)["error"] {
+                                    throw DeviceMCPError(message: error)
+                                }
+                            }
+                            mounted = true
+                            return (identifier, "device " + grant.name)
+                        }
                         let url = try grant.resolvedFolder()
                         if url.startAccessingSecurityScopedResource() { activeBookmark = url }
                         do {
@@ -451,6 +470,7 @@ enum DeviceMCPLauncher {
                             activeBookmark = nil
                             throw error
                         }
+                        mounted = true
                         return (identifier, grant.name)
                     }
                     let files = FileManager.default
@@ -461,6 +481,7 @@ enum DeviceMCPLauncher {
                     guard fd >= 0 else { throw NativeFileError.posix() }
                     defer { Darwin.close(fd) }
                     try publish(fd, identifier)
+                    mounted = true
                     return (identifier, "Documents/AI Files")
                 })
             }
@@ -641,6 +662,66 @@ private struct DeviceDirectory: View {
         } catch {
             items = []
             failure = error.localizedDescription
+        }
+    }
+}
+
+private struct PendingWriteView: View {
+    private struct Proposal: Decodable {
+        let id: String
+        let path: String
+        let text: String
+        let replacing: Bool
+    }
+
+    @State private var proposal: Proposal?
+    @State private var status = ""
+    @State private var busy = false
+    @ObservedObject private var companion = CompanionSession.shared
+
+    var body: some View {
+        Form {
+            Text(companion.status)
+            Button("Refresh request") { review("preview") }
+            if let proposal {
+                Section(proposal.replacing ? "Replace existing file" : "Create file") {
+                    Text(verbatim: proposal.path).textSelection(.enabled)
+                    Text(verbatim: proposal.text).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    Text("Approval saves the complete text above. Replacing a file can change its metadata.")
+                    Button(proposal.replacing ? "Approve replacement" : "Approve creation", role: .destructive) {
+                        review("approve")
+                    }
+                    Button("Reject") { review("reject") }
+                }
+            }
+            Text(status)
+        }
+        .disabled(busy)
+        .navigationTitle("Pending write")
+        .onAppear { review("preview") }
+    }
+
+    private func review(_ action: String) {
+        guard !busy else { return }
+        busy = true
+        let ticket = proposal?.id ?? ""
+        DeviceMCPLauncher.queue.async {
+            let defaults = UserDefaults.standard
+            let scope = DeviceMCPLauncher.scope(defaults.data(forKey: ContextPortFileGrant.key),
+                thread: defaults.string(forKey: "device.healthThread") ?? "")
+            let response = CPInvoke("", action, ticket, scope)
+            DispatchQueue.main.async {
+                busy = false
+                if let error = response["error"] { status = error; return }
+                let value = response["ok"] ?? ""
+                proposal = nil
+                if value == "{}" { status = "No pending write."; return }
+                if action != "preview" { status = value; return }
+                do {
+                    proposal = try JSONDecoder().decode(Proposal.self, from: Data(value.utf8))
+                    status = "Verify the destination and contents before approving."
+                } catch { status = error.localizedDescription }
+            }
         }
     }
 }

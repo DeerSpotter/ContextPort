@@ -1,6 +1,20 @@
 #include <Python/Python.h>
 #import "Embedded.h"
 
+static PyObject *scopedOpen(PyObject *self, PyObject *args) {
+    int root;
+    const char *path;
+    if (!PyArg_ParseTuple(args, "is", &root, &path)) return NULL;
+    @autoreleasepool {
+        NSString *name = [NSString stringWithUTF8String:path];
+        if (!name) return PyErr_Format(PyExc_ValueError, "Invalid shared path");
+        int fd = CPScopedOpen(root, name);
+        if (fd < 0) return PyErr_SetFromErrno(PyExc_OSError);
+        return PyLong_FromLong(fd);
+    }
+}
+static PyMethodDef openMethod = {"scoped_open", scopedOpen, METH_VARARGS, NULL};
+
 // Called exclusively on the companion queue. Keep Python alive for the server thread.
 NSDictionary<NSString *, NSString *> *CPInvoke(NSString *source, NSString *mode, NSString *value, NSString *grants) {
     NSString *script = [NSBundle.mainBundle pathForResource:@"runtime_tools" ofType:@"py"];
@@ -25,8 +39,11 @@ NSDictionary<NSString *, NSString *> *CPInvoke(NSString *source, NSString *mode,
     static PyObject *invoke = NULL;
     if (!invoke) {
         PyObject *scope = Py_BuildValue("{s:s}", "script", script.UTF8String);
-        PyObject *loaded = scope ? PyRun_String(
-            "__import__('runpy').run_path(script)['invoke']",
+        PyObject *reader = PyCFunction_New(&openMethod, NULL);
+        int ready = scope && reader && PyDict_SetItemString(scope, "reader", reader) == 0;
+        Py_XDECREF(reader);
+        PyObject *loaded = ready ? PyRun_String(
+            "__import__('runpy').run_path(script, init_globals={'native_reader': reader})['invoke']",
             Py_eval_input, scope, scope) : NULL;
         if (loaded && PyCallable_Check(loaded)) {
             invoke = loaded;

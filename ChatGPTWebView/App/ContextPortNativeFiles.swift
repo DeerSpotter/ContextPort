@@ -7,6 +7,7 @@ struct ContextPortFileGrant: Codable {
     let conversation: String
     let name: String
     let bookmark: Data
+    var devicePath: String? = nil
 
     static func load(_ data: Data) -> Self? {
         try? JSONDecoder().decode(Self.self, from: data)
@@ -21,6 +22,29 @@ struct ContextPortFileGrant: Codable {
         }
         let bookmark = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
         return try JSONEncoder().encode(Self(conversation: conversation, name: url.lastPathComponent, bookmark: bookmark))
+    }
+
+    static func device(_ url: URL, conversation: String) throws -> Data {
+        guard !conversation.isEmpty else { throw NativeFileError("Authorize a saved chat first.") }
+        let path = url.resolvingSymlinksInPath().path
+        let grant = Self(conversation: conversation, name: path, bookmark: Data(), devicePath: path)
+        try grant.withDeviceFolder { _ in () }
+        return try JSONEncoder().encode(grant)
+    }
+
+    func withDeviceFolder<T>(_ work: (Int32) throws -> T) throws -> T {
+        guard let devicePath, devicePath.hasPrefix("/") else { throw NativeFileError("Invalid device folder.") }
+        let root = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard root >= 0 else { throw NativeFileError.posix() }
+        defer { Darwin.close(root) }
+        let fd = CPScopedOpen(root, devicePath)
+        guard fd >= 0 else { throw NativeFileError.posix() }
+        defer { Darwin.close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) else {
+            throw NativeFileError("Expected a device directory.")
+        }
+        return try work(fd)
     }
 
     func resolvedFolder() throws -> URL {
@@ -57,6 +81,7 @@ enum ContextPortNativeFiles {
         let path: String?
         let offset: Int?
         let limit: Int?
+        var text: String? = nil
     }
 
     struct Result: Encodable {

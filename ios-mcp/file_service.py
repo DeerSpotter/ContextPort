@@ -131,17 +131,99 @@ class DeviceServer(HTTPServer):
     def __init__(self, *args):
         import threading
         self.lock = threading.Lock()
+        self.reader = None
+        self.pending = None
         self.shared = None
         self.scope = ""
         super().__init__(*args)
 
-    def mount(self, fd, scope):
+    def mount(self, fd, scope, reader=None):
         with self.lock:
+            if scope != self.scope or fd < 0 or (self.shared is not None and not os.path.samestat(os.fstat(fd), os.fstat(self.shared))):
+                self.pending = None
             previous = self.shared
             self.shared = os.dup(fd) if fd >= 0 else None
+            self.reader = reader
             self.scope = scope
             if previous is not None:
                 os.close(previous)
+
+    def propose(self, path, text, scope=None):
+        import secrets
+        if not isinstance(path, str) or not isinstance(text, str) or len(text.encode()) > 65536 or "\0" in text:
+            raise ValueError("Expected a relative path and up to 64 KiB of UTF-8 text")
+        parts = path.split("/")
+        if any(p in ("", ".", "..") or not p.isprintable() for p in parts):
+            raise ValueError("Invalid relative destination")
+        with self.lock:
+            if self.shared is None or (scope is not None and scope != self.scope):
+                raise PermissionError("Shared folder changed")
+            if self.pending:
+                raise ValueError("Review the pending write in Device MCP first")
+            parent = relative_open(self.shared, parts[:-1])
+            try:
+                original = self.identity(parent, parts[-1])
+            finally:
+                os.close(parent)
+            ticket = secrets.token_hex(16)
+            self.pending = dict(id=ticket, path=path, text=text, replacing=original is not None,
+                                original=original, scope=self.scope)
+            return dict(status="pending_device_approval", id=ticket, path=path)
+
+    @staticmethod
+    def identity(parent, name):
+        try:
+            info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise PermissionError("Only regular single-link files may be replaced")
+        return (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_mode)
+
+    def review(self, action, ticket, scope):
+        import secrets
+        with self.lock:
+            item = self.pending
+            if not item:
+                return "{}"
+            if scope != self.scope or item["scope"] != scope:
+                raise PermissionError("The active share changed")
+            if action == "preview":
+                return json.dumps({k: item[k] for k in ("id", "path", "text", "replacing")})
+            if ticket != item["id"] or action not in ("approve", "reject"):
+                raise PermissionError("Review the current request again")
+            if action == "reject":
+                self.pending = None
+                return "Rejected"
+            parts = item["path"].split("/")
+            parent = relative_open(self.shared, parts[:-1])
+            name = parts[-1]
+            temp = ".contextport-" + secrets.token_hex(16)
+            created = False
+            try:
+                fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+                created = True
+                with os.fdopen(fd, "wb") as out:
+                    out.write(item["text"].encode())
+                    if item["original"]:
+                        os.fchmod(fd, item["original"][-1] & 0o777)
+                    out.flush()
+                    os.fsync(fd)
+                if self.identity(parent, name) != item["original"]:
+                    raise PermissionError("Destination changed since review. Reject and request again.")
+                if item["replacing"]:
+                    os.replace(temp, name, src_dir_fd=parent, dst_dir_fd=parent)
+                    created = False
+                else:
+                    os.link(temp, name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+                self.pending = None
+                return "Saved " + item["path"]
+            finally:
+                try:
+                    if created:
+                        os.unlink(temp, dir_fd=parent)
+                finally:
+                    os.close(parent)
 
     def server_close(self):
         self.mount(-1, "")
@@ -151,6 +233,10 @@ class DeviceServer(HTTPServer):
         with self.lock:
             if self.shared is None or (scope is not None and scope != self.scope):
                 raise PermissionError("Shared folder changed or unavailable")
+            if self.reader is not None:
+                if any(p in ("", ".", "..") or "/" in p or "\0" in p for p in parts):
+                    raise ValueError("Invalid shared path")
+                return self.reader(self.shared, "/" + "/".join(parts))
             return relative_open(self.shared, parts)
 
 
@@ -214,7 +300,33 @@ SHARED_TOOLS = [
 ]
 
 
+SHARED_TOOLS.append(dict(name="request_write", description="Queue a UTF-8 file for local review. Pending is not saved.",
+    inputSchema=dict(type="object", required=["path", "text"], additionalProperties=False,
+                     properties={key: dict(type="string") for key in ("path", "text", "scope")})))
+
+
 class Handler(BaseHTTPRequestHandler):
+    def do_PUT(self):
+        from urllib.parse import unquote
+        if self.headers.get("Origin") or self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
+            return self.send_json(403)
+        if not hmac.compare_digest(self.headers.get("Authorization", "").encode(), self.server.authorization):
+            return self.send_json(401)
+        if not self.path.startswith("/shared/"):
+            return self.send_json(403)
+        try:
+            length = int(self.headers.get("Content-Length", "-1"))
+            if not 0 <= length <= 65536:
+                return self.send_json(413)
+            data = self.rfile.read(length)
+            if len(data) != length:
+                return self.send_json(400)
+            path = unquote(self.path[8:].split("?", 1)[0], errors="strict")
+            result = self.server.propose(path, data.decode())
+        except (ValueError, OSError) as error:
+            return self.send_json(409, str(error))
+        self.send_json(202, result)
+
     def authorized_read(self):
         supplied = self.headers.get("Authorization", "")
         if hmac.compare_digest(supplied.encode(), self.server.authorization):
@@ -248,7 +360,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(401)
         if self.command == "OPTIONS":
             self.send_response(200)
-            self.send_header("Allow", "OPTIONS, PROPFIND, GET, HEAD")
+            self.send_header("Allow", "OPTIONS, PROPFIND, GET, HEAD" + (", PUT" if self.server.shared is not None and self.path.startswith("/shared/") else ""))
             self.send_header("DAV", "1")
             self.end_headers()
             return
@@ -398,7 +510,10 @@ class Handler(BaseHTTPRequestHandler):
         elif method == "tools/call":
             try:
                 params = request["params"]
-                if params["name"] in ("list_files", "read_chunk"):
+                if params["name"] == "request_write":
+                    args = params["arguments"]
+                    answer = json.dumps(self.server.propose(args["path"], args["text"], args.get("scope")))
+                elif params["name"] in ("list_files", "read_chunk"):
                     answer = shared_tool(params, self.server)
                 else:
                     answer = run_tool(params, self.server.grants)

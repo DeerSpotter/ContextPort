@@ -2,12 +2,16 @@
 #import <TargetConditionals.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include <fcntl.h>
+#include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 // Darwin spawn attributes and actions are opaque pointer handles. Resolve the
 // device-only entry points at runtime so the simulator can report ENOTSUP.
-int CPDeviceRead(NSString *path, BOOL listing, int output) {
+static int runReader(NSString *path, const char *operation, int input, int output) {
 #if TARGET_OS_SIMULATOR
     return ENOTSUP;
 #else
@@ -30,12 +34,13 @@ int CPDeviceRead(NSString *path, BOOL listing, int output) {
     rc = posix_spawn_file_actions_init(&actions);
     if (rc) { posix_spawnattr_destroy(&attr); return rc; }
     pid_t child = 0;
-    char *args[] = {(char *)binary.fileSystemRepresentation, listing ? "list" : "read",
+    char *args[] = {(char *)binary.fileSystemRepresentation, (char *)operation,
                     (char *)path.fileSystemRepresentation, NULL};
     char *env[] = {"PATH=/usr/bin:/bin", NULL};
     rc = posix_spawnattr_set_persona_np(&attr, 99, 1);
     if (!rc) rc = posix_spawnattr_set_persona_uid_np(&attr, 0);
     if (!rc) rc = posix_spawnattr_set_persona_gid_np(&attr, 0);
+    if (!rc && input >= 0) rc = posix_spawn_file_actions_adddup2(&actions, input, STDIN_FILENO);
     if (!rc) rc = posix_spawn_file_actions_adddup2(&actions, output, STDOUT_FILENO);
     if (!rc) rc = posix_spawn(&child, args[0], &actions, &attr, args, env);
     posix_spawn_file_actions_destroy(&actions);
@@ -45,4 +50,36 @@ int CPDeviceRead(NSString *path, BOOL listing, int output) {
     while (waitpid(child, &status, 0) < 0) if (errno != EINTR) return errno;
     return WIFEXITED(status) ? WEXITSTATUS(status) : EIO;
 #endif
+}
+
+int CPDeviceRead(NSString *path, BOOL listing, int output) {
+    return runReader(path, listing ? "list" : "read", -1, output);
+}
+
+int CPScopedOpen(int root, NSString *path) {
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return -1;
+    int rc = runReader(path, "open-scoped", root, pair[1]);
+    close(pair[1]);
+    int fd = -1;
+    if (!rc) {
+        char byte;
+        struct iovec vector = { &byte, 1 };
+        union { struct cmsghdr align; char bytes[CMSG_SPACE(sizeof(int))]; } control = {0};
+        struct msghdr msg = {0};
+        msg.msg_iov = &vector;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.bytes;
+        msg.msg_controllen = sizeof(control.bytes);
+        ssize_t n = recvmsg(pair[0], &msg, MSG_DONTWAIT);
+        struct cmsghdr *header = CMSG_FIRSTHDR(&msg);
+        if (n == 1 && header && header->cmsg_level == SOL_SOCKET &&
+            header->cmsg_type == SCM_RIGHTS && header->cmsg_len == CMSG_LEN(sizeof(int))) {
+            memcpy(&fd, CMSG_DATA(header), sizeof(fd));
+            if (fcntl(fd, F_SETFD, FD_CLOEXEC)) { rc = errno; close(fd); fd = -1; }
+        } else rc = n < 0 ? errno : EIO;
+    }
+    close(pair[0]);
+    if (fd < 0) errno = rc;
+    return fd;
 }

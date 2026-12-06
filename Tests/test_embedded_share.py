@@ -68,7 +68,31 @@ class EmbeddedShare(unittest.TestCase):
             for path in ("escape", "../grants.json", "/etc/passwd"):
                 tool("read_chunk", path, fail=True)
             request("GET", "/shared/escape", status=403)
+            def review(action, ticket=""):
+                return runtime_tools.invoke("", action, ticket, "first")
+
+            pending = tool("request_write", "new.txt", text="approved contents")
+            ticket = pending["id"]
+            self.assertFalse((folder / "new.txt").exists())
+            self.assertEqual(json.loads(review("preview")["ok"])["text"], "approved contents")
+            self.assertIn("error", review("approve", "wrong"))
+            mount("first")
+            self.assertIn("Saved", review("approve", ticket)["ok"])
+            self.assertEqual((folder / "new.txt").read_text(), "approved contents")
+            tool("request_write", "escape", text="invalid", fail=True)
+            tool("request_write", "../outside", text="invalid", fail=True)
+            ticket = json.loads(request("PUT", "/shared/new.txt", "replacement", status=202))["id"]
+            self.assertEqual((folder / "new.txt").read_text(), "approved contents")
+            self.assertIn("Saved", review("approve", ticket)["ok"])
+            self.assertEqual((folder / "new.txt").read_text(), "replacement")
+            ticket = tool("request_write", "new.txt", text="stale")["id"]
+            (folder / "new.txt").write_text("changed independently")
+            self.assertIn("error", review("approve", ticket))
+            self.assertEqual(review("reject", ticket)["ok"], "Rejected")
+            ticket = tool("request_write", "revoked.txt", text="never saved")["id"]
             mount("second")
+            self.assertEqual(review("approve", ticket)["ok"], "{}")
+            self.assertFalse((folder / "revoked.txt").exists())
             tool("read_chunk", "a b", fail=True)
             self.assertIn("ok", runtime_tools.invoke("", "mount", "-1", ""))
             request("GET", "/shared/a%20b", status=403)

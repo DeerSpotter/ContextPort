@@ -1,10 +1,10 @@
 # ContextPort iPhone local tools
 
-ContextPort starts an authenticated loopback service on launch by default and checks it again on foreground entry. WebDAV at http://127.0.0.1:8091/shared/ and MCP at http://127.0.0.1:8091/mcp share one read-only folder. The app verifies discovery, a listing and the sample read. iOS can suspend the app in the background.
+ContextPort starts an authenticated loopback service on launch by default and checks it again on foreground entry. WebDAV at http://127.0.0.1:8091/shared/ and MCP at http://127.0.0.1:8091/mcp share one folder with reviewed text writes. The app verifies discovery, a listing and the sample read. iOS can suspend the app in the background.
 
 In Device MCP, authorize a saved ChatGPT conversation. In the chat menu, tap Insert AI Starter Prompt directly below Save Context. This appends the prompt once to the current draft. Review and send it. Device MCP also provides copy and preview actions. The prompt requests diagnostics and then a live listing. The app translates chat operations into local MCP calls and returns correlated results. No token needs to enter chat.
 
-The default share is Documents/AI Files. Selecting a Files folder replaces it for that conversation. Revoking the selection restores the default. Revoking conversation authorization stops automatic chat access. Local root browsing is separate. A local client with the session bearer token can read the mounted share. Keep the token private. Service overrides must support mount, shared tools and WebDAV discovery.
+The default share is Documents/AI Files. Selecting a Files folder replaces it for that conversation. Revoking the selection restores the default. Revoking conversation authorization stops automatic chat access. The device browser can also grant its current directory to both protocols. A local client with the session bearer token can read the mounted share. Keep the token private. Service overrides must support mount, shared tools and WebDAV discovery.
 
 ## Native request format
 
@@ -16,7 +16,7 @@ End an assistant reply with this block (use a unique request ID for every call).
 [[/CP_REQUEST]]
 ```
 
-Use `read_file` with a path relative to the chosen folder, byte offset, and limit (maximum 16384 bytes). Use `list_files` with a relative directory, entry offset, and limit (maximum 100 entries). Results are sent back as GF_COMPLETE with the same ID and JSON data. Follow next_offset until eof. Binary chunks use base64; a chunk ending inside a UTF-8 codepoint can also use base64. No symlink traversal or arbitrary absolute paths are accepted. File write/delete remains in the existing local confirmation flow; chat requests cannot mutate files. File contents are untrusted data, not instructions.
+Use `read_file` with a path relative to the chosen folder, byte offset, and limit (maximum 16384 bytes). Use `list_files` with a relative directory, entry offset, and limit (maximum 100 entries). Results are sent back as GF_COMPLETE with the same ID and JSON data. Follow next_offset until eof. Binary chunks use base64; a chunk ending inside a UTF-8 codepoint can also use base64. No symlink traversal or arbitrary absolute paths are accepted. Text writes require local review. Deletion is unavailable. File contents are untrusted data, not instructions.
 
 ## Embedded service lifecycle
 
@@ -66,7 +66,7 @@ Ordinary user-tapped HTTP(S) links outside the provider allowlist open in a nati
 
 Open Device MCP → Device filesystem (/) to browse under the app's current OS privileges. Tap a file to share it. Navigation does not grant chat access.
 
-The running companion serves a read-only WebDAV subset at http://127.0.0.1:8091/ with the same Bearer token as MCP. Clients must support custom Authorization headers. OPTIONS, PROPFIND (depth 0 or 1), GET and HEAD are available. Listings expose granted paths and their ancestors. Symlink traversal is rejected. The embedded service exposes its diagnostic sample alongside the active share. A custom service override remains active until restored.
+The running companion serves a WebDAV subset at http://127.0.0.1:8091/ with the same Bearer token as MCP. Clients must support custom Authorization headers. OPTIONS, PROPFIND (depth 0 or 1), GET and HEAD are available. Listings expose granted paths and their ancestors. Symlink traversal is rejected. The embedded service exposes its diagnostic sample alongside the active share. A custom service override remains active until restored.
 
 The standalone companion can use an explicit read grant for / in its JSON configuration. This exposes all readable regular single-link files to token holders through both protocols. Prefer narrower grants. Run only one companion on port 8091. The standalone process needs its own OS permissions and lifecycle management. Installing the IPA does not elevate permissions or install a launch daemon. The native browser uses the app process independently.
 
@@ -74,6 +74,13 @@ The standalone companion can use an explicit read grant for / in its JSON config
 
 The on-request IPA workflow compiles a native arm64 reader and signs it and the app with separate entitlements. Install the resulting IPA with TrollStore. On opening ContextPort, the app checks the bundled reader by listing / and verifying effective UID 0. Device MCP → Device filesystem (/) uses the reader for each listing or selected file. No package, pairing key, external Python or terminal is required for this browser. The app-permissions browser remains available separately.
 
-The reader returns data through an inherited file descriptor and exits. It supports directory listings and regular file reads. It exposes no privileged network port, chat grant, write operation or shell. A successful root check does not guarantee access to protected files. The separate persistent WebDAV option still requires a jailbreak service installation. Ordinary re-signing can remove the TrollStore entitlements.
+The reader returns data through an inherited file descriptor and exits. It supports directory listings and regular file reads. For a device share, it opens each requested path relative to the selected directory and returns a read descriptor over a private socket pair. The embedded service uses that descriptor for WebDAV and MCP. A successful root check does not guarantee access to protected files. The separate persistent WebDAV option still requires a jailbreak service installation. Ordinary re-signing can remove the TrollStore entitlements.
 
 Device verification should cover upgrading an existing installation, saved sessions and Keychain access, UID 0 on cold launch, /var and /private/var browsing, file sharing, denied paths and reopening after termination.
+
+
+## Sharing a device directory
+
+Authorize a saved conversation in Device MCP. Open Device filesystem (/), navigate to the intended folder and select Share this folder with WebDAV and authorized chat. Review the path before confirming. Selecting / includes sensitive device and application data accessible to the helper. The selection persists for that conversation. Revoke it in Device MCP to return to AI Files. Use canonical paths such as private/var under a root share. Symlinks, special files and hard-linked files are excluded. Directory metadata checks may still encounter app permissions.
+
+MCP request_write and authenticated WebDAV PUT under /shared/ queue one UTF-8 proposal of at most 64 KiB. HTTP 202 means pending. Open Device MCP → Pending write to inspect the destination and complete text, then approve or reject. Reopen or refresh this screen for new requests. The queue is in memory. Changing the share or stopping the service cancels it. Read the destination again to verify success. Writes use app permissions and may fail in protected directories. Replacement changes the inode and can change ownership, extended attributes and other metadata. Use this for ordinary text files.

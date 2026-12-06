@@ -208,11 +208,32 @@ private struct HelperDirectory: View {
     @State private var listing: HelperListing?
     @State private var failure = ""
     @State private var exported: URL?
+    @AppStorage("device.healthThread") private var thread = ""
+    @AppStorage("device.nativeFileGrant") private var grant = Data()
+    @State private var confirmShare = false
+    @State private var shareStatus = ""
 
     var body: some View {
         List {
             Text("/" + path.joined(separator: "/")).textSelection(.enabled)
             if !failure.isEmpty { Text(failure).foregroundColor(.red) }
+            if key == nil {
+                Button("Share this folder with WebDAV and authorized chat") { confirmShare = true }
+                    .disabled(thread.isEmpty || listing == nil)
+                    .confirmationDialog("Share /" + path.joined(separator: "/") + "?", isPresented: $confirmShare, titleVisibility: .visible) {
+                        Button("Allow reads and reviewed writes", role: .destructive) {
+                            do {
+                                let url = URL(fileURLWithPath: "/" + path.joined(separator: "/"), isDirectory: true)
+                                grant = try ContextPortFileGrant.device(url, conversation: thread)
+                                shareStatus = "Selection saved. Check Device MCP for live mount status."
+                            } catch { shareStatus = error.localizedDescription }
+                        }
+                    } message: {
+                        Text("The authorized chat and local token holders can read accessible files below this folder, including private data. Choosing / grants root-level reads across the device, including sensitive app data. Each text write requires approval in Device MCP and app write permission.")
+                    }
+                if thread.isEmpty { Text("Authorize a saved chat in Device MCP before sharing.") }
+                if !shareStatus.isEmpty { Text(shareStatus) }
+            }
             if let exported { ShareLink("Share " + exported.lastPathComponent, item: exported) }
             if let listing {
                 Text("Helper effective UID \(listing.uid)")

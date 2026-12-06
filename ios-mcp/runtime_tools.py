@@ -23,10 +23,14 @@ def stop_service():
 def invoke(source, mode, value, grants):
     global _service
     try:
-        if mode == "mount":
+        if mode in ("preview", "approve", "reject"):
             if _service is None:
                 raise RuntimeError("Device service is offline")
-            _service[0].mount(int(value), grants)
+            return {"ok": _service[0].review(mode, value, grants)}
+        if mode in ("mount", "mount_device"):
+            if _service is None:
+                raise RuntimeError("Device service is offline")
+            _service[0].mount(int(value), grants, native_reader if mode == "mount_device" else None)
             return {"ok": "Mounted"}
         if mode == "stop_service":
             stop_service()

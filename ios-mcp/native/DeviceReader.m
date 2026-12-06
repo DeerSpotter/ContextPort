@@ -1,5 +1,7 @@
 #import <Foundation/Foundation.h>
 #include <fcntl.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
 #include <errno.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -17,10 +19,13 @@ static int emit(const void *bytes, size_t length) {
     return 0;
 }
 
+#include "ScopedReader.h"
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc != 3 || argv[2][0] != '/') return EINVAL;
         if (geteuid() != 0) return EPERM;
+        if (!strcmp(argv[1], "open-scoped")) return sendScopedFile(argv[2]);
         if (!strcmp(argv[1], "list")) {
             NSString *path = [NSString stringWithUTF8String:argv[2]];
             if (!path) return EINVAL;
