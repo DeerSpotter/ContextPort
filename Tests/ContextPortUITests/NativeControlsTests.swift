@@ -29,6 +29,22 @@ final class NativeControlsTests: XCTestCase {
         }
     }
 
+    func testSharedFolderPickerDoesNotRequireProtectedReader() {
+        let app = launchApp()
+        let settings = app.buttons["contextPortSettings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 20))
+        settings.tap()
+        let permissions = app.buttons["Device Permissions"]
+        XCTAssertTrue(permissions.waitForExistence(timeout: 10))
+        permissions.tap()
+        let choose = app.buttons["Choose device folder"]
+        if !choose.isHittable { app.swipeUp() }
+        XCTAssertTrue(choose.waitForExistence(timeout: 10))
+        choose.tap()
+        XCTAssertTrue(app.staticTexts["sharedFolderName"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["chooseNativeSharedFolder"].exists)
+    }
+
     func testDevicePanelOpensClosesAndReopens() {
         let app = launchApp()
         let connect = app.buttons["contextPortConnectTest"]

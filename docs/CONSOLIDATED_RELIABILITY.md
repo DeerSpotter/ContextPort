@@ -15,3 +15,7 @@ The app-side custom tool catalog lists only locally installed Python tools whose
 ## Device panel recovery
 
 Replace the indirect Connect ribbon event and competing sheet with a directly bound native overlay, preserving the mounted chat. Add visible monitor status for authorization, WebView loading, capture results and errors. Regression fixture checks opening and closing twice. This does not establish the actual physical-device root cause or prove automatic capture works on the installed build.
+
+## Folder picker independent of protected reader
+
+The Device Permissions folder selection now uses a standard Files grant and explicit confirmation, not the bundled helper. Default Documents/AI Files and local app-container browsing remain available even when protected reader launch returns EPERM. The protected reader retains its real failure message and separate diagnostics. This is not a repair of the operating system's rejection of a privileged process, and does not grant root access. The selected folder continues to use the existing scoped MCP/WebDAV mount and local write review. Physical-device selection and access are unverified.

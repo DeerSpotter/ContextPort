@@ -2,6 +2,7 @@ import Foundation
 import CryptoKit
 import Security
 import SwiftUI
+import UniformTypeIdentifiers
 
 private struct HelperFailure: LocalizedError {
     let message: String
@@ -75,7 +76,8 @@ final class DeviceReaderStatus: ObservableObject {
 struct BundledDeviceLink: View {
     @ObservedObject private var status = DeviceReaderStatus.shared
     var body: some View {
-        NavigationLink("Device filesystem (/)") { HelperDirectory(path: [], key: nil) }
+        NavigationLink("Choose shared folder") { BundledFolderPicker() }
+        NavigationLink("Protected reader (/)") { HelperDirectory(path: [], key: nil) }
         Text(status.message).font(.footnote)
             .task { await status.verify() }
         Button("Check bundled reader again") { Task { await status.verify() } }
@@ -203,8 +205,84 @@ struct IndependentHelperView: View {
     }
 }
 
+// Standard Files selection does not require a child process or the protected
+// reader. Keep explicit helper browsing separate and show its real status.
 struct BundledFolderPicker: View {
-    var body: some View { HelperDirectory(path: [], key: nil) }
+    @AppStorage("device.healthThread") private var thread = ""
+    @AppStorage("device.nativeFileGrant") private var grant = Data()
+    @ObservedObject private var companion = CompanionSession.shared
+    @ObservedObject private var reader = DeviceReaderStatus.shared
+    @State private var picking = false
+    @State private var requestedThread = ""
+    @State private var selected: URL?
+    @State private var confirmShare = false
+    @State private var feedback = ""
+
+    var body: some View {
+        Form {
+            Section("Current shared folder") {
+                Text(ContextPortFileGrant.load(grant)?.name ?? "Documents/AI Files")
+                    .accessibilityIdentifier("sharedFolderName")
+                Text(companion.status).font(.footnote)
+                if thread.isEmpty {
+                    Text("Authorize a saved chat before changing the shared folder.")
+                }
+                Button("Choose folder in Files") {
+                    requestedThread = thread
+                    picking = true
+                }
+                .accessibilityIdentifier("chooseNativeSharedFolder")
+                .disabled(thread.isEmpty)
+                Button("Use Documents/AI Files") {
+                    grant = Data()
+                    feedback = "Default folder selected. Check live mount status above."
+                }
+                .disabled(grant.isEmpty)
+                if !feedback.isEmpty {
+                    Text(verbatim: feedback).textSelection(.enabled)
+                }
+            }
+            Section("Local filesystem") {
+                NavigationLink("Browse with app permissions") {
+                    DeviceDirectory(url: URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true))
+                }
+                Text("Files selection uses the operating system's folder permission. Only the selected folder is shared; file changes still require review.")
+            }
+            Section("Protected reader diagnostics") {
+                Text(verbatim: reader.message).font(.footnote).textSelection(.enabled)
+                Button("Check protected reader") { Task { await reader.verify() } }
+                Text("A failed protected reader does not prevent sharing a folder granted through Files. Protected access is unavailable when the OS rejects the helper.")
+            }
+        }
+        .navigationTitle("Choose Shared Folder")
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
+            do {
+                let url = try result.get()
+                guard !requestedThread.isEmpty, requestedThread == thread else {
+                    throw NativeFileError("Conversation authorization changed. Select the folder again.")
+                }
+                selected = url
+                confirmShare = true
+            } catch {
+                feedback = error.localizedDescription
+            }
+        }
+        .confirmationDialog("Share the selected folder?", isPresented: $confirmShare, titleVisibility: .visible) {
+            Button("Share selected folder") {
+                do {
+                    guard let selected, !thread.isEmpty, thread == requestedThread else {
+                        throw NativeFileError("Conversation authorization changed. Select the folder again.")
+                    }
+                    grant = try ContextPortFileGrant.select(selected, conversation: thread)
+                    feedback = "Folder permission saved. Check live mount status above."
+                } catch { feedback = error.localizedDescription }
+                selected = nil
+            }
+            Button("Cancel", role: .cancel) { selected = nil }
+        } message: {
+            Text("The authorized chat and local service clients can read accessible files in this folder. Select only files intended for sharing. Writes and deletions require local approval.")
+        }
+    }
 }
 
 private struct HelperDirectory: View {
