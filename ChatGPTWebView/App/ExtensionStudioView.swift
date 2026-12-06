@@ -306,8 +306,13 @@ struct ExtensionRunnerView: View {
                         }
                     }
                 }
-                Button("Run reviewed workflow") { confirm = true }.disabled(engine.busy || safeMode)
-                if engine.busy { ProgressView(engine.status) }
+                Button(engine.busy ? "Queue reviewed workflow" : "Run reviewed workflow") { confirm = true }
+                    .disabled(safeMode || engine.queuedCount >= 16)
+                if engine.busy {
+                    ProgressView(engine.status)
+                    Text("\(engine.queuedCount) jobs waiting").font(.caption)
+                    Button("Cancel waiting jobs", role: .destructive) { engine.cancelQueued() }.disabled(engine.queuedCount == 0)
+                }
             }
             if !output.isEmpty {
                 Section("Result") {
@@ -373,7 +378,8 @@ struct ExtensionRecoveryView: View {
     var body: some View {
         Form {
             Section("Native recovery · no extension code") {
-                Toggle("Extension safe mode", isOn: $safeMode).disabled(engine.busy)
+                Toggle("Extension safe mode", isOn: $safeMode)
+                    .onChange(of: safeMode) { enabled in if enabled { engine.cancelQueued() } }
                 Text("Safe mode blocks new trusted Python execution and uses the bundled companion after restart. It preserves installed source, state and approvals. It cannot terminate a running Python interpreter.")
                 Button("Restart companion with current safe mode") {
                     Task { await CompanionSession.shared.refresh(forceRestart: true); status = CompanionSession.shared.status }

@@ -996,6 +996,10 @@ enum ChatHealth {
     function sendSemantic(button) {
       if (!button || button.tagName !== 'BUTTON' ||
           button.closest('[data-dictation-button],[data-dictation-recording-controls],[data-message-author-role],[data-turn-key]')) return false;
+      const custom = activeRules().conversationMarkers || {};
+      if (activeRules().conversationMode === 'custom' &&
+          /^data-[a-z0-9][a-z0-9-]{0,78}$/.test(custom.root || '') &&
+          button.closest('[' + custom.root + ']')) return false;
       const label = button.getAttribute('aria-label') || '';
       if (['Copy','Read aloud','Share','More actions','Scroll to bottom','Add files and more','Expand','Select ChatGPT model','Dictate','Start Voice','Stop'].includes(label)) return false;
       return ['Send','Send prompt','Send message'].includes(label) ||

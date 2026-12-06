@@ -195,13 +195,15 @@ final class CustomToolRegistry: ObservableObject {
             defer { busy = false }
             if item.tool.hasSuffix(".cpx") {
                 let package = try validatedPackage(item)
-                let value = try await ExtensionEngine.shared.run(package, input: item.input, requestID: item.id)
+                let value = try await ExtensionEngine.shared.run(package, input: item.input, requestID: item.id,
+                    beforeRun: { try self.validatePending(item) })
                 guard pending == item else { return }
                 try validatePending(item)
                 output = value
             } else {
                 let code = try validatedSource(item)
-                let value = try await ExtensionEngine.shared.runLegacy(code, input: item.input, requestID: item.id)
+                let value = try await ExtensionEngine.shared.runLegacy(code, input: item.input, requestID: item.id,
+                    beforeRun: { try self.validatePending(item) })
                 guard pending == item else { return }
                 try validatePending(item)
                 output = value

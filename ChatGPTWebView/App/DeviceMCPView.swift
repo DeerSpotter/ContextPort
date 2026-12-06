@@ -880,7 +880,14 @@ final class PendingWriteReview: ObservableObject {
                         self.proposal = nil
                         self.status = error + " Refresh the queue. If empty, request the change again."
                         self.outcome = Outcome(ticket: ticket, state: "failed", detail: error)
-                    } else { self.status = error }
+                    } else {
+                        self.status = error
+                        // A failed initial preview must not strand the watcher
+                        // indefinitely. No file change has been approved here.
+                        if action == "preview", let expected = self.expectedTicket {
+                            self.outcome = Outcome(ticket: expected, state: "failed", detail: error)
+                        }
+                    }
                     return
                 }
                 guard let value = response["ok"], !value.isEmpty else {
