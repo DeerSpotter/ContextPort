@@ -10,11 +10,16 @@ struct ProviderRulesView: View {
     var body: some View {
         Form {
             Section("ChatGPT Send configuration") {
-                Text("Leave both identifiers empty to use the bundled Send selectors. A custom identifier replaces the default selector. Only the exact matching result draft in the authorized conversation may be submitted.")
+                Text("Leave all identities empty to use bundled Send selectors. A custom identity replaces the default selector. Calibrate a live control in Connect & Test. Only the exact matching result draft in the authorized conversation may be submitted.")
                 TextField("Send button data-testid", text: $draft.sendTestID)
                     .autocorrectionDisabled().textInputAutocapitalization(.never)
                 TextField("Send button id", text: $draft.sendButtonID)
                     .autocorrectionDisabled().textInputAutocapitalization(.never)
+                TextField("Exact Send accessibility label", text: Binding(
+                    get: { draft.sendAriaLabel ?? "" }, set: { draft.sendAriaLabel = $0.isEmpty ? nil : $0 }))
+                    .autocorrectionDisabled()
+                Toggle("Allow exact control near composer", isOn: Binding(
+                    get: { draft.allowNearbySend == true }, set: { draft.allowNearbySend = $0 }))
                 Stepper("Minimum button size: \(draft.minimumSize)", value: $draft.minimumSize, in: 8...40)
                 Stepper("Readiness wait: \(draft.waitSeconds) s", value: $draft.waitSeconds, in: 2...30)
                 Button("Validate and replace configuration") { confirming = true }

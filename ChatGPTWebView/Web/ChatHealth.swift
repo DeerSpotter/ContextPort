@@ -619,18 +619,39 @@ enum ChatHealth {
         s.display !== 'none' && s.pointerEvents !== 'none' &&
         !el.closest('[aria-hidden="true"],[inert]');
     }
+    function composerScopes(editor) {
+      return [editor?.closest('form'), editor?.closest('#composer-background'),
+        editor?.closest('[data-testid="composer"]')].filter(Boolean);
+    }
+    function nearComposer(editor, button) {
+      if (!editor || !button || !button.isConnected) return false;
+      const e = editor.getBoundingClientRect(), b = button.getBoundingClientRect();
+      return b.width > 0 && b.height > 0 &&
+        b.right >= e.left - 120 && b.left <= e.right + 120 &&
+        b.bottom >= e.top - 100 && b.top <= e.bottom + 120 &&
+        b.right > 0 && b.bottom > 0 && b.left < window.innerWidth && b.top < window.innerHeight;
+    }
     function findSendButton(editor) {
       const defaults = '[data-testid="send-button"],#composer-submit-button[aria-label*="Send"],button[aria-label="Send prompt"],button[aria-label="Send message"]';
       const rules = typeof providerRules !== 'undefined' ? providerRules : {};
       const simple = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value);
-      const selector = simple(rules.sendTestID) ? 'button[data-testid="' + rules.sendTestID + '"]' :
-        simple(rules.sendButtonID) ? 'button[id="' + rules.sendButtonID + '"]' : defaults;
-      const scopes = [editor?.closest('form'), editor?.closest('#composer-background'),
-        editor?.closest('[data-testid="composer"]')].filter(Boolean);
-      const candidates = new Set();
+      const exact = simple(rules.sendTestID) ? ['data-testid',rules.sendTestID] :
+        simple(rules.sendButtonID) ? ['id',rules.sendButtonID] :
+        typeof rules.sendAriaLabel === 'string' && rules.sendAriaLabel.length > 0 ?
+          ['aria-label',rules.sendAriaLabel] : null;
+      const scopes = composerScopes(editor), candidates = new Set();
+      const consider = button => {
+        if (exact && (button.tagName !== 'BUTTON' || button.getAttribute(exact[0]) !== exact[1])) return;
+        if (sendControlVisible(button)) candidates.add(button);
+      };
       for (const scope of scopes) {
-        for (const button of scope.querySelectorAll(selector)) {
-          if (sendControlVisible(button)) candidates.add(button);
+        for (const button of scope.querySelectorAll(exact ? 'button' : defaults)) consider(button);
+      }
+      // An explicitly calibrated exact identity may live beside, not within,
+      // the composer form. Never expand the default selector globally.
+      if (exact && rules.allowNearbySend === true && scopes.length) {
+        for (const button of document.querySelectorAll('button')) {
+          if (nearComposer(editor, button)) consider(button);
         }
       }
       return candidates.size === 1 ? candidates.values().next().value : null;
@@ -656,6 +677,29 @@ enum ChatHealth {
       return editorText(editor) === report.trim();
     }
     """#
+    // Read-only DOM metadata. No draft text, message bodies, clicks or input.
+    static let sendCalibration = composerHelpers + """
+    if (location.origin !== 'https://chatgpt.com' || location.href !== expectedURL)
+      return JSON.stringify({status:'Conversation changed.',candidates:[],selectedCount:0});
+    const editor = findEditor(), scopes = composerScopes(editor);
+    if (!editor || !scopes.length)
+      return JSON.stringify({status:'Composer or composer scope not found.',candidates:[],selectedCount:0});
+    const found = findSendButton(editor);
+    const candidates = [];
+    for (const button of document.querySelectorAll('button')) {
+      const inScope = scopes.some(scope => scope.contains(button));
+      if (!inScope && !nearComposer(editor, button)) continue;
+      const r = button.getBoundingClientRect(), s = getComputedStyle(button);
+      if (r.width <= 0 || r.height <= 0 || s.display === 'none' || s.visibility === 'hidden') continue;
+      const field = name => (button.getAttribute(name) || '').slice(0,80);
+      candidates.push({testID:field('data-testid'),buttonID:field('id'),ariaLabel:field('aria-label'),
+        width:Math.round(r.width),height:Math.round(r.height),inScope,
+        visible:sendControlVisible(button),enabled:buttonReady(button),matched:found === button});
+      if (candidates.length >= 60) break;
+    }
+    return JSON.stringify({status:found ? 'Unique configured control found.' :
+      'No unique configured control. Select the real Send button.',candidates,selectedCount:found ? 1 : 0});
+    """
     static let composerProbe = composerHelpers + """
     
     const editor = findEditor();

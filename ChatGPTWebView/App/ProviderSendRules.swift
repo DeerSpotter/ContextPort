@@ -7,20 +7,27 @@ struct ProviderSendRules: Codable, Equatable {
     var sendButtonID = ""
     var minimumSize = 12
     var waitSeconds = 12
+    // Optional fields preserve decoding of build 559 configurations.
+    var sendAriaLabel: String? = nil
+    var allowNearbySend: Bool? = nil
 
     func validate() throws {
         let valid = { (s: String) in s.isEmpty || s.range(of: #"^[A-Za-z0-9_-]{1,80}$"#, options: .regularExpression) != nil }
-        guard valid(sendTestID), valid(sendButtonID),
-              sendTestID.isEmpty || sendButtonID.isEmpty,
+        let label = sendAriaLabel ?? ""
+        let labelValid = label.isEmpty || (label.utf8.count <= 80 && label.rangeOfCharacter(from: .controlCharacters) == nil)
+        let count = [sendTestID, sendButtonID, label].filter { !$0.isEmpty }.count
+        guard valid(sendTestID), valid(sendButtonID), labelValid, count <= 1,
+              allowNearbySend != true || count == 1,
               (8...40).contains(minimumSize), (2...30).contains(waitSeconds) else {
             throw NSError(domain: "ContextPort.ProviderRules", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "Specify at most one simple Send button ID or test ID, size 8–40, wait 2–30 seconds."
+                NSLocalizedDescriptionKey: "Specify one exact Send identity at most (ID, test ID or accessibility label), size 8–40, wait 2–30 seconds. Nearby matching requires an exact identity."
             ])
         }
     }
 
     var javascriptArguments: [String: Any] {
-        ["sendTestID": sendTestID, "sendButtonID": sendButtonID, "minimumSize": minimumSize]
+        ["sendTestID": sendTestID, "sendButtonID": sendButtonID, "minimumSize": minimumSize,
+         "sendAriaLabel": sendAriaLabel ?? "", "allowNearbySend": allowNearbySend == true]
     }
 }
 

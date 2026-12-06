@@ -19,6 +19,15 @@ do {
     try store.replace(ProviderSendRules(sendTestID: "a;bad"), at: url)
     fatalError("accepted arbitrary selector")
 } catch {}
+let legacy = Data(#"{"sendTestID":"","sendButtonID":"","minimumSize":12,"waitSeconds":12}"#.utf8)
+let decoded = try JSONDecoder().decode(ProviderSendRules.self, from: legacy)
+precondition(decoded == ProviderSendRules())
+do {
+    try ProviderSendRules(allowNearbySend: true).validate()
+    fatalError("accepted nearby matching without identity")
+} catch {}
+let label = ProviderSendRules(sendAriaLabel: "Send prompt", allowNearbySend: true)
+try label.validate()
 let after = try ProviderRuleStore.load(from: url)
 precondition(after.active == replacement)
 try store.replace(loaded.previous!, at: url)

@@ -133,6 +133,12 @@ struct AIChatTabView: View {
                             }.disabled(deviceBusy || provider.id != .chatGPT)
                             Text("Temporary chats support the manual diagnostic report below. Authorizing a saved chat enables reads from Documents/AI Files or your selected folder and lets you use Insert AI Starter Prompt from the chat menu.")
                         }
+                        Section("Automatic Send") {
+                            NavigationLink("Calibrate Send button") {
+                                SendCalibrationView(web: webViewStore.webView, profile: activeSessionID)
+                            }.disabled(provider.id != .chatGPT)
+                            Text("Inspect the live composer and choose its exact Send control without changing the current draft.")
+                        }
                         Section("Command monitor") {
                             Text(verbatim: monitorStatus)
                                 .font(.footnote).textSelection(.enabled)
