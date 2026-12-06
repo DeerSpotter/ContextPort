@@ -20,6 +20,75 @@ def stop_service():
     _service = None
 
 
+def run_entry(entry, value, watched_mode, request_id):
+    # An explicit second parameter named progress opts into the watcher
+    # API. Legacy main(text) and other existing signatures are unchanged.
+    import inspect
+    import time
+    parameters = list(inspect.signature(entry).parameters.values())
+    watched = len(parameters) >= 2 and parameters[1].name == "progress" and parameters[1].kind in (
+        inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    last_event = 0.0
+    def progress(message):
+        nonlocal last_event
+        if not isinstance(message, str) or not message or len(message.encode()) > 240 or "\0" in message:
+            raise ValueError("Progress must be nonempty text up to 240 bytes")
+        now = time.monotonic()
+        if watched_mode and now - last_event >= 0.25:
+            callback = globals().get("native_progress")
+            if callback is not None:
+                callback(request_id, message)
+            last_event = now
+    result = entry(value, progress) if watched else entry(value)
+    if not isinstance(result, str):
+        raise TypeError("main(text) must return text")
+    if len(result.encode()) > 65536 or "\0" in result:
+        raise ValueError("Return up to 64 KB of text without NUL characters")
+    return result
+
+
+def run_package(source, value, args):
+    """Load an explicitly trusted package into a private import namespace."""
+    import importlib.util
+    import json
+    import pathlib
+    import re
+    import sys
+    import tempfile
+    import uuid
+
+    config = json.loads(args)
+    modules = config["modules"]
+    request_id = config["request_id"]
+    if not isinstance(modules, dict) or len(modules) > 16:
+        raise ValueError("Invalid module bundle")
+    name = "_contextport_extension_" + uuid.uuid4().hex
+    with tempfile.TemporaryDirectory(prefix="contextport-extension-") as root:
+        folder = pathlib.Path(root)
+        for module, code in modules.items():
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", module) or module in ("main", "__init__"):
+                raise ValueError("Invalid dependency module name")
+            if not isinstance(code, str) or len(code.encode()) > 131072:
+                raise ValueError("Invalid module source")
+            compile(code, module + ".py", "exec", dont_inherit=True)
+            (folder / (module + ".py")).write_text(code, encoding="utf-8")
+        entry_path = folder / "__init__.py"
+        entry_path.write_text(source, encoding="utf-8")
+        spec = importlib.util.spec_from_file_location(name, entry_path, submodule_search_locations=[root])
+        if spec is None or spec.loader is None:
+            raise RuntimeError("Unable to create package import specification")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        try:
+            spec.loader.exec_module(module)
+            return run_entry(module.main, value, True, request_id)
+        finally:
+            # Remove only this job's namespace, never other loaded modules.
+            for key in list(sys.modules):
+                if key == name or key.startswith(name + "."):
+                    del sys.modules[key]
+
+
 def invoke(source, mode, value, grants):
     global _service
     try:
@@ -35,6 +104,11 @@ def invoke(source, mode, value, grants):
         if mode == "stop_service":
             stop_service()
             return {"ok": "Stopped"}
+        if mode == "check_module":
+            compile(source, "<ContextPort dependency>", "exec", dont_inherit=True)
+            return {"ok": "Validated"}
+        if mode == "run_package":
+            return {"ok": run_package(source, value, grants)}
         tree = ast.parse(source, filename="<ContextPort tool>")
         entry = "start_embedded" if mode.endswith("service") else "main"
         if not any(isinstance(node, ast.FunctionDef) and node.name == entry
@@ -52,29 +126,6 @@ def invoke(source, mode, value, grants):
                 raise RuntimeError("Service extension must return (server, thread); quit the app before restarting a legacy extension")
             _service = handle
             return {"ok": "Started"}
-        # An explicit second parameter named progress opts into the watcher
-        # API. Legacy main(text) and other existing signatures are unchanged.
-        import inspect
-        import time
-        parameters = list(inspect.signature(scope[entry]).parameters.values())
-        watched = len(parameters) >= 2 and parameters[1].name == "progress" and parameters[1].kind in (
-            inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-        last_event = 0.0
-        def progress(message):
-            nonlocal last_event
-            if not isinstance(message, str) or not message or len(message.encode()) > 240 or "\0" in message:
-                raise ValueError("Progress must be nonempty text up to 240 bytes")
-            now = time.monotonic()
-            if mode == "run_watched" and now - last_event >= 0.25:
-                callback = globals().get("native_progress")
-                if callback is not None:
-                    callback(grants, message)
-                last_event = now
-        result = scope[entry](value, progress) if watched else scope[entry](value)
-        if not isinstance(result, str):
-            raise TypeError("main(text) must return text")
-        if len(result.encode()) > 65536 or "\0" in result:
-            raise ValueError("Return up to 64 KB of text without NUL characters")
-        return {"ok": result}
+        return {"ok": run_entry(scope[entry], value, mode == "run_watched", grants)}
     except BaseException as exc:
         return {"error": "".join(traceback.format_exception_only(type(exc), exc))}
