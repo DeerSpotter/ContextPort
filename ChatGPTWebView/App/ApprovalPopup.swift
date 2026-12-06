@@ -170,10 +170,8 @@ struct ApprovalPopupHost: View {
                 Text(verbatim: request.text).textSelection(.enabled)
                 Text(request.operation == "storage_scan" ? (request.stage == "release" ? "Approve only if you want to send the displayed file paths and sizes to this chat provider." : "This scans metadata only with app permissions. A separate approval is required to send results.") : "Your decision is returned to this chat only. It does not run a tool, release data or change device permissions.").font(.caption)
                 HStack {
-                    Button("Reject", role: .destructive) { general.decide(request, approved: false) }
-                        .buttonStyle(.bordered)
-                    Button("Approve") { general.decide(request, approved: true) }
-                        .buttonStyle(.borderedProminent)
+                    approvalButton("Reject", destructive: true) { general.decide(request, approved: false) }
+                    approvalButton("Approve", primary: true) { general.decide(request, approved: true) }
                 }
             }
         case .agent(let task):
@@ -192,14 +190,14 @@ struct ApprovalPopupHost: View {
                     Text("Exact prompt to send")
                     Text(verbatim: task.prompt).textSelection(.enabled)
                     if agents.available(agent) {
-                        Button("Approve new task conversation") {
+                        approvalButton("Approve new task conversation", primary: true) {
                             attempt(task) { try agents.approveAutomatic(task.id, agent: agent) }
-                        }.buttonStyle(.borderedProminent)
+                        }
                         if let target = agent.boundThread {
                             Text("Optional existing conversation: " + target).font(.caption).textSelection(.enabled)
-                            Button("Approve resume existing conversation") {
+                            approvalButton("Approve resume existing conversation") {
                                 attempt(task) { try agents.approveAutomatic(task.id, agent: agent, resumeExisting: true) }
-                            }.buttonStyle(.bordered)
+                            }
                         }
                     } else {
                         Text("Agent unavailable. Review its enrolled provider profile.").font(.caption)
@@ -207,17 +205,38 @@ struct ApprovalPopupHost: View {
                 } else if task.phase == .completed {
                     Text(task.evidence ?? "Unverified result").font(.caption)
                     Text(verbatim: task.result ?? "").textSelection(.enabled)
-                    Button("Release result to this chat") {
+                    approvalButton("Release result to this chat", primary: true) {
                         attempt(task) { try agents.release(task.id) }
-                    }.buttonStyle(.borderedProminent)
+                    }
                 }
-                Button(task.phase == .completed ? "Reject result" : "Reject delegation", role: .destructive) {
+                approvalButton(task.phase == .completed ? "Reject result" : "Reject delegation", destructive: true) {
                     attempt(task) { try agents.cancel(task.id) }
-                }.buttonStyle(.bordered)
+                }
             } else {
                 Text("Agent enrollment unavailable.")
             }
         }
+    }
+
+    // Render action labels ourselves rather than rely on the OS bordered
+    // button renderer. System text, no icon font, localization key or glyph-only
+    // action; the exact same string is exposed to VoiceOver.
+    private func approvalButton(_ label: String, primary: Bool = false, destructive: Bool = false,
+                                action: @escaping () -> Void) -> some View {
+        Button(role: destructive ? .destructive : nil, action: action) {
+            Text(verbatim: label)
+                .font(.system(.body, design: .default).weight(.semibold))
+                .foregroundColor(primary ? .white : destructive ? .red : .primary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .padding(.horizontal, 8)
+                .background(primary ? Color.accentColor : Color.secondary.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: label))
     }
 
     private func attempt(_ task: AgentDelegation, work: () throws -> Void) {
