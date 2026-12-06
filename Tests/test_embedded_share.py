@@ -89,6 +89,25 @@ class EmbeddedShare(unittest.TestCase):
             (folder / "new.txt").write_text("changed independently")
             self.assertIn("error", review("approve", ticket))
             self.assertEqual(review("reject", ticket)["ok"], "Rejected")
+            backups = Path(tmp) / "backups"
+            backups.mkdir()
+            tool("request_delete", "escape", fail=True)
+            tool("request_delete", "../grants.json", fail=True)
+            tool("request_delete", "missing", fail=True)
+            ticket = tool("request_delete", "new.txt")["id"]
+            self.assertTrue(json.loads(review("preview")["ok"])["deleting"])
+            self.assertIn("error", review("approve", ticket))
+            self.assertTrue((folder / "new.txt").exists())
+            self.assertEqual(review("reject", ticket)["ok"], "Rejected")
+            ticket = tool("request_delete", "new.txt")["id"]
+            (folder / "new.txt").write_text("changed after deletion request")
+            self.assertIn("error", runtime_tools.invoke(str(backups), "approve", ticket, "first"))
+            self.assertTrue((folder / "new.txt").exists())
+            review("reject", ticket)
+            ticket = tool("request_delete", "new.txt")["id"]
+            self.assertIn("Deleted", runtime_tools.invoke(str(backups), "approve", ticket, "first")["ok"])
+            self.assertFalse((folder / "new.txt").exists())
+            self.assertEqual([p.read_text() for p in backups.iterdir()], ["changed after deletion request"])
             ticket = tool("request_write", "revoked.txt", text="never saved")["id"]
             mount("second")
             self.assertEqual(review("approve", ticket)["ok"], "{}")

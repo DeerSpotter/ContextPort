@@ -26,7 +26,7 @@ def invoke(source, mode, value, grants):
         if mode in ("preview", "approve", "reject"):
             if _service is None:
                 raise RuntimeError("Device service is offline")
-            return {"ok": _service[0].review(mode, value, grants)}
+            return {"ok": _service[0].review(mode, value, grants, source or None)}
         if mode in ("mount", "mount_device"):
             if _service is None:
                 raise RuntimeError("Device service is offline")

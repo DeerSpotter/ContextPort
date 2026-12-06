@@ -5,6 +5,9 @@ func turn(_ content: String, role: String = "assistant", complete: Bool = true, 
 }
 let cases: [(String, ChatGPTLatestTurn, Bool)] = [
     ("valid command", turn(command), true),
+    ("reviewed text write", turn(#"[[CP_REQUEST]]{"id":"w1","workspace":"contextport","operation":"request_write","params":{"path":"a.txt","text":"new"}}[[/CP_REQUEST]]"#), true),
+    ("reviewed deletion", turn(#"[[CP_REQUEST]]{"id":"d1","workspace":"contextport","operation":"request_delete","params":{"path":"a.txt"}}[[/CP_REQUEST]]"#), true),
+    ("cannot approve in chat", turn(command.replacingOccurrences(of: "diagnostics", with: "approve")), false),
     ("DIL wrapper", turn("<escape>" + command + "</escape>"), true),
     ("fenced command", turn(command + "\n" + String(repeating: Character(UnicodeScalar(96)!), count: 3)), true),
     ("user role", turn(command, role: "user"), false),

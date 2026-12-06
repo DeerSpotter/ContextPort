@@ -148,7 +148,7 @@ class DeviceServer(HTTPServer):
             if previous is not None:
                 os.close(previous)
 
-    def propose(self, path, text, scope=None):
+    def propose(self, path, text, scope=None, *, deleting=False):
         import secrets
         if not isinstance(path, str) or not isinstance(text, str) or len(text.encode()) > 65536 or "\0" in text:
             raise ValueError("Expected a relative path and up to 64 KiB of UTF-8 text")
@@ -159,14 +159,16 @@ class DeviceServer(HTTPServer):
             if self.shared is None or (scope is not None and scope != self.scope):
                 raise PermissionError("Shared folder changed")
             if self.pending:
-                raise ValueError("Review the pending write in Device MCP first")
+                raise ValueError("Review the pending file change in Device Permissions first")
             parent = relative_open(self.shared, parts[:-1])
             try:
                 original = self.identity(parent, parts[-1])
             finally:
                 os.close(parent)
+            if deleting and original is None:
+                raise FileNotFoundError("No file to delete")
             ticket = secrets.token_hex(16)
-            self.pending = dict(id=ticket, path=path, text=text, replacing=original is not None,
+            self.pending = dict(id=ticket, path=path, text=text, deleting=deleting, replacing=original is not None,
                                 original=original, scope=self.scope)
             return dict(status="pending_device_approval", id=ticket, path=path)
 
@@ -180,7 +182,7 @@ class DeviceServer(HTTPServer):
             raise PermissionError("Only regular single-link files may be replaced")
         return (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_mode)
 
-    def review(self, action, ticket, scope):
+    def review(self, action, ticket, scope, backup_folder=None):
         import secrets
         with self.lock:
             item = self.pending
@@ -189,7 +191,7 @@ class DeviceServer(HTTPServer):
             if scope != self.scope or item["scope"] != scope:
                 raise PermissionError("The active share changed")
             if action == "preview":
-                return json.dumps({k: item[k] for k in ("id", "path", "text", "replacing")})
+                return json.dumps({k: item[k] for k in ("id", "path", "text", "replacing", "deleting")})
             if ticket != item["id"] or action not in ("approve", "reject"):
                 raise PermissionError("Review the current request again")
             if action == "reject":
@@ -201,6 +203,28 @@ class DeviceServer(HTTPServer):
             temp = ".contextport-" + secrets.token_hex(16)
             created = False
             try:
+                if item["deleting"]:
+                    if not backup_folder:
+                        raise PermissionError("Local backup destination required")
+                    if self.identity(parent, name) != item["original"]:
+                        raise PermissionError("File changed since review")
+                    import shutil
+                    backup = os.path.join(backup_folder, secrets.token_hex(16) + "-" + name)
+                    source = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                    with os.fdopen(source, "rb") as original:
+                        info = os.fstat(source)
+                        if (info.st_dev, info.st_ino) != item["original"][:2]:
+                            raise PermissionError("File changed before backup")
+                        out = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                        with os.fdopen(out, "wb") as saved:
+                            shutil.copyfileobj(original, saved)
+                            saved.flush()
+                            os.fsync(saved.fileno())
+                    if self.identity(parent, name) != item["original"]:
+                        raise PermissionError("File changed during backup")
+                    os.unlink(name, dir_fd=parent)
+                    self.pending = None
+                    return "Deleted " + item["path"] + ". Backup saved as " + os.path.basename(backup)
                 fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
                 created = True
                 with os.fdopen(fd, "wb") as out:
@@ -303,6 +327,11 @@ SHARED_TOOLS = [
 SHARED_TOOLS.append(dict(name="request_write", description="Queue a UTF-8 file for local review. Pending is not saved.",
     inputSchema=dict(type="object", required=["path", "text"], additionalProperties=False,
                      properties={key: dict(type="string") for key in ("path", "text", "scope")})))
+
+
+SHARED_TOOLS.append(dict(name="request_delete", description="Propose deletion of one regular file for local approval.",
+    inputSchema=dict(type="object", required=["path"], additionalProperties=False,
+                     properties={key: dict(type="string") for key in ("path", "scope")})))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -510,7 +539,10 @@ class Handler(BaseHTTPRequestHandler):
         elif method == "tools/call":
             try:
                 params = request["params"]
-                if params["name"] == "request_write":
+                if params["name"] == "request_delete":
+                    args = params["arguments"]
+                    answer = json.dumps(self.server.propose(args["path"], "", args.get("scope"), deleting=True))
+                elif params["name"] == "request_write":
                     args = params["arguments"]
                     answer = json.dumps(self.server.propose(args["path"], args["text"], args.get("scope")))
                 elif params["name"] in ("list_files", "read_chunk"):

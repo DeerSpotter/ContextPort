@@ -3,6 +3,65 @@ import SwiftUI
 import UniformTypeIdentifiers
 import CryptoKit
 
+enum AIFilePermissions {
+    static let operations = ["list_files", "read_file", "request_write", "request_delete"]
+
+    static func allows(_ operation: String, defaults: UserDefaults = .standard) -> Bool {
+        if operation == "diagnostics" { return true }
+        func enabled(_ key: String, _ fallback: Bool) -> Bool {
+            (defaults.object(forKey: key) as? Bool) ?? fallback
+        }
+        guard enabled("device.ai.enabled", true) else { return false }
+        switch operation {
+        case "list_files": return enabled("device.ai.list", true)
+        case "read_file": return enabled("device.ai.read", true)
+        case "request_write": return enabled("device.ai.write", false)
+        case "request_delete": return enabled("device.ai.delete", false) && enabled("device.delete", true)
+        default: return false
+        }
+    }
+}
+
+struct AIFilePermissionControls: View {
+    @AppStorage("device.ai.enabled") private var enabled = true
+    @AppStorage("device.ai.list") private var list = true
+    @AppStorage("device.ai.read") private var read = true
+    @AppStorage("device.ai.write") private var write = false
+    @AppStorage("device.ai.delete") private var delete = false
+    @AppStorage("device.nativeFileGrant") private var grant = Data()
+    @AppStorage("device.healthThread") private var thread = ""
+
+    var body: some View {
+        Section("AI file permissions") {
+            Toggle("Allow file requests from the authorized chat", isOn: $enabled)
+            Group {
+                Toggle("List folders", isOn: $list)
+                Toggle("Read files", isOn: $read)
+                Toggle("Request text creation or replacement", isOn: $write)
+                Toggle("Request single-file deletion", isOn: $delete)
+            }.disabled(!enabled)
+            Text(thread.isEmpty ? "No saved chat authorized." : "Authorized chat " + String(thread.split(separator: "|").last ?? ""))
+            if thread.isEmpty {
+                Button("Authorize current saved chat") {
+                    NotificationCenter.default.post(name: ChatHealth.authorize, object: nil)
+                }
+            } else {
+                Button("Revoke chat and reset shared folder", role: .destructive) {
+                    grant = Data()
+                    thread = ""
+                }
+            }
+            Text("Shared folder " + (ContextPortFileGrant.load(grant)?.name ?? "Documents/AI Files"))
+            Text("Chat reads return file contents to the provider. Each change needs your approval below and uses app write permissions. Replacement and deletion also require their individual device switches. Local WebDAV and MCP token holders retain read access until you revoke the folder or stop the service.")
+            NavigationLink("Review pending file change") { PendingWriteView() }
+            NavigationLink("Choose device folder") { BundledFolderPicker() }
+            if !grant.isEmpty {
+                Button("Return to AI Files", role: .destructive) { grant = Data() }
+            }
+        }
+    }
+}
+
 // These preferences govern native actions. Imported Python shares the app process.
 struct DevicePermissions: View {
     @AppStorage("device.install") private var install = true
@@ -21,6 +80,7 @@ struct DevicePermissions: View {
 
     var body: some View {
         Form {
+            AIFilePermissionControls()
             Section("Ask before each action") {
                 Toggle("Open packages in an installer", isOn: $install)
                 Toggle("Replace individual files", isOn: $replace)
@@ -117,7 +177,7 @@ struct DevicePermissions: View {
     }
 }
 
-private enum DeviceFiles {
+enum DeviceFiles {
     static let fm = FileManager.default
     static func backups() throws -> URL {
         let base = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
@@ -148,6 +208,10 @@ private enum DeviceFiles {
     }
 
     static func change(_ path: String, _ source: URL?, _ digest: String) throws -> String {
+        let permission = source == nil ? "device.delete" : "device.replace"
+        guard (UserDefaults.standard.object(forKey: permission) as? Bool) ?? true else {
+            throw NativeFileError("This operation is disabled in Device Permissions.")
+        }
         let canonical = path.hasPrefix("/var/") ? "/private" + path : path
         let url = URL(fileURLWithPath: canonical)
         let info = try fm.attributesOfItem(atPath: canonical)
@@ -194,6 +258,93 @@ private struct DeviceBackupList: View {
                 files = try FileManager.default.contentsOfDirectory(at: DeviceFiles.backups(),
                     includingPropertiesForKeys: nil)
             } catch { self.error = error.localizedDescription }
+        }
+    }
+}
+
+struct LocalFileEditor: View {
+    let path: String
+    @AppStorage("device.replace") private var replace = true
+    @AppStorage("device.delete") private var delete = true
+    @AppStorage("device.lastBackup") private var backup = ""
+    @State private var contents = ""
+    @State private var originalHash: String?
+    @State private var status = ""
+    @State private var deleting = false
+    @State private var confirming = false
+    @State private var busy = false
+    @State private var removed = false
+
+    var body: some View {
+        Form {
+            Text(verbatim: path).textSelection(.enabled)
+            Text("Local changes use app permissions. A backup is saved before replacement or deletion.")
+            if originalHash != nil {
+                TextEditor(text: $contents)
+                    .font(.system(.body, design: .monospaced))
+                    .frame(minHeight: 240)
+                    .disabled(!replace || removed)
+                Button("Review replacement") { deleting = false; confirming = true }
+                    .disabled(!replace || removed)
+            }
+            Button("Review deletion", role: .destructive) { deleting = true; confirming = true }
+                .disabled(!delete || removed)
+            if !status.isEmpty { Text(verbatim: status) }
+        }
+        .disabled(busy)
+        .navigationTitle("Manage file")
+        .task {
+            guard originalHash == nil, !removed else { return }
+            do {
+                let result = try await Task.detached { () throws -> (String, String) in
+                    let url = URL(fileURLWithPath: path)
+                    let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+                    guard info.isRegularFile == true, info.isSymbolicLink != true,
+                          let size = info.fileSize, size <= 1_048_576 else {
+                        throw NativeFileError("Editing supports regular UTF-8 files up to 1 MiB.")
+                    }
+                    let bytes = try Data(contentsOf: url)
+                    guard !bytes.contains(0), let text = String(data: bytes, encoding: .utf8) else {
+                        throw NativeFileError("This file is not UTF-8 text.")
+                    }
+                    return (text, SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined())
+                }.value
+                contents = result.0
+                originalHash = result.1
+            } catch { status = error.localizedDescription }
+        }
+        .confirmationDialog(deleting ? "Delete this file?" : "Replace this file?", isPresented: $confirming, titleVisibility: .visible) {
+            Button(deleting ? "Back up and delete" : "Back up and replace", role: .destructive) { apply() }
+        } message: { Text(verbatim: path) }
+    }
+
+    private func apply() {
+        guard !busy, !removed, (deleting ? delete : replace) else { return }
+        busy = true
+        let target = path
+        let removing = deleting
+        let expected = originalHash
+        let bytes = Data(contents.utf8)
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let result = try await Task.detached { () throws -> (String, String?) in
+                    if let expected, try DeviceFiles.hash(URL(fileURLWithPath: target)) != expected {
+                        throw NativeFileError("File changed. Reopen it before continuing.")
+                    }
+                    if removing { return (try DeviceFiles.change(target, nil, ""), nil) }
+                    guard expected != nil, bytes.count <= 1_048_576 else { throw NativeFileError("Invalid edit size.") }
+                    let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                    try bytes.write(to: temp, options: .atomic)
+                    defer { try? FileManager.default.removeItem(at: temp) }
+                    let hash = try DeviceFiles.hash(temp)
+                    return (try DeviceFiles.change(target, temp, hash), hash)
+                }.value
+                backup = result.0
+                originalHash = result.1
+                removed = removing
+                status = removing ? "Deleted. Backup saved." : "Saved. Backup retained."
+            } catch { status = error.localizedDescription }
         }
     }
 }

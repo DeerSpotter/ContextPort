@@ -202,6 +202,10 @@ struct IndependentHelperView: View {
     }
 }
 
+struct BundledFolderPicker: View {
+    var body: some View { HelperDirectory(path: [], key: nil) }
+}
+
 private struct HelperDirectory: View {
     let path: [String]
     let key: String?
@@ -210,6 +214,8 @@ private struct HelperDirectory: View {
     @State private var exported: URL?
     @AppStorage("device.healthThread") private var thread = ""
     @AppStorage("device.nativeFileGrant") private var grant = Data()
+    @State private var managedFile: ManagedFile?
+    private struct ManagedFile: Identifiable { let id: String }
     @State private var confirmShare = false
     @State private var shareStatus = ""
 
@@ -237,6 +243,7 @@ private struct HelperDirectory: View {
             if let exported { ShareLink("Share " + exported.lastPathComponent, item: exported) }
             if let listing {
                 Text("Helper effective UID \(listing.uid)")
+                if key == nil { Text("Hold a file to edit or delete it locally.").font(.footnote) }
                 ForEach(listing.items, id: \.name) { item in
                     if item.directory {
                         NavigationLink {
@@ -256,8 +263,21 @@ private struct HelperDirectory: View {
                                 } catch { failure = error.localizedDescription }
                             }
                         }
+                        .contextMenu {
+                            if key == nil {
+                                Button("Edit or delete locally") {
+                                    managedFile = ManagedFile(id: "/" + (path + [item.name]).joined(separator: "/"))
+                                }
+                            }
+                        }
                     }
                 }
+            }
+        }
+        .sheet(item: $managedFile, onDismiss: { Task { await reload() } }) { file in
+            NavigationStack {
+                LocalFileEditor(path: file.id)
+                    .toolbar { Button("Done") { managedFile = nil } }
             }
         }
         .navigationTitle(path.last ?? "/")

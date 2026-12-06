@@ -118,7 +118,8 @@ struct DeviceMCPView: View {
             }
             Section("Native local file access") {
                 BundledDeviceLink()
-                NavigationLink("Pending write") { PendingWriteView() }
+                NavigationLink("Device Permissions") { DevicePermissions() }
+                NavigationLink("Pending file change") { PendingWriteView() }
                 NavigationLink("Optional persistent WebDAV") { IndependentHelperView() }
                 NavigationLink("Browse with app permissions") { DeviceDirectory(url: URL(fileURLWithPath: "/", isDirectory: true)) }
                 Text("Authorized chats start in Documents/AI Files. Select another folder to replace it. The conversation may list and read files in that folder without repeated prompts. Contents are sent to the chat provider. Do not select folders containing secrets or unrelated private files.")
@@ -346,6 +347,7 @@ final class DeviceMCPClient: NSObject, URLSessionTaskDelegate {
         let session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         var arguments: [String: Any] = ["path": path, "offset": offset, "limit": limit, "scope": scope]
+        if operation == "request_delete" { arguments = ["path": path, "scope": scope] }
         if operation == "request_write" {
             guard let text else { throw DeviceMCPError(message: "Missing proposed text.") }
             arguments = ["path": path, "text": text, "scope": scope]
@@ -666,12 +668,20 @@ private struct DeviceDirectory: View {
     }
 }
 
-private struct PendingWriteView: View {
+struct PendingWriteView: View {
     private struct Proposal: Decodable {
         let id: String
         let path: String
         let text: String
         let replacing: Bool
+        let deleting: Bool
+        var allowed: Bool {
+            guard AIFilePermissions.allows(deleting ? "request_delete" : "request_write") else { return false }
+            if replacing && !deleting {
+                return (UserDefaults.standard.object(forKey: "device.replace") as? Bool) ?? true
+            }
+            return true
+        }
     }
 
     @State private var proposal: Proposal?
@@ -684,38 +694,56 @@ private struct PendingWriteView: View {
             Text(companion.status)
             Button("Refresh request") { review("preview") }
             if let proposal {
-                Section(proposal.replacing ? "Replace existing file" : "Create file") {
+                Section(proposal.deleting ? "Delete file" : (proposal.replacing ? "Replace existing file" : "Create file")) {
                     Text(verbatim: proposal.path).textSelection(.enabled)
-                    Text(verbatim: proposal.text).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                    Text("Approval saves the complete text above. Replacing a file can change its metadata.")
-                    Button(proposal.replacing ? "Approve replacement" : "Approve creation", role: .destructive) {
-                        review("approve")
+                    if proposal.deleting {
+                        Text("Approval backs up this file in Device Permissions → All backups, then deletes the original.")
+                    } else {
+                        Text(verbatim: proposal.text).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                        Text("Approval saves the complete text above. Replacing a file can change its metadata.")
                     }
+                    if !proposal.allowed { Text("Blocked by Device Permissions. You can still reject this request.") }
+                    Button(proposal.deleting ? "Back up and delete" : (proposal.replacing ? "Approve replacement" : "Approve creation"), role: .destructive) {
+                        review("approve")
+                    }.disabled(!proposal.allowed)
                     Button("Reject") { review("reject") }
                 }
             }
             Text(status)
         }
         .disabled(busy)
-        .navigationTitle("Pending write")
+        .navigationTitle("Pending file change")
         .onAppear { review("preview") }
     }
 
     private func review(_ action: String) {
         guard !busy else { return }
         busy = true
-        let ticket = proposal?.id ?? ""
+        let reviewed = proposal
+        let ticket = reviewed?.id ?? ""
         DeviceMCPLauncher.queue.async {
             let defaults = UserDefaults.standard
             let scope = DeviceMCPLauncher.scope(defaults.data(forKey: ContextPortFileGrant.key),
                 thread: defaults.string(forKey: "device.healthThread") ?? "")
-            let response = CPInvoke("", action, ticket, scope)
+            let response: [String: String]
+            do {
+                var backup = ""
+                if action == "approve" {
+                    guard let reviewed, reviewed.allowed else {
+                        throw NativeFileError("Action disabled in Device Permissions.")
+                    }
+                    if reviewed.deleting { backup = try DeviceFiles.backups().path }
+                }
+                response = CPInvoke(backup, action, ticket, scope)
+            } catch {
+                response = ["error": error.localizedDescription]
+            }
             DispatchQueue.main.async {
                 busy = false
                 if let error = response["error"] { status = error; return }
                 let value = response["ok"] ?? ""
                 proposal = nil
-                if value == "{}" { status = "No pending write."; return }
+                if value == "{}" { status = "No pending file change."; return }
                 if action != "preview" { status = value; return }
                 do {
                     proposal = try JSONDecoder().decode(Proposal.self, from: Data(value.utf8))

@@ -25,6 +25,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 Tests/test_ai_permissions.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
           python3 Tests/test_scoped_reader.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
           python3 Tests/test_embedded_share.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
           python3 Tests/test_device_dav.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
