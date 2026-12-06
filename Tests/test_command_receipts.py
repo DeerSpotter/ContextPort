@@ -23,6 +23,23 @@ precondition(delivered == .delivered)
 precondition(CommandReceiptLedger.matchesReport("GF_COMPLETE\r\nid=one\r\nworkspace=contextport\r\nstate=succeeded", id: "one"))
 precondition(!CommandReceiptLedger.matchesReport("GF_COMPLETE\nid=one-more\nworkspace=contextport", id: "one"))
 precondition(!CommandReceiptLedger.matchesReport("prefix\nGF_COMPLETE\nid=one\nworkspace=contextport", id: "one"))
+let watched = "chat|watched"
+let report = "GF_COMPLETE\nid=watched\nworkspace=contextport\ncapability=local.request_tool\nstate=succeeded\npolling_required=false\nresult_json:\n{}"
+let claimed = try ledger.claim(watched, operation: "request_tool", fingerprint: "fingerprint", scope: "scope")
+precondition(claimed)
+try ledger.advance(watched, to: .awaitingApproval)
+try ledger.complete(watched, report: report, succeeded: true)
+try ledger.complete(watched, report: report, succeeded: true)
+let recovered = try CommandReceiptLedger(url: url).recoverable(watched, fingerprint: "fingerprint", scope: "scope")
+precondition(recovered?.report == report)
+let mismatch = try ledger.recoverable(watched, fingerprint: "fingerprint", scope: "other")
+precondition(mismatch == nil)
+try ledger.advance(watched, to: .submitting)
+let uncertain = try ledger.recoverable(watched, fingerprint: "fingerprint", scope: "scope")
+precondition(uncertain == nil)
+try ledger.advance(watched, to: .delivered)
+let cleared = try ledger.read()[watched]
+precondition(cleared?.report == nil && cleared?.succeeded == true)
 try Data("corrupted".utf8).write(to: url)
 do {
     _ = try ledger.claim("chat|two", operation: "diagnostics")

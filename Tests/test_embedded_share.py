@@ -12,6 +12,22 @@ import runtime_tools
 
 
 class EmbeddedShare(unittest.TestCase):
+    def test_watched_tool_contract(self):
+        # Exercise the real runtime with a documented native callback double.
+        events = []
+        def capture(request_id, message):
+            events.append((request_id, message))
+        import runpy
+        invoke = runpy.run_path(str(root / "runtime_tools.py"),
+                                init_globals={"native_progress": capture})["invoke"]
+        self.assertEqual(invoke("def main(text):\n    return text", "run_watched", "legacy", "one"), {"ok": "legacy"})
+        source = "def main(text, progress):\n    progress('Processing')\n    return text.upper()"
+        self.assertEqual(invoke(source, "run_watched", "hello", "two"), {"ok": "HELLO"})
+        self.assertEqual(events, [("two", "Processing")])
+        self.assertEqual(invoke(source, "run", "local", ""), {"ok": "LOCAL"})
+        self.assertIn("ValueError", invoke("def main(text, progress):\n    raise ValueError('actual failure')",
+                                           "run_watched", "", "three")["error"])
+
     def test_live_share(self):
         token = "x" * 64
         with tempfile.TemporaryDirectory() as tmp:

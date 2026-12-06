@@ -70,7 +70,7 @@ struct LocalToolsView: View {
                         exportingBackup = true
                     } catch { status = error.localizedDescription }
                 }
-                Button("Import tool library backup") { importingBackup = true }.disabled(!allowed)
+                Button("Import tool library backup") { importingBackup = true; picking = true }.disabled(!allowed)
                 Text("Backups contain current and previous Python source, not credentials or pending results. Imported code requires local trust and exact-version opt-in again.")
             }
             Section("Custom tool requests") {
@@ -82,7 +82,7 @@ struct LocalToolsView: View {
                 Text("Tools define main(text) or main(text, progress) and return text. The optional progress(message) callback publishes local execution status. Import the same filename to replace a tool. file_service.py replaces the companion after a full app restart.")
                 Text("Installed source, previous versions and exact-version approvals are saved in app data outside the IPA. In-place updates with the same app identifier preserve them. Export a backup before uninstalling or changing the app identifier.")
                 Text("Enable trusted Python extensions in Settings → Device Permissions before installing or running tools.")
-                Button("Import Python file") { picking = true }.disabled(!allowed)
+                Button("Import Python file") { importingBackup = false; picking = true }.disabled(!allowed)
                 Button("Create or edit Python tool") {
                     draftName = name.isEmpty ? "custom_tool.py" : name
                     draftSource = source.isEmpty ? "def main(text, progress):\n    progress(\"Processing input\")\n    return text\n" : source
@@ -154,8 +154,22 @@ struct LocalToolsView: View {
         .onAppear {
             do { tools = try LocalTools.load() } catch { status = error.localizedDescription }
         }
-        .confirmationDialog("Trust this code with ContextPort’s app permissions?", isPresented: $confirming, titleVisibility: .visible) {
-            Button("Trust and install " + name) { invoke(service ? "check_service" : "check_tool") }
+        .confirmationDialog(confirmBackup ? "Restore backed-up tool library?" : "Trust this code with ContextPort’s app permissions?",
+            isPresented: Binding(get: { confirming || confirmBackup }, set: { visible in
+                if !visible { confirming = false; confirmBackup = false }
+            }), titleVisibility: .visible) {
+            if confirmBackup {
+                Button("Validate and restore source", role: .destructive) {
+                    if let stagedBackup { restoreBackup(stagedBackup) }
+                }
+            } else {
+                Button("Trust and install " + name) { invoke(service ? "check_service" : "check_tool") }
+            }
+            Button("Cancel", role: .cancel) { stagedBackup = nil }
+        } message: {
+            if confirmBackup {
+                Text("This replaces the current source library after syntax validation. All restored AI tool versions must be enabled again. A companion override only becomes active after restarting the app.")
+            }
         }
         .sheet(isPresented: $editing) {
             NavigationStack {
@@ -188,48 +202,34 @@ struct LocalToolsView: View {
             case .failure(let error): status = error.localizedDescription
             }
         }
-        .fileImporter(isPresented: $importingBackup, allowedContentTypes: [.json]) { result in
+        .fileImporter(isPresented: $picking, allowedContentTypes: importingBackup ? [.json] : [.data]) { result in
             do {
                 let url = try result.get()
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 let handle = try FileHandle(forReadingFrom: url)
                 defer { try? handle.close() }
-                let data = try handle.read(upToCount: 8388609) ?? Data()
-                guard data.count <= 8388608 else { throw NativeFileError("Backup exceeds 8 MiB.") }
-                let imported = try JSONDecoder().decode(LocalTools.self, from: data)
-                for (key, code) in Array(imported.active) + Array(imported.previous) {
-                    guard key.range(of: #"^[A-Za-z0-9_-]{1,100}\.py$"#, options: .regularExpression) != nil,
-                          !code.isEmpty, code.utf8.count <= 524288, !code.utf8.contains(0) else {
-                        throw NativeFileError("Invalid source or filename in backup.")
+                if importingBackup {
+                    let data = try handle.read(upToCount: 8388609) ?? Data()
+                    guard data.count <= 8388608 else { throw NativeFileError("Backup exceeds 8 MiB.") }
+                    let imported = try JSONDecoder().decode(LocalTools.self, from: data)
+                    for (key, code) in Array(imported.active) + Array(imported.previous) {
+                        guard key.range(of: #"^[A-Za-z0-9_-]{1,100}\.py$"#, options: .regularExpression) != nil,
+                              !code.isEmpty, code.utf8.count <= 524288, !code.utf8.contains(0) else {
+                            throw NativeFileError("Invalid source or filename in backup.")
+                        }
                     }
+                    stagedBackup = imported
+                    confirmBackup = true
+                } else {
+                    let bytes = try handle.read(upToCount: 524289) ?? Data()
+                    guard url.pathExtension == "py", !bytes.isEmpty, bytes.count <= 524288,
+                          !bytes.contains(0), let code = String(data: bytes, encoding: .utf8) else {
+                        status = "Choose a UTF-8 .py file up to 512 KB."
+                        return
+                    }
+                    select(url.lastPathComponent, code)
                 }
-                stagedBackup = imported
-                confirmBackup = true
-            } catch { status = error.localizedDescription }
-        }
-        .confirmationDialog("Restore backed-up tool library?", isPresented: $confirmBackup, titleVisibility: .visible) {
-            Button("Validate and restore source", role: .destructive) {
-                if let stagedBackup { restoreBackup(stagedBackup) }
-            }
-            Button("Cancel", role: .cancel) { stagedBackup = nil }
-        } message: {
-            Text("This replaces the current source library after syntax validation. All restored AI tool versions must be enabled again. A companion override only becomes active after restarting the app.")
-        }
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.data]) { result in
-            do {
-                let url = try result.get()
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                let handle = try FileHandle(forReadingFrom: url)
-                defer { try? handle.close() }
-                let bytes = try handle.read(upToCount: 524289) ?? Data()
-                guard url.pathExtension == "py", !bytes.isEmpty, bytes.count <= 524288,
-                      !bytes.contains(0), let code = String(data: bytes, encoding: .utf8) else {
-                    status = "Choose a UTF-8 .py file up to 512 KB."
-                    return
-                }
-                select(url.lastPathComponent, code)
             } catch { status = error.localizedDescription }
         }
     }
@@ -247,6 +247,7 @@ struct LocalToolsView: View {
                 busy = false
                 stagedBackup = nil
                 if let failure { status = failure; return }
+                guard allowed else { status = "Python extension permission changed. Nothing restored."; return }
                 do {
                     // Preserve the pre-restore library as a separate local backup.
                     let url = try LocalTools.location()

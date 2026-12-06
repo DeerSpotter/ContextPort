@@ -623,6 +623,7 @@ enum ChatHealth {
             try ledger.advance(requestKey, to: .running)
             trace("execution_started", "authorized=\(authorized); operation=\(request.operation)")
             status("Running latest command: " + request.operation)
+            monitorStatus("Running latest command: " + request.operation)
             onProgress?("Running " + request.operation + "…")
             var passed = true
             var data: Data
@@ -767,6 +768,7 @@ enum ChatHealth {
                 trace("cancelled", "Conversation or permissions changed before composer insertion.")
                 return finish("Command cancelled: conversation or permissions changed.")
             }
+            monitorStatus("Returning retained result to chat.")
             onProgress?("Returning command result to chat…")
             var rules = try ProviderRuleStore.load().active
             var args: [String: Any] = ["path": path, "message": message, "report": report,
@@ -791,6 +793,9 @@ enum ChatHealth {
                         in: nil, contentWorld: .page) as? String) ?? "no_readiness_result"
                     trace("composer_readiness", readiness, distinct: true)
                     if readiness == "draft_changed_or_sent" {
+                        // The user may have submitted the draft manually. Mark
+                        // uncertain before checking, so restart cannot resend it.
+                        try ledger.advance(requestKey, to: .submitting)
                         if (try await web.callAsyncJavaScript(confirm, arguments: ["path": path, "report": report, "providerRules": rules.javascriptArguments],
                             in: nil, contentWorld: .defaultClient) as? Bool) == true {
                             try ledger.advance(requestKey, to: .delivered)

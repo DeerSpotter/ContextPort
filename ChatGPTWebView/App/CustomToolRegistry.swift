@@ -137,8 +137,26 @@ final class CustomToolRegistry: ObservableObject {
 
     func release() {
         guard let item = pending, !busy, output != nil || error != nil else { return }
-        do { _ = try validatedSource(item); released = true }
-        catch { self.error = error.localizedDescription; released = false }
+        do {
+            _ = try validatedSource(item)
+            // Persist the exact released result at its source, before notifying
+            // the observer. A suspended/cancelled monitor must not lose it.
+            let key = item.conversation + "|" + item.id
+            let ledger = try CommandReceiptLedger.deviceLedger()
+            if let receipt = try ledger.read()[key],
+               receipt.phase == .running || receipt.phase == .awaitingApproval {
+                let payload: [String: Any]
+                if let error { payload = ["state": "failed", "error": error, "request_id": item.id] }
+                else { payload = ["state": "completed", "output": output ?? "", "request_id": item.id] }
+                let json = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+                let report = "GF_COMPLETE\nid=" + item.id +
+                    "\nworkspace=contextport\ncapability=local.request_tool\nstate=" +
+                    (error == nil ? "succeeded" : "failed") + "\npolling_required=false\nresult_json:\n" +
+                    String(decoding: json, as: UTF8.self)
+                try ledger.complete(key, report: report, succeeded: error == nil)
+            }
+            released = true
+        } catch { self.error = error.localizedDescription; released = false }
     }
 
     func clear() {

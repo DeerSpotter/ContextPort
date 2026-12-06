@@ -43,10 +43,12 @@ struct CommandReceiptLedger {
         try data.write(to: url, options: .atomic)
         #endif
         // The outbox can contain explicitly requested file data. Keep it on-device.
+        #if os(iOS)
         var local = url
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try local.setResourceValues(values)
+        #endif
     }
 
     func claim(_ key: String, operation: String, fingerprint: String? = nil, scope: String? = nil) throws -> Bool {
@@ -75,7 +77,9 @@ struct CommandReceiptLedger {
     // Atomically record both completion and the exact report before UI work.
     func complete(_ key: String, report: String, succeeded: Bool) throws {
         var entries = try read()
-        guard var receipt = entries[key], receipt.phase != .delivered,
+        if let existing = entries[key], existing.report == report,
+           existing.succeeded == succeeded, existing.phase == .completed { return }
+        guard var receipt = entries[key], receipt.phase == .claimed || receipt.phase == .running || receipt.phase == .awaitingApproval,
               let id = key.split(separator: "|").last,
               Self.matchesReport(report, id: String(id)),
               report.utf8.count <= 262144 else {
