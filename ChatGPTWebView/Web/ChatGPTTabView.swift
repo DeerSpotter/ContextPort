@@ -194,6 +194,7 @@ struct AIChatTabView: View {
                             Text("Sends only the displayed diagnostic report, not your files.")
                         }
                         Section("Local tools") {
+                            NavigationLink("Component Workspace") { ComponentWorkspaceView() }
                             NavigationLink("Folder permissions and MCP settings") {
                                 DeviceMCPView().environmentObject(appModel)
                             }
