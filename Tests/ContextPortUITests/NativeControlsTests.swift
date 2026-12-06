@@ -42,6 +42,35 @@ final class NativeControlsTests: XCTestCase {
         XCTAssertTrue(diagnostic.contains("Embedded MCP: passed"), diagnostic)
     }
 
+    func testExternalWebLinksOpenAndReturnToChat() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-ContextPortLinkRegressionFixture", "-device.autoStart", "NO",
+                                "-CheckForUpdatesOnStart", "NO", "-developerModeEnabled", "NO"]
+        app.launch()
+        let ordinary = app.links["Ordinary external link"]
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 25), "Offline link fixture did not load")
+        ordinary.tap()
+        let done = app.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 20), "Ordinary link did not open an in-app browser")
+        done.tap()
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 10), "Ordinary link replaced the chat")
+        let popup = app.links["New window link"]
+        XCTAssertTrue(popup.waitForExistence(timeout: 10), "New-window fixture missing")
+        popup.tap()
+        let confirmation = app.alerts["Open external link?"]
+        if confirmation.waitForExistence(timeout: 3) {
+            confirmation.buttons["Open Link"].tap()
+        }
+        XCTAssertTrue(done.waitForExistence(timeout: 20), "New-window link did not open a browser")
+        done.tap()
+        let scripted = app.buttons["Scripted external link"]
+        XCTAssertTrue(scripted.waitForExistence(timeout: 10), "Chat was not retained after popup")
+        scripted.tap()
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 15), "Scripted link was silently discarded or launched without approval")
+        confirmation.buttons["Cancel"].tap()
+        XCTAssertTrue(scripted.waitForExistence(timeout: 10), "Cancellation did not preserve chat")
+    }
+
     func testScanActionDisplaysStatusAndSettingsStillOpens() {
         let app = launchApp()
         let actions = app.buttons["contextPortChatActions"]

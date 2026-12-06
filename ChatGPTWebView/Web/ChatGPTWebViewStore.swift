@@ -1,5 +1,6 @@
 import Foundation
 import QuickLook
+import SafariServices
 import UIKit
 import WebKit
 
@@ -82,9 +83,16 @@ final class ChatGPTWebViewStore: ObservableObject {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = profile.kind == .primary ? .default() : .nonPersistent()
         configuration.allowsInlineMediaPlayback = true
-        if provider.id == .claude || provider.id == .grok || provider.id == .deepSeek {
+        if provider.id == .chatGPT || provider.id == .claude || provider.id == .grok || provider.id == .deepSeek {
+            // ChatGPT can dispatch links through window.open after an asynchronous UI action.
+            // Script-driven external destinations still require native confirmation.
             configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
         }
+        #if DEBUG && targetEnvironment(simulator)
+        if Self.isLinkRegressionFixture {
+            configuration.websiteDataStore = .nonPersistent()
+        }
+        #endif
 
         if isPersistentProfile {
             configuration.userContentController.add(
@@ -147,7 +155,30 @@ final class ChatGPTWebViewStore: ObservableObject {
         }
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    private static var isLinkRegressionFixture: Bool {
+        ProcessInfo.processInfo.arguments.contains("-ContextPortLinkRegressionFixture")
+    }
+    #endif
+
     func loadIfNeeded() {
+        #if DEBUG && targetEnvironment(simulator)
+        // Documented offline UI fixture. Exercises the real WebKit delegates; never
+        // present in a Release or physical-device build, and no account is required.
+        if Self.isLinkRegressionFixture {
+            guard !didPrepareInitialLoad else { return }
+            didPrepareInitialLoad = true
+            webView.loadHTMLString("""
+                <!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+                <body style="font: 20px -apple-system; padding: 24px">
+                <p><a href="https://example.com/">Ordinary external link</a></p>
+                <p><a href="https://example.com/" target="_blank" rel="noopener">New window link</a></p>
+                <p><button onclick="setTimeout(function(){window.open('https://example.com/','_blank')},250)">Scripted external link</button></p>
+                </body></html>
+                """, baseURL: provider.startURL)
+            return
+        }
+        #endif
         guard webView.url == nil, !webView.isLoading else {
             return
         }
@@ -710,10 +741,19 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
             return
         }
 
-        if shouldOpenExternally(url: url, navigationAction: navigationAction) {
-            openExternally(url)
+        if let disposition = externalLinkDisposition(url: url, action: navigationAction, in: webView) {
+            if navigationAction.targetFrame == nil {
+                // The UI delegate owns new-window presentation. Do not open twice.
+                decisionHandler(.allow)
+            } else {
+                decisionHandler(.cancel)
+                handleExternalLink(url, disposition: disposition)
+            }
+            return
         }
 
+        DeveloperLiveInterceptorModel.native("link", "navigation_blocked",
+            detail: "External navigation did not satisfy the link policy.")
         decisionHandler(.cancel)
     }
 
@@ -891,7 +931,15 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
                 guard let self, let webView else { return }
                 self.startDownload(URLRequest(url: url), in: webView)
             }
-            return UIMenu(children: [save] + actions)
+            var additional = [save]
+            if url.scheme?.lowercased() == "https",
+               url.host?.lowercased() != "contextport.invalid",
+               self?.isAllowedInsideWebView(url: url) == false {
+                additional.insert(UIAction(title: "Open Link in Browser", image: UIImage(systemName: "safari")) { _ in
+                    self?.handleExternalLink(url, disposition: .direct)
+                }, at: 0)
+            }
+            return UIMenu(children: additional + actions)
         })
     }
 
@@ -929,8 +977,11 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
 
         if isAllowedInsideWebView(url: url) {
             webView.load(navigationAction.request)
-        } else if shouldOpenExternally(url: url, navigationAction: navigationAction) {
-            openExternally(url)
+        } else if let disposition = externalLinkDisposition(url: url, action: navigationAction, in: webView) {
+            handleExternalLink(url, disposition: disposition)
+        } else {
+            DeveloperLiveInterceptorModel.native("link", "popup_blocked",
+                detail: "New-window destination did not satisfy the link policy.")
         }
 
         return nil
@@ -1219,21 +1270,84 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
         }
     }
 
-    private func shouldOpenExternally(url: URL, navigationAction: WKNavigationAction) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), externalSchemes.contains(scheme) else {
-            return false
-        }
+    private enum ExternalLinkDisposition {
+        case direct
+        case confirm
+    }
 
-        if isAllowedInsideWebView(url: url) {
-            return false
+    private func externalLinkDisposition(url: URL, action: WKNavigationAction,
+                                         in webView: WKWebView) -> ExternalLinkDisposition? {
+        guard let scheme = url.scheme?.lowercased(), externalSchemes.contains(scheme),
+              url.host?.lowercased() != "contextport.invalid",
+              !isAllowedInsideWebView(url: url),
+              webView === mainWebView, action.sourceFrame.isMainFrame,
+              action.targetFrame?.isMainFrame != false else {
+            return nil
         }
+        if action.navigationType == .linkActivated { return .direct }
+        // React/JavaScript links may arrive as .other instead of .linkActivated.
+        // Never silently launch a programmatic external URL, POST, or subframe.
+        guard action.navigationType == .other, ["http", "https"].contains(scheme),
+              (action.request.httpMethod ?? "GET").uppercased() == "GET",
+              provider.isAuthenticatedContentURL(webView.url) else { return nil }
+        return .confirm
+    }
 
-        return navigationAction.navigationType == .linkActivated
+    private func handleExternalLink(_ url: URL, disposition: ExternalLinkDisposition) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            switch disposition {
+            case .direct:
+                self.openExternally(url)
+            case .confirm:
+                guard let presenter = self.downloadPresenter,
+                      !(presenter is UIAlertController), !(presenter is SFSafariViewController) else {
+                    DeveloperLiveInterceptorModel.native("link", "presentation_unavailable",
+                        detail: "External link confirmation presenter unavailable.")
+                    return
+                }
+                let alert = UIAlertController(title: "Open external link?",
+                    message: url.host ?? "External website", preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "Open Link", style: .default) { [weak self] _ in
+                    // Wait for the confirmation controller to dismiss before presenting Safari.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        self?.openExternally(url)
+                    }
+                })
+                alert.addAction(UIAlertAction(title: "Copy Link", style: .default) { _ in
+                    UIPasteboard.general.url = url
+                })
+                alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+                DeveloperLiveInterceptorModel.native("link", "confirmation_shown",
+                    detail: "Script-driven link requires user confirmation.")
+                presenter.present(alert, animated: true)
+            }
+        }
     }
 
     private func openExternally(_ url: URL) {
-        DispatchQueue.main.async {
-            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        if ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+           let presenter = downloadPresenter,
+           !(presenter is UIAlertController), !(presenter is SFSafariViewController) {
+            let browser = SFSafariViewController(url: url)
+            browser.dismissButtonStyle = .done
+            DeveloperLiveInterceptorModel.native("link", "browser_presented",
+                detail: "Opened ordinary web link in native Safari browser.")
+            presenter.present(browser, animated: true)
+            return
+        }
+        // Preserve system handling for mail, telephone, SMS and browser fallback.
+        UIApplication.shared.open(url, options: [:]) { [weak self] opened in
+            DeveloperLiveInterceptorModel.native("link", "system_open",
+                detail: opened ? "System accepted link." : "System rejected link.")
+            guard !opened else { return }
+            let alert = UIAlertController(title: "Unable to open link",
+                message: "Copy the link to open it in a browser.", preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Copy Link", style: .default) { _ in
+                UIPasteboard.general.url = url
+            })
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            self?.downloadPresenter?.present(alert, animated: true)
         }
     }
 
