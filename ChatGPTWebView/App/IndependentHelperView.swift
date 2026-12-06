@@ -56,8 +56,58 @@ private struct HelperListing: Decodable {
     let items: [Item]
 }
 
+@MainActor
+final class DeviceReaderStatus: ObservableObject {
+    static let shared = DeviceReaderStatus()
+    @Published private(set) var message = "Checking bundled reader…"
+
+    func verify() async {
+        do {
+            let result = try await HelperAPI.list([], key: nil)
+            guard result.uid == 0 else { throw HelperFailure(message: "Reader did not start as root") }
+            message = "Bundled reader verified UID 0 and listed /."
+        } catch {
+            message = "Bundled reader check failed. " + error.localizedDescription
+        }
+    }
+}
+
+struct BundledDeviceLink: View {
+    @ObservedObject private var status = DeviceReaderStatus.shared
+    var body: some View {
+        NavigationLink("Device filesystem (/)") { HelperDirectory(path: [], key: nil) }
+        Text(status.message).font(.footnote)
+        Button("Check bundled reader again") { Task { await status.verify() } }
+    }
+}
+
 private enum HelperAPI {
-    static func fetch(_ path: [String], key: String, listing: Bool) async throws -> URL {
+    static func native(_ path: [String], listing: Bool) async throws -> URL {
+        try await Task.detached {
+            let absolute = "/" + path.joined(separator: "/")
+            let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            guard FileManager.default.createFile(atPath: output.path, contents: nil,
+                attributes: [.posixPermissions: 0o600]) else {
+                throw HelperFailure(message: "Cannot create temporary reader output")
+            }
+            do {
+                let handle = try FileHandle(forWritingTo: output)
+                let code = CPDeviceRead(absolute, listing, handle.fileDescriptor)
+                try handle.close()
+                guard code == 0 else {
+                    throw HelperFailure(message: "ContextPortReader returned \(code) for \(absolute). " +
+                        NSError(domain: NSPOSIXErrorDomain, code: Int(code)).localizedDescription)
+                }
+                return output
+            } catch {
+                try FileManager.default.removeItem(at: output)
+                throw error
+            }
+        }.value
+    }
+
+    static func fetch(_ path: [String], key: String?, listing: Bool) async throws -> URL {
+        guard let key else { return try await native(path, listing: listing) }
         var url = URL(string: "http://127.0.0.1:8092/")!
         for name in path {
             guard !name.isEmpty, ![".", ".."].contains(name), !name.contains("/") else {
@@ -88,9 +138,11 @@ private enum HelperAPI {
         return file
     }
 
-    static func list(_ path: [String], key: String) async throws -> HelperListing {
+    static func list(_ path: [String], key: String?) async throws -> HelperListing {
         let file = try await fetch(path, key: key, listing: true)
-        return try JSONDecoder().decode(HelperListing.self, from: Data(contentsOf: file))
+        let data = try Data(contentsOf: file)
+        try FileManager.default.removeItem(at: file)
+        return try JSONDecoder().decode(HelperListing.self, from: data)
     }
 }
 
@@ -102,8 +154,8 @@ struct IndependentHelperView: View {
 
     var body: some View {
         Form {
-            Section("Install once on a jailbroken device") {
-                Text("Install the matching package and follow the setup instructions to enable the independent service. Pairing allows local browsing from / within its grants.")
+            Section("Optional persistent WebDAV service") {
+                Text("TrollStore filesystem browsing needs no package or pairing. For persistent WebDAV only, install the matching package and follow the setup instructions to enable the independent service. Pairing allows local browsing from / within its grants.")
                 ForEach(["Rootless", "Rootful"], id: \.self) { kind in
                     if let file = Bundle.main.url(forResource: "ContextPort-Device-MCP-" + kind, withExtension: "deb") {
                         ShareLink("Export " + kind + " package", item: file)
@@ -152,7 +204,7 @@ struct IndependentHelperView: View {
 
 private struct HelperDirectory: View {
     let path: [String]
-    let key: String
+    let key: String?
     @State private var listing: HelperListing?
     @State private var failure = ""
     @State private var exported: URL?

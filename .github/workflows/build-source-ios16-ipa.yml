@@ -38,7 +38,7 @@ env:
 
 jobs:
   build-ipa:
-    name: Build ContextPort unsigned IPA
+    name: Build ContextPort TrollStore IPA
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.label.name == 'build-ios' &&
@@ -70,7 +70,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: artifacts
-          key: contextport-unsigned-ipa-${{ runner.os }}-${{ inputs.configuration || 'Release' }}-ios${{ inputs.deployment_target || '16.0' }}-${{ env.SOURCE_SHA }}-${{ inputs.cache_version || 'v1' }}
+          key: contextport-trollstore-ipa-${{ runner.os }}-${{ inputs.configuration || 'Release' }}-ios${{ inputs.deployment_target || '16.0' }}-${{ env.SOURCE_SHA }}-${{ inputs.cache_version || 'v1' }}
 
       - name: Identify Xcode cache version
         if: steps.ipa_cache.outputs.cache-hit != 'true'
@@ -115,7 +115,7 @@ jobs:
           xcodebuild -list -json -project "$PROJECT_PATH" > "$RUNNER_TEMP/contextport-schemes.json"
           python3 Tests/verify_xcode_schemes.py "$RUNNER_TEMP/contextport-schemes.json"
 
-      - name: Build the unsigned ContextPort app
+      - name: Build the ContextPort TrollStore app
         if: steps.ipa_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
@@ -149,6 +149,7 @@ jobs:
           ditto "$APP_PATH" "$ARTIFACTS_PATH/Payload/$APP_NAME"
           cp ios-mcp/file_service.py "$ARTIFACTS_PATH/Payload/$APP_NAME/file_service.py"
           python3 ios-mcp/build_packages.py "$ARTIFACTS_PATH/Payload/$APP_NAME"
+          bash ios-mcp/native/package.sh "$ARTIFACTS_PATH/Payload/$APP_NAME"
           python3 Tests/verify_runtime_bundle.py "$ARTIFACTS_PATH/Payload/$APP_NAME"
 
           SHORT_SHA="${SOURCE_SHA::7}"
@@ -164,7 +165,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: artifacts
-          key: contextport-unsigned-ipa-${{ runner.os }}-${{ inputs.configuration || 'Release' }}-ios${{ inputs.deployment_target || '16.0' }}-${{ env.SOURCE_SHA }}-${{ inputs.cache_version || 'v1' }}
+          key: contextport-trollstore-ipa-${{ runner.os }}-${{ inputs.configuration || 'Release' }}-ios${{ inputs.deployment_target || '16.0' }}-${{ env.SOURCE_SHA }}-${{ inputs.cache_version || 'v1' }}
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
@@ -185,9 +186,9 @@ jobs:
             echo "- Minimum iOS version: \`$DEPLOYMENT_TARGET\`"
             echo "- Commit: \`$SOURCE_SHA\`"
             echo "- Reused cached IPA: \`${{ steps.ipa_cache.outputs.cache-hit == 'true' }}\`"
-            echo "- Signing: unsigned"
+            echo "- Signing: ad hoc with TrollStore entitlements"
             echo
-            echo "Download the IPA from the workflow run's Artifacts section. It must be signed before installation on an iPhone."
+            echo "Download the IPA from the workflow run's Artifacts section. Install with TrollStore to retain the helper entitlements."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Update PR build diagnostics

@@ -177,6 +177,7 @@ struct RootView: View {
                 .zIndex(5)
             }
         }
+        .task { await DeviceReaderStatus.shared.verify() }
         .task(id: autoStart && companionPhase == .active) {
             if autoStart && companionPhase == .active {
                 await CompanionSession.shared.refresh()

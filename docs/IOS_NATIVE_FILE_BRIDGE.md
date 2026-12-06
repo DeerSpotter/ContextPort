@@ -68,3 +68,11 @@ Open Device MCP → Device filesystem (/) to browse under the app's current OS p
 The running companion serves a read-only WebDAV subset at http://127.0.0.1:8091/ with the same Bearer token as MCP. Clients must support custom Authorization headers. OPTIONS, PROPFIND (depth 0 or 1), GET and HEAD are available. Listings expose granted paths and their ancestors. Symlink traversal is rejected. Embedded sample grants only expose the sample. A custom service override remains active until restored.
 
 The standalone companion can use an explicit read grant for / in its JSON configuration. This exposes all readable regular single-link files to token holders through both protocols. Prefer narrower grants. Run only one companion on port 8091. The standalone process needs its own OS permissions and lifecycle management. Installing the IPA does not elevate permissions or install a launch daemon. The native browser uses the app process independently.
+
+## TrollStore single-IPA installation
+
+The on-request IPA workflow compiles a native arm64 reader and signs it and the app with separate entitlements. Install the resulting IPA with TrollStore. On opening ContextPort, the app checks the bundled reader by listing / and verifying effective UID 0. Device MCP → Device filesystem (/) uses the reader for each listing or selected file. No package, pairing key, external Python or terminal is required for this browser. The app-permissions browser remains available separately.
+
+The reader returns data through an inherited file descriptor and exits. It supports directory listings and regular file reads. It exposes no privileged network port, chat grant, write operation or shell. A successful root check does not guarantee access to protected files. The separate persistent WebDAV option still requires a jailbreak service installation. Ordinary re-signing can remove the TrollStore entitlements.
+
+Device verification should cover upgrading an existing installation, saved sessions and Keychain access, UID 0 on cold launch, /var and /private/var browsing, file sharing, denied paths and reopening after termination.
