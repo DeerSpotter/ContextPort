@@ -22,6 +22,7 @@ struct AIChatTabView: View {
     @AppStorage("device.healthThread") private var healthThread = ""
     @AppStorage("device.nativeFileGrant") private var nativeFileGrant = Data()
     @AppStorage("device.autoStart") private var automaticCompanion = true
+    @AppStorage("device.automaticRequests") private var automaticRequests = true
     @Binding var devicePanel: Bool
     @AppStorage("device.commandMonitorStatus") private var monitorStatus = "Monitor has not started."
     @AppStorage("device.healthStatus") private var commandStatus = ""
@@ -54,11 +55,11 @@ struct AIChatTabView: View {
             .onReceive(NotificationCenter.default.publisher(for: ChatHealth.authorize)) { _ in
                 ChatHealth.bind(webViewStore.webView, activeSessionID)
             }
-            .task(id: [activeSessionID, healthThread, nativeFileGrant.base64EncodedString(),
-                       String(scenePhase == .active && automaticCompanion)]) {
+            // The monitor activates the current route itself. Do not restart
+            // it simply because activation changed the active chat or folder.
+            .task(id: [activeSessionID, String(scenePhase == .active && automaticCompanion && automaticRequests)]) {
                 guard provider.id == .chatGPT else { ChatHealth.monitorStatus("Unsupported provider."); return }
-                guard automaticCompanion else { ChatHealth.monitorStatus("Automatic requests are disabled."); return }
-                guard !healthThread.isEmpty else { ChatHealth.monitorStatus("No saved conversation authorized."); return }
+                guard automaticCompanion && automaticRequests else { ChatHealth.monitorStatus("Automatic requests are disabled."); return }
                 guard scenePhase == .active else {
                     ChatHealth.monitorStatus("Paused while the app is inactive.")
                     return
@@ -79,6 +80,7 @@ struct AIChatTabView: View {
             }
             .onChange(of: activeSessionID) { _ in
                 manualScanTask?.cancel()
+                ChatHealth.clearActiveConversation()
                 let previousProviderID = lastProviderID
                 let previousProfileID = lastProfileID
                 lastProviderID = provider.id
@@ -124,9 +126,9 @@ struct AIChatTabView: View {
                 setTypingPriority(false)
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                if canPresentCommand && provider.id == .chatGPT &&
+                if canPresentCommand && automaticCompanion && automaticRequests && provider.id == .chatGPT &&
                    ChatHealth.thread(webViewStore.webView, activeSessionID) == healthThread && !healthThread.isEmpty {
-                    if fileReview.expectedTicket != nil && fileReview.outcome == nil {
+                    if fileReview.expectedTicket != nil && fileReview.expectedConversation == healthThread && fileReview.outcome == nil {
                         PendingWriteControls(inline: true)
                             .padding(10)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -164,7 +166,7 @@ struct AIChatTabView: View {
                                 ChatHealth.bind(webViewStore.webView, activeSessionID)
                                 deviceStage = UserDefaults.standard.string(forKey: "device.healthStatus") ?? ""
                             }.disabled(deviceBusy || provider.id != .chatGPT)
-                            Text("Temporary chats support the manual diagnostic report below. Authorizing a saved chat enables reads from Documents/AI Files or your selected folder and lets you use Insert AI Starter Prompt from the chat menu.")
+                            Text("Every saved ChatGPT conversation is authorized automatically when enabled. New conversations use Documents/AI Files until you choose a folder for that conversation. Temporary or unsaved pages use the manual diagnostic report below. The authorization button remains available for recovery.")
                         }
                         Section("Automatic Send") {
                             NavigationLink("Calibrate Send button") {

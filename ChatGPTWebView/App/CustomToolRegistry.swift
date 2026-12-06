@@ -49,7 +49,7 @@ final class CustomToolRegistry: ObservableObject {
     }
 
     private func allowed(_ conversation: String) -> Bool {
-        !conversation.isEmpty && UserDefaults.standard.string(forKey: ChatHealth.key) == conversation &&
+        ChatHealth.enabled && !conversation.isEmpty && UserDefaults.standard.string(forKey: ChatHealth.key) == conversation &&
             AIFilePermissions.allows("request_tool")
     }
 

@@ -34,10 +34,11 @@ struct AIFilePermissionControls: View {
     @AppStorage("device.ai.custom") private var custom = false
     @AppStorage("device.nativeFileGrant") private var grant = Data()
     @AppStorage("device.healthThread") private var thread = ""
+    @AppStorage("device.automaticRequests") private var automaticRequests = true
 
     var body: some View {
         Section("AI file permissions") {
-            Toggle("Allow file requests from the authorized chat", isOn: $enabled)
+            Toggle("Allow file requests from the active authorized chat", isOn: $enabled)
             Group {
                 Toggle("List folders", isOn: $list)
                 Toggle("Read files", isOn: $read)
@@ -45,7 +46,13 @@ struct AIFilePermissionControls: View {
                 Toggle("Request single-file deletion", isOn: $delete)
                 Toggle("Allow reviewed custom tool requests", isOn: $custom)
             }.disabled(!enabled)
-            Text(thread.isEmpty ? "No saved chat authorized." : "Authorized chat " + String(thread.split(separator: "|").last ?? ""))
+            Text(thread.isEmpty ? "No active saved chat." : "Active authorized chat " + String(thread.split(separator: "|").last ?? ""))
+            Toggle("Automatic authorization for all saved chats", isOn: Binding(
+                get: { automaticRequests },
+                set: { value in
+                    if value { automaticRequests = true }
+                    else { ChatHealth.revokeAutomaticRequests() }
+                }))
             if thread.isEmpty {
                 Button("Authorize current saved chat") {
                     NotificationCenter.default.post(name: ChatHealth.authorize, object: nil)
@@ -54,12 +61,11 @@ struct AIFilePermissionControls: View {
                 Button("Authorize the currently open chat") {
                     NotificationCenter.default.post(name: ChatHealth.authorize, object: nil)
                 }
-                Text("Switching chats revokes the previous chat and resets the shared folder to AI Files.")
-                Button("Revoke chat and reset shared folder", role: .destructive) {
-                    grant = Data()
-                    thread = ""
-                }
             }
+            Text("Switching chats authorizes the new chat automatically and resets its shared folder to AI Files.")
+            Button("Revoke chat and reset shared folder", role: .destructive) {
+                ChatHealth.revokeAutomaticRequests()
+            }.disabled(!automaticRequests)
             Text("Shared folder " + (ContextPortFileGrant.load(grant)?.name ?? "Documents/AI Files"))
             Text("Chat reads return file contents to the provider. Each change needs approval below. Protected changes require the separate helper switch. Replacement and deletion also require their individual device switches. Local WebDAV and MCP token holders retain read access until you revoke the folder or stop the service.")
             NavigationLink("Review pending file change") { PendingWriteView() }

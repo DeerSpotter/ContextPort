@@ -1,5 +1,6 @@
 import Foundation
 import WebKit
+import UIKit
 
 @MainActor
 enum ChatHealth {
@@ -24,7 +25,43 @@ enum ChatHealth {
     static let key = "device.healthThread"
     static let defaults = UserDefaults.standard
 
-    static var enabled: Bool { (defaults.object(forKey: "device.autoStart") as? Bool) ?? true }
+    static let automaticRequestsKey = "device.automaticRequests"
+    static var enabled: Bool {
+        ((defaults.object(forKey: "device.autoStart") as? Bool) ?? true) &&
+        ((defaults.object(forKey: automaticRequestsKey) as? Bool) ?? true)
+    }
+
+    // This key is the active conversation identity, not an opt-in for one chat.
+    // The persistent automatic requests preference is the user-controlled opt-in.
+    static func clearActiveConversation() {
+        if defaults.string(forKey: key)?.isEmpty == false {
+            defaults.removeObject(forKey: ContextPortFileGrant.key)
+            defaults.removeObject(forKey: "device.lastHealthRequest")
+            defaults.set("", forKey: key)
+        }
+    }
+
+    static func revokeAutomaticRequests() {
+        defaults.set(false, forKey: automaticRequestsKey)
+        defaults.removeObject(forKey: ContextPortFileGrant.key)
+        clearActiveConversation()
+        status("Automatic requests disabled. Default shared folder restored.")
+    }
+
+    @discardableResult
+    static func activate(_ web: WKWebView, _ profile: String) -> Bool {
+        guard enabled, let id = thread(web, profile), !web.isLoading else { return false }
+        if defaults.string(forKey: key) != id {
+            // Never inherit the previous conversation's private folder grant.
+            defaults.removeObject(forKey: ContextPortFileGrant.key)
+            defaults.removeObject(forKey: "device.lastHealthRequest")
+            defaults.set(id, forKey: key)
+            DeveloperLiveInterceptorModel.native("permissions", "chat_granted",
+                detail: "Active saved conversation automatically authorized; default folder selected.", sessionID: profile)
+            status("Automatically authorized for diagnostics and permitted shared folder operations.")
+        }
+        return true
+    }
 
     static func status(_ text: String) {
         if defaults.string(forKey: "device.healthStatus") != text {
@@ -45,13 +82,12 @@ enum ChatHealth {
             defaults.set("Open a saved ChatGPT conversation first.", forKey: "device.healthStatus")
             return
         }
-        if defaults.string(forKey: key) != id {
-            defaults.removeObject(forKey: ContextPortFileGrant.key)
-            defaults.removeObject(forKey: "device.lastHealthRequest")
+        defaults.set(true, forKey: automaticRequestsKey)
+        guard activate(web, profile), defaults.string(forKey: key) == id else {
+            status("Enable automatic startup and open a loaded saved chat first.")
+            return
         }
-        defaults.set(id, forKey: key)
-        DeveloperLiveInterceptorModel.native("permissions", "chat_granted", detail: "Saved conversation authorized.", sessionID: profile)
-        defaults.set("Authorized for diagnostics and shared folder reads.", forKey: "device.healthStatus")
+        status("Automatic authorization enabled for every saved ChatGPT conversation.")
     }
 
     struct RuntimeCheck: Encodable {
@@ -154,7 +190,7 @@ enum ChatHealth {
     static func manualReport(_ web: WKWebView, _ profile: String) async -> String {
         let requestID = UUID().uuidString
         DeveloperLiveInterceptorModel.native("manual_test", "started", detail: "Independent local checks started.", sessionID: profile, requestID: requestID)
-        let authorized = thread(web, profile).map { $0 == defaults.string(forKey: key) } ?? false
+        let authorized = enabled && (thread(web, profile).map { $0 == defaults.string(forKey: key) } ?? false)
         let grant = defaults.data(forKey: ContextPortFileGrant.key).flatMap { ContextPortFileGrant.load($0) }
         let grantMatches = authorized && grant?.conversation == thread(web, profile)
         let runtime = await checkRuntime()
@@ -222,12 +258,14 @@ enum ChatHealth {
                 in: nil, contentWorld: .page) as? Bool) == true
             trace("composer_submit", "clicked=\(clicked)")
             guard clicked else { return .draftReady }
+            // Only dismiss after a validated click, never after a blocked Send.
+            if web.url == expectedURL { web.endEditing(true) }
             // A new chat may acquire its permanent URL when the first message is sent.
             for _ in 0..<12 {
                 try await Task.sleep(nanoseconds: 500_000_000)
                 guard !Task.isCancelled, web.url?.host == "chatgpt.com" else { break }
                 let delivered = (try await web.callAsyncJavaScript(manualConfirm,
-                    arguments: ["report": report], in: nil, contentWorld: .page) as? Bool) == true
+                    arguments: ["report": report, "providerRules": rules.javascriptArguments], in: nil, contentWorld: .defaultClient) as? Bool) == true
                 if delivered {
                     trace("delivery_confirmed", "Matching diagnostic report visible in chat.")
                     return .delivered
@@ -361,9 +399,14 @@ enum ChatHealth {
                 monitorStatus("Waiting for the chat WebView to attach.")
             } else if web.isLoading {
                 monitorStatus("Waiting for the chat page to finish loading.")
-            } else if let url = web.url, let id = thread(web, profile), id == defaults.string(forKey: key) {
+            } else if let url = web.url, let id = thread(web, profile) {
+                let changed = defaults.string(forKey: key) != id
+                guard activate(web, profile) else { continue }
                 if previousRoute != url { previous = ""; previousRoute = url }
                 do {
+                    if changed { await CompanionSession.shared.updateShare() }
+                    guard !Task.isCancelled, canPresent(), enabled, web.url == url,
+                          defaults.string(forKey: key) == id else { continue }
                     let observed = try await observeCommand(web, path: url.path, previous: previous,
                                                             waitMilliseconds: 12000)
                     guard !Task.isCancelled else { return }
@@ -389,7 +432,11 @@ enum ChatHealth {
                 }
             } else {
                 previous = ""; previousRoute = nil
-                monitorStatus("Current page is not the authorized saved conversation.")
+                if defaults.string(forKey: key)?.isEmpty == false {
+                    clearActiveConversation()
+                    await CompanionSession.shared.updateShare()
+                }
+                monitorStatus("Waiting for a saved ChatGPT conversation; automatic authorization is enabled.")
             }
             do { try await Task.sleep(nanoseconds: 750_000_000) } catch { return }
         }
@@ -427,8 +474,11 @@ enum ChatHealth {
             return "Open the loaded ChatGPT conversation first."
         }
         let id = thread(web, profile)
-        let authorized = id != nil && id == defaults.string(forKey: key)
-        guard manual || (authorized && enabled) else { return "Automatic commands are not authorized." }
+        if manual, enabled, canPresent(), id != nil {
+            _ = activate(web, profile)
+        }
+        let authorized = enabled && id != nil && id == defaults.string(forKey: key)
+        guard manual || authorized else { return "Automatic commands are not authorized." }
         scanning = true
         defer { scanning = false }
         func finish(_ text: String) -> String {
@@ -481,7 +531,7 @@ enum ChatHealth {
             func stillAllowed() -> Bool {
                 guard !permittedAtStart || AIFilePermissions.allows(request.operation) else { return false }
                 guard !Task.isCancelled, web.url == url, web.window != nil else { return false }
-                if !manual && !enabled { return false }
+                if (!manual || authorized) && !enabled { return false }
                 if authorized && (id != thread(web, profile) || defaults.string(forKey: key) != id) { return false }
                 return request.operation == "diagnostics" ||
                     (authorized && defaults.data(forKey: ContextPortFileGrant.key) == grantData)
@@ -555,14 +605,17 @@ enum ChatHealth {
                             id: request.id, conversation: id, params: request.params)
                     } else {
                         let companion = CompanionSession.shared
-                        if !companion.sampleVerified { await companion.refresh() }
-                    guard companion.sampleVerified, stillAllowed() else {
-                        throw NativeFileError("MCP unavailable or permission changed. " + companion.status)
+                        let scope = DeviceMCPLauncher.scope(grantData, thread: id ?? "")
+                        if !companion.sampleVerified || companion.verifiedScope != scope {
+                            await companion.updateShare()
+                        }
+                        guard companion.sampleVerified, companion.verifiedScope == scope, stillAllowed() else {
+                            throw NativeFileError("MCP unavailable or permission changed. " + companion.status)
+                        }
+                        data = try await DeviceMCPClient(token: companion.token).sharedFile(
+                            request.operation, path: request.params.path ?? ".", offset: request.params.offset ?? 0,
+                            limit: request.params.limit ?? (request.operation == "list_files" ? 50 : 8192), scope: scope, text: request.params.text)
                     }
-                    let scope = DeviceMCPLauncher.scope(grantData, thread: defaults.string(forKey: key) ?? "")
-                    data = try await DeviceMCPClient(token: companion.token).sharedFile(
-                        request.operation, path: request.params.path ?? ".", offset: request.params.offset ?? 0,
-                        limit: request.params.limit ?? (request.operation == "list_files" ? 50 : 8192), scope: scope, text: request.params.text)
                     }
                 } catch {
                     passed = false
@@ -584,7 +637,7 @@ enum ChatHealth {
                     guard stillAllowed() else {
                         return finish("File review interrupted before presentation.")
                     }
-                    review.begin(ticket: ticket)
+                    review.begin(ticket: ticket, conversation: conversation)
                     defer { review.end(ticket: ticket) }
                     status("Awaiting local file approval.")
                     monitorStatus("Awaiting local file approval.")
@@ -691,6 +744,12 @@ enum ChatHealth {
                             in: nil, contentWorld: .page) as? String
                         if result == "Requested submission. Check the conversation for delivery." {
                             clicked = true
+                            // The native view owns the iOS keyboard. DOM blur alone
+                            // is not enough on every WKWebView/OS combination.
+                            if stillAllowed(), canPresent(), web.url == url {
+                                web.endEditing(true)
+                                trace("keyboard_dismissed", "Requested native keyboard dismissal after validated automatic Send.")
+                            }
                             break
                         }
                         readiness = result ?? "unknown_submission_result"
@@ -749,6 +808,15 @@ enum ChatHealth {
       ['layout','[data-composer-layout]']
     ];
     function activeRules() { return typeof providerRules !== 'undefined' ? providerRules : {}; }
+    function dismissSentComposer(editor, report) {
+      // Only release focus from the editor used for this exact send, not
+      // unrelated page controls or a different draft.
+      const remaining = editorText(editor);
+      if (remaining && remaining !== report.trim()) return;
+      const focused = document.activeElement;
+      if (focused === editor || (focused && editor.contains(focused))) focused.blur?.();
+      else editor.blur?.();
+    }
     function simpleIdentity(value) {
       return typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value);
     }
@@ -950,12 +1018,13 @@ enum ChatHealth {
     if (!editor || editorText(editor) !== report.trim() || hasComposerAttachments(editor) ||
         !buttonReady(button)) return false;
     button.click();
+    dismissSentComposer(editor, report);
     return true;
     """
-    static let manualConfirm = """
+    static let manualConfirm = turnRecognition + """
     if (location.origin !== 'https://chatgpt.com') return false;
-    return Array.from(document.querySelectorAll('[data-message-author-role="user"]'))
-      .some(node => node.innerText.trim() === report.trim());
+    const user = latestRenderedUser();
+    return !!user && turnText(user) === report.trim();
     """
 
     // The structural adapter is shared by observer, pre-submit validation and
@@ -1227,6 +1296,7 @@ enum ChatHealth {
     const state = submissionState();
     if (state !== 'ready') return state;
     findSendButton(editor).click();
+    dismissSentComposer(editor, report);
     return 'Requested submission. Check the conversation for delivery.';
     """
 }

@@ -11,6 +11,7 @@ final class CompanionSession: ObservableObject {
     @Published private(set) var status = "Local companion has not been checked."
     @Published private(set) var token = ""
     @Published private(set) var sampleVerified = false
+    @Published private(set) var verifiedScope = ""
     @Published private(set) var path = ""
     private var checking: Task<Void, Never>?
 
@@ -23,12 +24,23 @@ final class CompanionSession: ObservableObject {
         do {
             let shared = try await DeviceMCPLauncher.mount()
             try await DeviceMCPClient(token: token).verifySharing(scope: shared.scope)
+            guard shared.scope == Self.currentScope() else {
+                throw NativeFileError("Active conversation or folder changed during mount.")
+            }
+            verifiedScope = shared.scope
             sampleVerified = true
             status = "WebDAV and MCP verified. Sharing \(shared.name) with local write approval."
         } catch {
+            verifiedScope = ""
             sampleVerified = false
             status = "Sharing failed. " + error.localizedDescription
         }
+    }
+
+    private static func currentScope() -> String {
+        let defaults = UserDefaults.standard
+        return DeviceMCPLauncher.scope(defaults.data(forKey: ContextPortFileGrant.key),
+                                       thread: defaults.string(forKey: "device.healthThread") ?? "")
     }
 
     func refresh(forceRestart: Bool = false) async {
@@ -39,6 +51,7 @@ final class CompanionSession: ObservableObject {
         let task = Task { @MainActor in
             defer { self.checking = nil }
             self.sampleVerified = false
+            self.verifiedScope = ""
             self.token = ""
             self.path = ""
             self.status = "Checking local companion…"
@@ -56,8 +69,12 @@ final class CompanionSession: ObservableObject {
                             throw DeviceMCPError(message: "MCP sample read returned unexpected contents.")
                         }
                         try await DeviceMCPClient(token: session.token).verifySharing(scope: shared.scope)
+                        guard shared.scope == Self.currentScope() else {
+                            throw NativeFileError("Active conversation or folder changed during verification.")
+                        }
                         self.path = session.testPath
                         self.token = session.token
+                        self.verifiedScope = shared.scope
                         self.sampleVerified = true
                         self.status = "WebDAV and MCP verified. Sharing \(shared.name) with local write approval."
                         DeveloperLiveInterceptorModel.native("mcp", "sample_passed", detail: "Handshake and expected sample content verified.")
@@ -84,6 +101,7 @@ final class CompanionSession: ObservableObject {
 struct DeviceMCPView: View {
     @ObservedObject private var companion = CompanionSession.shared
     @AppStorage("device.autoStart") private var autoStart = true
+    @AppStorage("device.automaticRequests") private var automaticRequests = true
     @AppStorage("device.healthThread") private var healthThread = ""
     @AppStorage("device.healthStatus") private var healthStatus = ""
     @AppStorage("device.nativeFileGrant") private var nativeGrant = Data()
@@ -141,18 +159,22 @@ struct DeviceMCPView: View {
                 if !grantStatus.isEmpty { Text(grantStatus) }
             }
             Section("Automatic ChatGPT reports") {
-                Text("Authorize this saved ChatGPT conversation once to share diagnostics and read access to the active folder. Keep automatic startup on.")
+                Toggle("Automatically authorize every saved chat", isOn: Binding(
+                    get: { automaticRequests },
+                    set: { value in
+                        if value { automaticRequests = true }
+                        else { ChatHealth.revokeAutomaticRequests() }
+                    }))
+                Text("Every loaded saved ChatGPT conversation is automatically authorized while enabled. A new chat starts in Documents/AI Files. File changes and tool execution still require local approval.")
                 Button("Authorize current chat") {
                     NotificationCenter.default.post(name: ChatHealth.authorize, object: nil)
                 }.disabled(!autoStart)
                 if !healthThread.isEmpty {
-                    Text("Allowed conversation " + String(healthThread.split(separator: "|").last ?? ""))
-                    Button("Revoke automatic reports", role: .destructive) {
-                        nativeGrant = Data()
-                        healthThread = ""
-                        healthStatus = ""
-                    }
+                    Text("Active conversation " + String(healthThread.split(separator: "|").last ?? ""))
                 }
+                Button("Revoke automatic reports", role: .destructive) {
+                    ChatHealth.revokeAutomaticRequests()
+                }.disabled(!automaticRequests)
                 Text(healthStatus)
             }
             Section("Chat access") {
@@ -748,12 +770,14 @@ final class PendingWriteReview: ObservableObject {
     @Published private(set) var status = ""
     @Published private(set) var busy = false
     @Published private(set) var expectedTicket: String?
+    @Published private(set) var expectedConversation: String?
     @Published private(set) var outcome: Outcome?
     private var previewThread = ""
     private var previewGrant: Data?
     private init() {}
 
-    func begin(ticket: String) {
+    func begin(ticket: String, conversation: String) {
+        expectedConversation = conversation
         expectedTicket = ticket
         proposal = nil
         outcome = nil
@@ -764,6 +788,7 @@ final class PendingWriteReview: ObservableObject {
     func end(ticket: String) {
         guard expectedTicket == ticket else { return }
         expectedTicket = nil
+        expectedConversation = nil
     }
 
     func review(_ action: String) {
