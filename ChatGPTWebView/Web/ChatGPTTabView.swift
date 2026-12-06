@@ -16,6 +16,8 @@ struct AIChatTabView: View {
     let isChatActive: Bool
     @State private var manualScanTask: Task<Void, Never>?
     @StateObject private var commandPresentation = ChatPresentationGate()
+    @ObservedObject private var fileReview = PendingWriteReview.shared
+    @ObservedObject private var customReview = CustomToolRegistry.shared
     private var canPresentCommand: Bool { scenePhase == .active && isChatActive && !devicePanel }
     @AppStorage("device.healthThread") private var healthThread = ""
     @AppStorage("device.nativeFileGrant") private var nativeFileGrant = Data()
@@ -120,6 +122,24 @@ struct AIChatTabView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
                 setTypingPriority(false)
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if canPresentCommand && provider.id == .chatGPT &&
+                   ChatHealth.thread(webViewStore.webView, activeSessionID) == healthThread && !healthThread.isEmpty {
+                    if fileReview.expectedTicket != nil && fileReview.outcome == nil {
+                        PendingWriteControls(inline: true)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.regularMaterial)
+                            .accessibilityIdentifier("inlineFileApproval")
+                    } else if customReview.pending?.conversation == healthThread && !customReview.released {
+                        CustomToolReviewControls(inline: true)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.regularMaterial)
+                            .accessibilityIdentifier("inlineToolApproval")
+                    }
+                }
             }
             .allowsHitTesting(!devicePanel)
             .accessibilityHidden(devicePanel)

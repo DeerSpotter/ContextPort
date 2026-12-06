@@ -136,25 +136,39 @@ final class CustomToolRegistry: ObservableObject {
 
 struct CustomToolReviewView: View {
     @ObservedObject private var registry = CustomToolRegistry.shared
+    var body: some View {
+        Form { CustomToolReviewControls() }
+        .navigationTitle("Custom Tool Review")
+    }
+}
+
+struct CustomToolReviewControls: View {
+    @ObservedObject private var registry = CustomToolRegistry.shared
     @State private var confirm = false
+    var inline = false
 
     var body: some View {
-        Form {
-            Section("Reviewed custom tools") {
+        VStack(alignment: .leading, spacing: 8) {
                 Text("Only locally installed and enabled code versions are discoverable. A tool runs with this app's actual permissions. Inspect its source in Local Updates & Tools before approving. Results are private until separately released to the authorized chat.")
                 if let item = registry.pending {
                     Text(item.tool).font(.headline)
                     Text("Request " + item.id).font(.caption.monospaced())
                     Text("SHA-256 " + item.digest).font(.caption.monospaced()).textSelection(.enabled)
                     Text("Input")
-                    Text(verbatim: item.input).font(.body.monospaced()).textSelection(.enabled)
+                    ScrollView {
+                        Text(verbatim: item.input).font(.footnote.monospaced()).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(maxHeight: inline ? 100 : 300)
                     if registry.output == nil && registry.error == nil {
                         Button("Approve and run locally") { confirm = true }.disabled(registry.busy)
                     }
                     if registry.busy { ProgressView("Running approved tool…") }
                     if let output = registry.output {
                         Text("Result")
-                        Text(verbatim: output).font(.footnote.monospaced()).textSelection(.enabled)
+                        ScrollView {
+                            Text(verbatim: output).font(.footnote.monospaced()).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(maxHeight: inline ? 120 : 300)
                     }
                     if let error = registry.error { Text(verbatim: error).foregroundColor(.red).textSelection(.enabled) }
                     if registry.output != nil || registry.error != nil {
@@ -164,9 +178,7 @@ struct CustomToolReviewView: View {
                     }
                     Button("Clear request and result", role: .destructive) { registry.clear() }.disabled(registry.busy)
                 } else { Text("No pending custom tool request.") }
-            }
         }
-        .navigationTitle("Custom Tool Review")
         .confirmationDialog("Run this installed tool with ContextPort’s permissions?", isPresented: $confirm, titleVisibility: .visible) {
             Button("Approve execution") { Task { await registry.runApproved() } }
         }

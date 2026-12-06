@@ -678,11 +678,11 @@ struct DeviceDirectory: View {
     }
 }
 
-struct PendingWriteView: View {
-    @AppStorage("device.protectedWrites") private var protectedWrites = false
-    @AppStorage("device.nativeFileGrant") private var grantData = Data()
-    @State private var confirmProtected = false
-    private struct Proposal: Decodable, Equatable {
+// One review state for Settings and the native chat approval card.
+@MainActor
+final class PendingWriteReview: ObservableObject {
+    static let shared = PendingWriteReview()
+    struct Proposal: Decodable, Equatable {
         let identity: String
         let id: String
         let path: String
@@ -698,59 +698,59 @@ struct PendingWriteView: View {
         }
     }
 
-    @State private var proposal: Proposal?
-    @State private var status = ""
-    @State private var busy = false
-    @ObservedObject private var companion = CompanionSession.shared
-
-    var body: some View {
-        Form {
-            Text(companion.status)
-            Button("Refresh request") { review("preview") }
-            if let proposal {
-                Section(proposal.deleting ? "Delete file" : (proposal.replacing ? "Replace existing file" : "Create file")) {
-                    Text(verbatim: proposal.path).textSelection(.enabled)
-                    if proposal.deleting {
-                        Text("Approval backs up this file in Device Permissions → All backups, then deletes the original.")
-                    } else {
-                        Text(verbatim: proposal.text).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                        Text("Approval saves the complete text above. Replacing a file can change its metadata.")
-                    }
-                    if !proposal.allowed { Text("Blocked by Device Permissions. You can still reject this request.") }
-                    Button(proposal.deleting ? "Back up and delete" : (proposal.replacing ? "Approve replacement" : "Approve creation"), role: .destructive) {
-                        review("approve")
-                    }.disabled(!proposal.allowed)
-                    if protectedWrites, let folder = ContextPortFileGrant.load(grantData)?.devicePath {
-                        Button("Approve with protected helper", role: .destructive) { confirmProtected = true }
-                            .disabled(!proposal.allowed)
-                            .confirmationDialog("Apply this change with root privileges?", isPresented: $confirmProtected, titleVisibility: .visible) {
-                                Button("Apply protected change", role: .destructive) { review("claim_device") }
-                            } message: {
-                                Text(verbatim: (folder == "/" ? "" : folder) + "/" + proposal.path +
-                                    "\nExisting contents will be backed up. System changes can prevent startup.")
-                            }
-                    }
-                    Button("Reject") { review("reject") }
-                }
-            }
-            Text(status)
-        }
-        .disabled(busy)
-        .navigationTitle("Pending file change")
-        .onAppear { review("preview") }
+    struct Outcome {
+        let ticket: String
+        let state: String
+        let detail: String
     }
 
-    private func review(_ action: String) {
+    @Published private(set) var proposal: Proposal?
+    @Published private(set) var status = ""
+    @Published private(set) var busy = false
+    @Published private(set) var expectedTicket: String?
+    @Published private(set) var outcome: Outcome?
+    private var previewThread = ""
+    private var previewGrant: Data?
+    private init() {}
+
+    func begin(ticket: String) {
+        expectedTicket = ticket
+        proposal = nil
+        outcome = nil
+        status = "Loading exact file proposal…"
+        if !busy { review("preview") }
+    }
+
+    func end(ticket: String) {
+        guard expectedTicket == ticket else { return }
+        expectedTicket = nil
+    }
+
+    func review(_ action: String) {
         guard !busy else { return }
-        busy = true
         let reviewed = proposal
         let ticket = reviewed?.id ?? ""
+        let defaults = UserDefaults.standard
+        let thread = defaults.string(forKey: "device.healthThread") ?? ""
+        let grant = defaults.data(forKey: ContextPortFileGrant.key)
+        if action != "preview" {
+            guard let reviewed, reviewed.id == ticket, !ticket.isEmpty,
+                  previewThread == thread, previewGrant == grant,
+                  expectedTicket == nil || expectedTicket == ticket else {
+                status = "Share or request changed. Refresh before reviewing."
+                return
+            }
+        }
+        busy = true
         DeviceMCPLauncher.queue.async {
             let defaults = UserDefaults.standard
-            let scope = DeviceMCPLauncher.scope(defaults.data(forKey: ContextPortFileGrant.key),
-                thread: defaults.string(forKey: "device.healthThread") ?? "")
+            let scope = DeviceMCPLauncher.scope(grant, thread: thread)
             let response: [String: String]
             do {
+                guard defaults.string(forKey: "device.healthThread") ?? "" == thread,
+                      defaults.data(forKey: ContextPortFileGrant.key) == grant else {
+                    throw NativeFileError("Authorized share changed before review.")
+                }
                 var backup = ""
                 if action == "approve" || action == "claim_device" {
                     guard let reviewed, reviewed.allowed else {
@@ -790,23 +790,124 @@ struct PendingWriteView: View {
                 response = ["error": error.localizedDescription]
             }
             DispatchQueue.main.async {
-                busy = false
+                self.busy = false
+                guard (UserDefaults.standard.string(forKey: "device.healthThread") ?? "") == thread,
+                      UserDefaults.standard.data(forKey: ContextPortFileGrant.key) == grant else {
+                    self.proposal = nil
+                    self.status = "Authorized share changed; review result is not transferable."
+                    return
+                }
                 if let error = response["error"] {
                     if action == "claim_device" {
-                        proposal = nil
-                        status = error + " Refresh the queue. If empty, request the change again."
-                    } else { status = error }
+                        self.proposal = nil
+                        self.status = error + " Refresh the queue. If empty, request the change again."
+                        self.outcome = Outcome(ticket: ticket, state: "failed", detail: error)
+                    } else { self.status = error }
                     return
                 }
                 let value = response["ok"] ?? ""
-                proposal = nil
-                if value == "{}" { status = "No pending file change."; return }
-                if action != "preview" { status = value; return }
+                self.proposal = nil
+                if value == "{}" {
+                    self.status = "No pending file change."
+                    if let expected = self.expectedTicket {
+                        self.outcome = Outcome(ticket: expected, state: "failed", detail: "Pending ticket unavailable; no change confirmed.")
+                    }
+                    return
+                }
+                if action != "preview" {
+                    self.status = value
+                    self.outcome = Outcome(ticket: ticket, state: action == "reject" ? "rejected" : "completed", detail: value)
+                    return
+                }
                 do {
-                    proposal = try JSONDecoder().decode(Proposal.self, from: Data(value.utf8))
-                    status = "Verify the destination and contents before approving."
-                } catch { status = error.localizedDescription }
+                    let candidate = try JSONDecoder().decode(Proposal.self, from: Data(value.utf8))
+                    guard self.expectedTicket == nil || candidate.id == self.expectedTicket else {
+                        self.status = "Pending ticket differs from the requested ticket. No change approved."
+                        if let expected = self.expectedTicket {
+                            self.outcome = Outcome(ticket: expected, state: "failed", detail: self.status)
+                        }
+                        return
+                    }
+                    self.previewThread = thread
+                    self.previewGrant = grant
+                    self.proposal = candidate
+                    self.status = "Verify the destination and contents before approving."
+                } catch { self.status = error.localizedDescription }
             }
         }
+    }
+}
+
+struct PendingWriteView: View {
+    @ObservedObject private var model = PendingWriteReview.shared
+
+    var body: some View {
+        Form {
+            PendingWriteControls()
+        }
+        .navigationTitle("Pending file change")
+        .onAppear { if !model.busy && model.proposal == nil { model.review("preview") } }
+    }
+}
+
+struct PendingWriteControls: View {
+    @ObservedObject private var model = PendingWriteReview.shared
+    @ObservedObject private var companion = CompanionSession.shared
+    @AppStorage("device.protectedWrites") private var protectedWrites = false
+    @AppStorage("device.nativeFileGrant") private var grantData = Data()
+    @State private var confirmProtected = false
+    var inline = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !inline { Text(companion.status).font(.footnote) }
+            if let proposal = model.proposal {
+                Text(proposal.deleting ? "Delete file" : (proposal.replacing ? "Replace existing file" : "Create file"))
+                    .font(.headline)
+                Text(verbatim: proposal.path).textSelection(.enabled)
+                if proposal.deleting {
+                    Text("Approval backs up this file, then deletes the original.").font(.caption)
+                } else {
+                    ScrollView {
+                        Text(verbatim: proposal.text).font(.system(.footnote, design: .monospaced))
+                            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: inline ? 130 : 320)
+                    Text("Approval saves the complete text above. Replacing can change metadata.").font(.caption)
+                }
+                if !proposal.allowed { Text("Blocked by Device Permissions. You can still reject.").font(.caption) }
+                ViewThatFits(in: .horizontal) {
+                    HStack { rejectButton; approveButton(proposal) }
+                    VStack(alignment: .leading) { rejectButton; approveButton(proposal) }
+                }
+                if protectedWrites, let folder = ContextPortFileGrant.load(grantData)?.devicePath {
+                    Button("Approve with protected helper", role: .destructive) { confirmProtected = true }
+                        .disabled(!proposal.allowed)
+                        .confirmationDialog("Apply this change with root privileges?", isPresented: $confirmProtected, titleVisibility: .visible) {
+                            Button("Apply protected change", role: .destructive) { model.review("claim_device") }
+                        } message: {
+                            Text(verbatim: (folder == "/" ? "" : folder) + "/" + proposal.path +
+                                "\nExisting contents will be backed up. System changes can prevent startup.")
+                        }
+                }
+            }
+            if model.busy { ProgressView() }
+            Text(verbatim: model.status).font(.caption).textSelection(.enabled)
+            Button("Refresh request") { model.review("preview") }.font(.footnote)
+        }
+        .disabled(model.busy)
+    }
+
+    private var rejectButton: some View {
+        Button("Reject") { model.review("reject") }.buttonStyle(.bordered)
+    }
+
+    private func approveButton(_ proposal: PendingWriteReview.Proposal) -> some View {
+        Button(proposal.deleting ? "Back up and delete" : (proposal.replacing ? "Approve replacement" : "Approve creation"),
+               role: proposal.deleting || proposal.replacing ? .destructive : nil) {
+            model.review("approve")
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(!proposal.allowed)
     }
 }
