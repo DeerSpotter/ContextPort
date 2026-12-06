@@ -192,8 +192,10 @@ enum ChatHealth {
             trace("unavailable", "WebView is loading, unsupported, or changed URL.")
             return .unavailable
         }
-        let args = ["report": report, "expectedURL": expectedURL.absoluteString]
         do {
+            let rules = try ProviderRuleStore.load().active
+            let args: [String: Any] = ["report": report, "expectedURL": expectedURL.absoluteString,
+                                       "providerRules": rules.javascriptArguments]
             let inserted = (try await web.callAsyncJavaScript(manualInsert, arguments: args,
                 in: nil, contentWorld: .page) as? Bool) == true
             trace("composer_insert", "inserted=\(inserted)")
@@ -496,13 +498,15 @@ enum ChatHealth {
             }
             let report = resultReport(request, passed: passed, data: data)
             onProgress?("Returning command result to chat…")
-            let args: [String: Any] = ["path": path, "message": message, "report": report, "mapVerified": mappedTurn != nil]
+            let rules = try ProviderRuleStore.load().active
+            let args: [String: Any] = ["path": path, "message": message, "report": report,
+                                       "mapVerified": mappedTurn != nil, "providerRules": rules.javascriptArguments]
             var result = try await web.callAsyncJavaScript(send, arguments: args,
                 in: nil, contentWorld: .page) as? String
             trace("composer_insert", result ?? "No insertion result.")
             if result == "inserted" {
                 try ledger.advance(requestKey, to: .drafted)
-                let deadline = Date().addingTimeInterval(12)
+                let deadline = Date().addingTimeInterval(TimeInterval(rules.waitSeconds))
                 var readiness = "composer_unavailable"
                 var clicked = false
                 while Date() < deadline && stillAllowed() {
@@ -610,12 +614,17 @@ enum ChatHealth {
     function sendControlVisible(el) {
       if (!el || !el.isConnected) return false;
       const r = el.getBoundingClientRect(), s = getComputedStyle(el);
-      return r.width >= 12 && r.height >= 12 && s.visibility !== 'hidden' &&
+      const minimum = typeof providerRules !== 'undefined' ? providerRules.minimumSize : 12;
+      return r.width >= minimum && r.height >= minimum && s.visibility !== 'hidden' &&
         s.display !== 'none' && s.pointerEvents !== 'none' &&
         !el.closest('[aria-hidden="true"],[inert]');
     }
     function findSendButton(editor) {
-      const selector = '[data-testid="send-button"],#composer-submit-button[aria-label*="Send"],button[aria-label="Send prompt"],button[aria-label="Send message"]';
+      const defaults = '[data-testid="send-button"],#composer-submit-button[aria-label*="Send"],button[aria-label="Send prompt"],button[aria-label="Send message"]';
+      const rules = typeof providerRules !== 'undefined' ? providerRules : {};
+      const simple = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value);
+      const selector = simple(rules.sendTestID) ? 'button[data-testid="' + rules.sendTestID + '"]' :
+        simple(rules.sendButtonID) ? 'button[id="' + rules.sendButtonID + '"]' : defaults;
       const scopes = [editor?.closest('form'), editor?.closest('#composer-background'),
         editor?.closest('[data-testid="composer"]')].filter(Boolean);
       const candidates = new Set();

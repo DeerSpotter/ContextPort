@@ -25,15 +25,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 Tests/test_ai_permissions.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
-          python3 Tests/test_device_claim.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
-          python3 Tests/test_reviewed_change.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
-          python3 Tests/test_scoped_reader.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
-          python3 Tests/test_embedded_share.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
-          python3 Tests/test_device_dav.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
-          python3 Tests/test_command_bridge.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
-          python3 Tests/test_command_receipts.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
-          node Tests/test_composer_submission.cjs ChatGPTWebView/Web/ChatHealth.swift 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+          bash Tests/preflight.sh 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+      - name: Cache verified Python support archive
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/contextport-python
+          key: contextport-python-support-${{ hashFiles('prepare-python.sh') }}
+
       - name: Prepare iOS simulator project
         shell: bash
         run: |

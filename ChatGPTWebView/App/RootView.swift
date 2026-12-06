@@ -772,6 +772,7 @@ private struct SettingsView: View {
                 }
 
                 Section("Tools") {
+                    NavigationLink("Recovery & Device Tests") { DeviceRecoveryCenter() }
                     NavigationLink("Device Permissions") { DevicePermissions() }
                     NavigationLink("Tools and IPA Builds") { ContextPortToolsView() }
                 }

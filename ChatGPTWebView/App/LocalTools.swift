@@ -49,6 +49,9 @@ struct LocalToolsView: View {
 
     var body: some View {
         Form {
+            Section("Recovery") {
+                NavigationLink("Provider Send configuration") { ProviderRulesView() }
+            }
             Section("Download rules") {
                 TextField("Extra extensions, e.g. stp, dwg", text: $extensions)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
