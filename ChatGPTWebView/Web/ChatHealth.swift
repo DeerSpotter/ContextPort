@@ -762,31 +762,32 @@ enum ChatHealth {
                 let events = defaults.stringArray(forKey: ChatDeviceRequest.history) ?? []
                 let grant = grantData.flatMap { ContextPortFileGrant.load($0) }
                 passed = runtime.passed
-                data = try JSONSerialization.data(withJSONObject: [
-                    "source_commit": Bundle.main.object(forInfoDictionaryKey: "ContextPortSourceCommit") as? String ?? "unknown",
-                    "process_uid": Int(getuid()),
-                    "process_euid": Int(geteuid()),
-                    "current_chat_authorized": authorized,
-                    "native_root_listing": nativeRootListing,
-                    "filesystem_backend": "in_process_app_permissions",
-                    "optional_protected_reader": DeviceReaderStatus.shared.message,
-                    "native_executor": runtime.native_executor,
-                    "bundled_python": runtime.bundled_python,
-                    "embedded_mcp": runtime.embedded_mcp,
-                    "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
-                    "local_mcp_sample_read": CompanionSession.shared.sampleVerified,
-                    "mcp_status": CompanionSession.shared.status,
-                    "webdav_verified": CompanionSession.shared.sampleVerified,
-                    "ai_file_tools": authorized ? AIFilePermissions.operations.filter { AIFilePermissions.allows($0) } : [],
-                    "ai_custom_tools": authorized ? AIFilePermissions.customOperations.filter { AIFilePermissions.allows($0) } : [],
-                    "ai_ui_tools": authorized ? AIFilePermissions.inspectionOperations.filter { AIFilePermissions.allows($0) } : [],
-                    "ai_cloud_tools": authorized ? AIFilePermissions.cloudOperations.filter { AIFilePermissions.allows($0) } : [],
-                    "ai_agent_tools": authorized ? AIFilePermissions.agentOperations.filter { AIFilePermissions.allows($0) } : [],
-                    "native_file_grant": authorized && grant?.conversation == id,
-                    "saved_downloads": events.filter { $0.contains(" Saved ") }.count,
-                    "failed_downloads": events.filter { $0.contains(" Failed: ") }.count,
-                    "transport": "contextport_native_webview"
-                ], options: [.sortedKeys])
+                // Explicitly type each field to avoid a single oversized Swift constraint expression.
+                var diagnostics: [String: Any] = [:]
+                diagnostics["source_commit"] = Bundle.main.object(forInfoDictionaryKey: "ContextPortSourceCommit") as? String ?? "unknown"
+                diagnostics["process_uid"] = Int(getuid())
+                diagnostics["process_euid"] = Int(geteuid())
+                diagnostics["current_chat_authorized"] = authorized
+                diagnostics["native_root_listing"] = nativeRootListing
+                diagnostics["filesystem_backend"] = "in_process_app_permissions"
+                diagnostics["optional_protected_reader"] = DeviceReaderStatus.shared.message
+                diagnostics["native_executor"] = runtime.native_executor
+                diagnostics["bundled_python"] = runtime.bundled_python
+                diagnostics["embedded_mcp"] = runtime.embedded_mcp
+                diagnostics["build"] = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
+                diagnostics["local_mcp_sample_read"] = CompanionSession.shared.sampleVerified
+                diagnostics["mcp_status"] = CompanionSession.shared.status
+                diagnostics["webdav_verified"] = CompanionSession.shared.sampleVerified
+                diagnostics["ai_file_tools"] = authorized ? AIFilePermissions.operations.filter { AIFilePermissions.allows($0) } : []
+                diagnostics["ai_custom_tools"] = authorized ? AIFilePermissions.customOperations.filter { AIFilePermissions.allows($0) } : []
+                diagnostics["ai_ui_tools"] = authorized ? AIFilePermissions.inspectionOperations.filter { AIFilePermissions.allows($0) } : []
+                diagnostics["ai_cloud_tools"] = authorized ? AIFilePermissions.cloudOperations.filter { AIFilePermissions.allows($0) } : []
+                diagnostics["ai_agent_tools"] = authorized ? AIFilePermissions.agentOperations.filter { AIFilePermissions.allows($0) } : []
+                diagnostics["native_file_grant"] = authorized && grant?.conversation == id
+                diagnostics["saved_downloads"] = events.filter { $0.contains(" Saved ") }.count
+                diagnostics["failed_downloads"] = events.filter { $0.contains(" Failed: ") }.count
+                diagnostics["transport"] = "contextport_native_webview"
+                data = try JSONSerialization.data(withJSONObject: diagnostics, options: [.sortedKeys])
             } else {
                 do {
                     guard permittedAtStart else {
