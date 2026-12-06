@@ -478,23 +478,49 @@ enum ChatHealth {
             trace("composer_insert", result ?? "No insertion result.")
             if result == "inserted" {
                 try ledger.advance(requestKey, to: .drafted)
-                try await Task.sleep(nanoseconds: 350_000_000)
-                if mappedTurn != nil {
-                    let fresh = try await ChatGPTConversationMapCapture.captureLatest(from: web)
-                    if let user = fresh.latestUser, CommandReceiptLedger.matchesReport(user.content, id: request.id) {
-                        try ledger.advance(requestKey, to: .delivered)
-                        trace("delivery_confirmed", "Manually submitted matching request ID.")
-                        return finish("Latest command result already delivered.")
+                let deadline = Date().addingTimeInterval(12)
+                var readiness = "composer_unavailable"
+                var clicked = false
+                while Date() < deadline && stillAllowed() {
+                    readiness = (try await web.callAsyncJavaScript(submitReadiness, arguments: args,
+                        in: nil, contentWorld: .page) as? String) ?? "no_readiness_result"
+                    trace("composer_readiness", readiness, distinct: true)
+                    if readiness == "draft_changed_or_sent" {
+                        if mappedTurn != nil {
+                            let fresh = try await ChatGPTConversationMapCapture.captureLatest(from: web)
+                            if let user = fresh.latestUser, CommandReceiptLedger.matchesReport(user.content, id: request.id) {
+                                try ledger.advance(requestKey, to: .delivered)
+                                trace("delivery_confirmed", "Manually submitted matching request ID.")
+                                return finish("Latest command result already delivered.")
+                            }
+                        }
+                        return finish("Result draft changed or was sent manually; not resubmitting.")
                     }
+                    if readiness == "route_changed" || readiness == "attachments_present" { break }
+                    if readiness == "ready" {
+                        guard try await verifyLatest(), stillAllowed() else {
+                            trace("cancelled", "Latest turn or permissions changed before submission; review draft.")
+                            return finish("Command cancelled before submission; review the draft.")
+                        }
+                        try ledger.advance(requestKey, to: .submitting)
+                        result = try await web.callAsyncJavaScript(submit, arguments: args,
+                            in: nil, contentWorld: .page) as? String
+                        if result == "Requested submission. Check the conversation for delivery." {
+                            clicked = true
+                            break
+                        }
+                        readiness = result ?? "unknown_submission_result"
+                        if !["composer_unavailable", "send_button_missing_or_ambiguous", "send_button_disabled",
+                             "response_streaming_or_command_changed"].contains(readiness) { break }
+                        try ledger.advance(requestKey, to: .drafted)
+                    }
+                    onProgress?("Waiting for Send: " + readiness)
+                    try await Task.sleep(nanoseconds: 250_000_000)
                 }
-                guard try await verifyLatest(), stillAllowed() else {
-                    trace("cancelled", "Latest turn or permissions changed before submission; review draft.")
-                    return finish("Command cancelled before submission; review the draft.")
+                if !clicked {
+                    trace("composer_submit_blocked", readiness)
+                    return finish("Result prepared; automatic Send blocked: " + readiness + ". Review the existing draft.")
                 }
-                // Record submission intent before touching the send control.
-                try ledger.advance(requestKey, to: .submitting)
-                result = try await web.callAsyncJavaScript(submit, arguments: args,
-                    in: nil, contentWorld: .page) as? String
             }
             trace("composer_submit", result ?? "No submission result.")
             guard result == "Requested submission. Check the conversation for delivery." else {
@@ -557,6 +583,28 @@ enum ChatHealth {
     function scopeFor(el) {
       return el?.closest('form') || el?.closest('#composer-background') || el?.closest('[data-testid="composer"]');
     }
+    function sendControlVisible(el) {
+      if (!el || !el.isConnected) return false;
+      const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+      return r.width >= 12 && r.height >= 12 && s.visibility !== 'hidden' &&
+        s.display !== 'none' && s.pointerEvents !== 'none' &&
+        !el.closest('[aria-hidden="true"],[inert]');
+    }
+    function findSendButton(editor) {
+      const selector = '[data-testid="send-button"],#composer-submit-button[aria-label*="Send"],button[aria-label="Send prompt"],button[aria-label="Send message"]';
+      const scopes = [editor?.closest('form'), editor?.closest('#composer-background'),
+        editor?.closest('[data-testid="composer"]')].filter(Boolean);
+      const candidates = new Set();
+      for (const scope of scopes) {
+        for (const button of scope.querySelectorAll(selector)) {
+          if (sendControlVisible(button)) candidates.add(button);
+        }
+      }
+      return candidates.size === 1 ? candidates.values().next().value : null;
+    }
+    function buttonReady(button) {
+      return !!button && !button.disabled && button.getAttribute('aria-disabled') !== 'true';
+    }
     function hasAttachments(scope) {
       return !scope || !!scope.querySelector('img,video,audio,[data-testid*="attachment"],[aria-label*="Remove"]') ||
         Array.from(scope.querySelectorAll('input[type=file]')).some(el => el.files.length);
@@ -593,9 +641,9 @@ enum ChatHealth {
         document.querySelector('[data-testid="stop-button"]')) return false;
     const editor = findEditor();
     const scope = scopeFor(editor);
-    const button = scope?.querySelector('[data-testid="send-button"],#composer-submit-button[aria-label*="Send"],button[aria-label="Send prompt"],button[aria-label="Send message"]');
+    const button = findSendButton(editor);
     if (!editor || editorText(editor) !== report.trim() || hasAttachments(scope) ||
-        !visible(button) || button.disabled || button.getAttribute('aria-disabled') === 'true') return false;
+        !buttonReady(button)) return false;
     button.click();
     return true;
     """
@@ -681,12 +729,30 @@ enum ChatHealth {
     if (!insertReport(editor, report)) return 'Could not insert report. Open Connect & Test for the manual report.';
     return 'inserted';
     """
-    static let submit = composer + """
+    static let submissionChecks = composer + """
 
-    const button = form?.querySelector('[data-testid="send-button"],#composer-submit-button[aria-label*="Send"],button[aria-label="Send prompt"],button[aria-label="Send message"]');
-    if (!clearToSend() || editorText(editor) !== report.trim() || !visible(button) || button.disabled || button.getAttribute('aria-disabled') === 'true')
-      return 'Review the draft and send manually.';
-    button.click();
+    function submissionState() {
+      if (location.origin !== 'https://chatgpt.com' || location.pathname !== path ||
+          document.visibilityState !== 'visible') return 'route_changed';
+      if (!editor || !form) return 'composer_unavailable';
+      if (editorText(editor) !== report.trim()) return 'draft_changed_or_sent';
+      if (hasAttachments(form)) return 'attachments_present';
+      if (!clearToSend()) return 'response_streaming_or_command_changed';
+      const button = findSendButton(editor);
+      if (!button) return 'send_button_missing_or_ambiguous';
+      if (!buttonReady(button)) return 'send_button_disabled';
+      return 'ready';
+    }
+    """
+    static let submitReadiness = submissionChecks + """
+
+    return submissionState();
+    """
+    static let submit = submissionChecks + """
+
+    const state = submissionState();
+    if (state !== 'ready') return state;
+    findSendButton(editor).click();
     return 'Requested submission. Check the conversation for delivery.';
     """
 }

@@ -74,6 +74,7 @@ jobs:
           set -euo pipefail
           python3 Tests/test_command_bridge.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
           python3 Tests/test_command_receipts.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+          node Tests/test_composer_submission.cjs ChatGPTWebView/Web/ChatHealth.swift 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
           python3 Tests/test_ai_permissions.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
           python3 Tests/test_device_claim.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
           python3 Tests/test_reviewed_change.py 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
