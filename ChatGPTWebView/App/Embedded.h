@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <WebKit/WebKit.h>
 NS_ASSUME_NONNULL_BEGIN
 NSDictionary<NSString *, NSString *> *CPInvoke(NSString *source, NSString *mode, NSString *value, NSString *grants);
 NS_ASSUME_NONNULL_END
@@ -9,3 +10,8 @@ int CPScopedOpen(int root, NSString * _Nonnull path);
 NSString * _Nullable CPFileIdentity(int fd);
 int CPReviewedChange(int parent, NSString * _Nonnull name, int payload, BOOL deleting);
 NSString * _Nonnull CPReaderStage(void);
+
+// Explicit lifecycle hooks for app-owned chat WebViews, no swizzling.
+void CPInstallChatScrollRecovery(WKWebView * _Nonnull webView);
+void CPAttachChatScrollRecovery(WKWebView * _Nonnull webView);
+void CPInstallConversationScrollGuard(WKWebView * _Nonnull webView);
