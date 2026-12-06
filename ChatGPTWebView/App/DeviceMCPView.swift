@@ -635,7 +635,7 @@ private struct DeviceConsole: View {
     }
 }
 
-private struct DeviceDirectory: View {
+struct DeviceDirectory: View {
     let url: URL
     @State private var items: [URL] = []
     @State private var failure: String?
