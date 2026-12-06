@@ -8,7 +8,6 @@ enum ChatRibbonAction {
     case refresh
     case stop
     case scrollToBottom
-    case connectDevice
     case scanLatestCommand
 }
 
@@ -62,12 +61,14 @@ struct RootView: View {
     @AppStorage("device.autoStart") private var autoStart = true
     @State private var deviceRequest: ChatDeviceRequest?
     @State private var isShowingSettings = false
+    @State private var isShowingDevicePanel = false
 
     var body: some View {
         ZStack(alignment: .bottom) {
             ZStack {
                 AIChatTabView(actionBridge: chatActions,
-                              isChatActive: selectedTab == .assistant && !isShowingSettings && deviceRequest == nil)
+                              isChatActive: selectedTab == .assistant && !isShowingSettings && deviceRequest == nil,
+                              devicePanel: $isShowingDevicePanel)
                     .safeAreaInset(edge: .top, spacing: 0) {
                         if !chatActions.scanStatus.isEmpty {
                             HStack(spacing: 8) {
@@ -156,6 +157,12 @@ struct RootView: View {
                     isShowingProfiles = false
                     chatActions.request(.scanLatestCommand)
                 },
+                onConnect: {
+                    isShowingProfiles = false
+                    selectedTab = .assistant
+                    isShowingDevicePanel = true
+                    DeveloperLiveInterceptorModel.native("ribbon", "connect_test", detail: "Native device panel opened.")
+                },
                 onProfiles: {
                     isShowingProfiles.toggle()
                 },
@@ -165,8 +172,8 @@ struct RootView: View {
                     DeveloperLiveInterceptorModel.native("settings", "opened", detail: "Native settings route opened.")
                 }
             )
-            .allowsHitTesting(!isShowingSettings)
-            .accessibilityHidden(isShowingSettings)
+            .allowsHitTesting(!isShowingSettings && !isShowingDevicePanel)
+            .accessibilityHidden(isShowingSettings || isShowingDevicePanel)
             .zIndex(4)
 
             // Use an explicit native route instead of competing sheet presenters.
@@ -248,6 +255,7 @@ private struct CompactBottomSwitcher: View {
     let developerModeEnabled: Bool
     @ObservedObject var actionBridge: ChatActionBridge
     let onScan: () -> Void
+    let onConnect: () -> Void
     let onProfiles: () -> Void
     let onSettings: () -> Void
 
@@ -271,13 +279,11 @@ private struct CompactBottomSwitcher: View {
 
             ChatActionRibbonControl(bridge: actionBridge, onScan: onScan)
 
-            Button {
-                selectedTab = .assistant
-                actionBridge.request(.connectDevice)
-            } label: {
+            Button(action: onConnect) {
                 Image(systemName: "externaldrive.badge.checkmark")
                     .font(.system(size: 17, weight: .semibold))
-                    .frame(width: 38, height: 32)
+                    .frame(width: 44, height: 34)
+                    .contentShape(Rectangle())
                     .foregroundColor(.secondary)
             }
             .buttonStyle(.plain)

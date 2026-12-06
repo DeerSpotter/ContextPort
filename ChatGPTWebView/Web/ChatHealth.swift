@@ -289,11 +289,26 @@ enum ChatHealth {
     private static var scanning = false
     private static var lastManualRequest: String?
 
+    static func monitorStatus(_ value: String) {
+        if defaults.string(forKey: "device.commandMonitorStatus") != value {
+            defaults.set(value, forKey: "device.commandMonitorStatus")
+        }
+    }
+
     static func monitor(_ web: WKWebView, _ profile: String) async {
         while !Task.isCancelled {
-            if enabled, let id = thread(web, profile), id == defaults.string(forKey: key),
-               web.window != nil, !web.isLoading {
-                _ = await scanOnce(web, profile, manual: false)
+            if !enabled {
+                monitorStatus("Automatic requests are disabled.")
+            } else if web.window == nil {
+                monitorStatus("Waiting for the chat WebView to attach.")
+            } else if web.isLoading {
+                monitorStatus("Waiting for the chat page to finish loading.")
+            } else if let id = thread(web, profile), id == defaults.string(forKey: key) {
+                monitorStatus("Reading the newest turn in the authorized conversation.")
+                let result = await scanOnce(web, profile, manual: false)
+                if !Task.isCancelled { monitorStatus(result) }
+            } else {
+                monitorStatus("Current page is not the authorized saved conversation.")
             }
             // A bounded provider read costs more than the old DOM-only poll.
             do { try await Task.sleep(nanoseconds: 8_000_000_000) } catch { return }

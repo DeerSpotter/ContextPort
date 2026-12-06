@@ -13,7 +13,9 @@ struct AIChatTabView: View {
     @AppStorage("device.healthThread") private var healthThread = ""
     @AppStorage("device.nativeFileGrant") private var nativeFileGrant = Data()
     @AppStorage("device.autoStart") private var automaticCompanion = true
-    @State private var devicePanel = false
+    @Binding var devicePanel: Bool
+    @AppStorage("device.commandMonitorStatus") private var monitorStatus = "Monitor has not started."
+    @AppStorage("device.healthStatus") private var commandStatus = ""
     @State private var deviceReport = ""
     @State private var deviceStage = ""
     @State private var runtimeSummary = ""
@@ -45,9 +47,13 @@ struct AIChatTabView: View {
             }
             .task(id: [activeSessionID, healthThread, nativeFileGrant.base64EncodedString(),
                        String(scenePhase == .active && automaticCompanion && isChatActive && !devicePanel)]) {
-                guard scenePhase == .active, automaticCompanion, isChatActive,
-                      !devicePanel, !healthThread.isEmpty,
-                      provider.id == .chatGPT else { return }
+                guard provider.id == .chatGPT else { ChatHealth.monitorStatus("Unsupported provider."); return }
+                guard automaticCompanion else { ChatHealth.monitorStatus("Automatic requests are disabled."); return }
+                guard !healthThread.isEmpty else { ChatHealth.monitorStatus("No saved conversation authorized."); return }
+                guard scenePhase == .active, isChatActive, !devicePanel else {
+                    ChatHealth.monitorStatus("Paused while a native panel is open or the app is inactive.")
+                    return
+                }
                 await ChatHealth.monitor(webViewStore.webView, activeSessionID)
             }
             .ignoresSafeArea(.container, edges: .bottom)
@@ -102,7 +108,10 @@ struct AIChatTabView: View {
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
                 setTypingPriority(false)
             }
-            .sheet(isPresented: $devicePanel) {
+            .allowsHitTesting(!devicePanel)
+            .accessibilityHidden(devicePanel)
+            .overlay {
+                if devicePanel {
                 NavigationStack {
                     Form {
                         Section("Connection") {
@@ -123,6 +132,21 @@ struct AIChatTabView: View {
                                 deviceStage = UserDefaults.standard.string(forKey: "device.healthStatus") ?? ""
                             }.disabled(deviceBusy || provider.id != .chatGPT)
                             Text("Temporary chats support the manual diagnostic report below. Authorizing a saved chat enables reads from Documents/AI Files or your selected folder and lets you use Insert AI Starter Prompt from the chat menu.")
+                        }
+                        Section("Command monitor") {
+                            Text(verbatim: monitorStatus)
+                                .font(.footnote).textSelection(.enabled)
+                                .accessibilityIdentifier("commandMonitorState")
+                            if !commandStatus.isEmpty {
+                                Text(verbatim: commandStatus).font(.footnote).textSelection(.enabled)
+                            }
+                            Button("Copy monitor status") {
+                                UIPasteboard.general.string = monitorStatus + "\n" + commandStatus
+                            }
+                            Button("Return to chat and scan latest command") {
+                                devicePanel = false
+                                actionBridge.request(.scanLatestCommand)
+                            }
                         }
                         Section("Report") {
                             Text(deviceReport.isEmpty ? "No checks yet." : deviceReport)
@@ -170,10 +194,14 @@ struct AIChatTabView: View {
                         }
                     }
                     .navigationTitle("Connect & Test")
-                    .toolbar { Button("Done") { devicePanel = false } }
+                    .toolbar { Button("Done") { devicePanel = false }
+                        .accessibilityIdentifier("contextPortConnectDone") }
                     .task {
                         if runtimeSummary.isEmpty && !deviceBusy { await testRuntime() }
                     }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(uiColor: .systemBackground))
                 }
             }
             .confirmationDialog(
@@ -319,12 +347,6 @@ struct AIChatTabView: View {
                 actionBridge.scanStatus = result
                 appModel.statusMessage = result
             }
-        case .connectDevice:
-            DeveloperLiveInterceptorModel.native("ribbon", "connect_test", detail: "User opened Connect & Test.", sessionID: activeSessionID)
-            deviceReport = ""
-            deviceStage = ""
-            runtimeSummary = ""
-            devicePanel = true
         }
     }
 

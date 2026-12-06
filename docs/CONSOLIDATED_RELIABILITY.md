@@ -11,3 +11,7 @@ Outstanding work: full dynamic MCP custom-tool invocation with per-tool approval
 The compact Send control no longer inherits the editor width threshold. Automatic submission waits up to 12 seconds for readiness, reports the specific blocker, revalidates the active conversation before clicking, and never repeats execution or a click with uncertain outcome. A fixture exercises production JS against documented DOM doubles.
 
 The app-side custom tool catalog lists only locally installed Python tools whose exact source digest has been opted in, excluding the service replacement. The chat protocol adds list_tools, request_tool and tool_result. Each execution and result release needs separate on-device approval. Requests and results are session-local; they are lost on restart and never automatically replayed. Python remains trusted in-process code, not a per-tool OS sandbox. The embedded MCP server's tools/list transport is unchanged; direct dynamic MCP discovery is outstanding. Full terminal, native helper repair, independent transactional updater and other recorded gaps remain outstanding. No stubs added.
+
+## Device panel recovery
+
+Replace the indirect Connect ribbon event and competing sheet with a directly bound native overlay, preserving the mounted chat. Add visible monitor status for authorization, WebView loading, capture results and errors. Regression fixture checks opening and closing twice. This does not establish the actual physical-device root cause or prove automatic capture works on the installed build.

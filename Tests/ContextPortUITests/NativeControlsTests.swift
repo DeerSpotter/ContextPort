@@ -29,6 +29,21 @@ final class NativeControlsTests: XCTestCase {
         }
     }
 
+    func testDevicePanelOpensClosesAndReopens() {
+        let app = launchApp()
+        let connect = app.buttons["contextPortConnectTest"]
+        for _ in 0..<2 {
+            XCTAssertTrue(connect.waitForExistence(timeout: 20), "Device ribbon control missing")
+            connect.tap()
+            let done = app.buttons["contextPortConnectDone"]
+            XCTAssertTrue(done.waitForExistence(timeout: 10), "Device panel did not open")
+            XCTAssertTrue(app.staticTexts["commandMonitorState"].waitForExistence(timeout: 10),
+                          "Monitor status unavailable")
+            done.tap()
+            XCTAssertTrue(connect.waitForExistence(timeout: 10), "Ribbon not restored")
+        }
+    }
+
     func testBundledRuntimeExecutesCommandsWithoutExternalDependencies() {
         let app = launchApp()
         let connect = app.buttons["contextPortConnectTest"]
