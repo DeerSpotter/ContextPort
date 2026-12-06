@@ -77,6 +77,7 @@ struct BundledDeviceLink: View {
     var body: some View {
         NavigationLink("Device filesystem (/)") { HelperDirectory(path: [], key: nil) }
         Text(status.message).font(.footnote)
+            .task { await status.verify() }
         Button("Check bundled reader again") { Task { await status.verify() } }
     }
 }

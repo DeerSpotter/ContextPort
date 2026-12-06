@@ -5,6 +5,14 @@ on:
     types: [labeled]
   workflow_dispatch:
     inputs:
+      signing_mode:
+        description: Leave app signing to the installer by default. Privileged mode explicitly adds experimental app entitlements.
+        required: true
+        type: choice
+        default: unsigned
+        options:
+          - unsigned
+          - privileged
       configuration:
         description: Build configuration
         required: true
@@ -29,6 +37,7 @@ permissions:
   pull-requests: write
 
 env:
+  SIGNING_MODE: ${{ inputs.signing_mode || 'unsigned' }}
   PROJECT_PATH: ChatGPTWebView.xcodeproj
   SCHEME_NAME: ChatGPTWebView
   ARCHIVE_PATH: build/ChatGPTWebView.xcarchive
@@ -70,7 +79,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: artifacts
-          key: contextport-trollstore-ipa-${{ runner.os }}-${{ inputs.configuration || 'Release' }}-ios${{ inputs.deployment_target || '16.0' }}-${{ env.SOURCE_SHA }}-${{ inputs.cache_version || 'v1' }}
+          key: contextport-ipa-${{ env.SIGNING_MODE }}-${{ runner.os }}-${{ inputs.configuration || 'Release' }}-ios${{ inputs.deployment_target || '16.0' }}-${{ env.SOURCE_SHA }}-${{ inputs.cache_version || 'v1' }}
 
       - name: Identify Xcode cache version
         if: steps.ipa_cache.outputs.cache-hit != 'true'
@@ -149,11 +158,15 @@ jobs:
           ditto "$APP_PATH" "$ARTIFACTS_PATH/Payload/$APP_NAME"
           cp ios-mcp/file_service.py "$ARTIFACTS_PATH/Payload/$APP_NAME/file_service.py"
           python3 ios-mcp/build_packages.py "$ARTIFACTS_PATH/Payload/$APP_NAME"
-          bash ios-mcp/native/package.sh "$ARTIFACTS_PATH/Payload/$APP_NAME"
+          PACKAGED="$ARTIFACTS_PATH/Payload/$APP_NAME"
+          bash ios-mcp/native/package.sh "$PACKAGED" "$SIGNING_MODE"
+          python3 Tests/verify_archive_signing.py "$APP_PATH" "$PACKAGED" "$SIGNING_MODE"
           python3 Tests/verify_runtime_bundle.py "$ARTIFACTS_PATH/Payload/$APP_NAME"
 
           SHORT_SHA="${SOURCE_SHA::7}"
-          IPA_NAME="ContextPort-${SHORT_SHA}-${BUILD_CONFIGURATION}.ipa"
+          SUFFIX=""
+          if [[ "$SIGNING_MODE" == privileged ]]; then SUFFIX="-privileged"; fi
+          IPA_NAME="ContextPort-${SHORT_SHA}-${BUILD_CONFIGURATION}${SUFFIX}.ipa"
           (
             cd "$ARTIFACTS_PATH"
             ditto -c -k --sequesterRsrc --keepParent Payload "$IPA_NAME"
@@ -165,7 +178,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: artifacts
-          key: contextport-trollstore-ipa-${{ runner.os }}-${{ inputs.configuration || 'Release' }}-ios${{ inputs.deployment_target || '16.0' }}-${{ env.SOURCE_SHA }}-${{ inputs.cache_version || 'v1' }}
+          key: contextport-ipa-${{ env.SIGNING_MODE }}-${{ runner.os }}-${{ inputs.configuration || 'Release' }}-ios${{ inputs.deployment_target || '16.0' }}-${{ env.SOURCE_SHA }}-${{ inputs.cache_version || 'v1' }}
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
@@ -186,9 +199,9 @@ jobs:
             echo "- Minimum iOS version: \`$DEPLOYMENT_TARGET\`"
             echo "- Commit: \`$SOURCE_SHA\`"
             echo "- Reused cached IPA: \`${{ steps.ipa_cache.outputs.cache-hit == 'true' }}\`"
-            echo "- Signing: ad hoc with TrollStore entitlements"
+            echo "- App signing mode: $SIGNING_MODE. Embedded frameworks are unchanged."
             echo
-            echo "Download the IPA from the workflow run's Artifacts section. Install with TrollStore to retain the helper entitlements."
+            echo "Download the IPA from the workflow run's Artifacts section. The default IPA leaves app signing to the installer. Root operations require compatible app entitlements."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Update PR build diagnostics

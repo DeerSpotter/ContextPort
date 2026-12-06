@@ -180,7 +180,6 @@ struct RootView: View {
                 .zIndex(5)
             }
         }
-        .task { await DeviceReaderStatus.shared.verify() }
         .onChange(of: DeviceMCPLauncher.scope(sharedGrant, thread: sharedThread)) { _ in
             Task { await CompanionSession.shared.updateShare() }
         }

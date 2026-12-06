@@ -5,17 +5,33 @@ reader="$app/helpers/ContextPortReader"
 here=$(dirname "$0")
 xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -fobjc-arc -O2 -framework Foundation "$here/DeviceReader.m" -o "$reader"
 codesign --force --sign - --entitlements "$here/reader.plist" "$reader"
-while IFS= read -r -d "" framework; do
-  codesign --force --sign - "$framework"
-done < <(find "$app/Frameworks" -depth -type d -name "*.framework" -print0)
-codesign --force --sign - --entitlements "$here/app.plist" "$app"
 test -x "$reader"
-for target in "$reader" "$app"; do
-  codesign --verify "$target"
-done
-python3 - "$here" "$reader" "$app" <<'PY'
+codesign --verify "$reader"
+mode=${2:-unsigned}
+case "$mode" in
+  unsigned)
+    echo "Leaving the archived app executable and frameworks unchanged for installer signing."
+    ;;
+  privileged)
+    # Sign only a standalone copy of the executable. Never re-sign the bundle or its frameworks.
+    executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")
+    staging=$(mktemp -d)
+    trap 'rm -rf "$staging"' EXIT
+    cp "$app/$executable" "$staging/$executable"
+    codesign --force --sign - --identifier "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" --entitlements "$here/app.plist" "$staging/$executable"
+    codesign --verify "$staging/$executable"
+    cp "$staging/$executable" "$app/$executable"
+    ;;
+  *) echo "error: Unknown signing mode $mode" >&2; exit 1 ;;
+esac
+python3 - "$here" "$reader" "$app" "$mode" <<'PY'
 import pathlib, plistlib, subprocess, sys
-for name, target in zip(("reader", "app"), sys.argv[2:]):
+targets = [("reader", sys.argv[2])]
+if sys.argv[4] == "privileged":
+    app = pathlib.Path(sys.argv[3])
+    executable = plistlib.loads((app / "Info.plist").read_bytes())["CFBundleExecutable"]
+    targets.append(("app", str(app / executable)))
+for name, target in targets:
     expected = plistlib.loads((pathlib.Path(sys.argv[1]) / (name + ".plist")).read_bytes())
     result = subprocess.run(["codesign", "--display", "--entitlements", "-", "--xml", target],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
