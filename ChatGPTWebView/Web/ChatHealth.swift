@@ -351,6 +351,32 @@ enum ChatHealth {
     // One executor for manual scans and foreground monitoring. Never replay chat history.
     private static var scanning = false
     private static var lastManualRequest: String?
+    private static var foregroundGeneration = 0
+
+    static func noteForegroundResume() {
+        foregroundGeneration &+= 1
+        monitorStatus("Resumed; checking the newest command and retained receipts.")
+        DeveloperLiveInterceptorModel.native("command", "foreground_resume",
+            detail: "Recheck latest rendered command and retained results.")
+    }
+
+    // Native deadlines release read-only WebKit callbacks that stall across
+    // suspension. The late callback is ignored, not cancelled or executed again.
+    static func boundedRead(_ web: WKWebView, script: String, arguments: [String: Any],
+                            world: WKContentWorld = .defaultClient, seconds: Double = 8) async throws -> Any {
+        try await withCheckedThrowingContinuation { continuation in
+            var finished = false
+            func finish(_ result: Result<Any, Error>) {
+                guard !finished else { return }
+                finished = true
+                continuation.resume(with: result)
+            }
+            web.callAsyncJavaScript(script, arguments: arguments, in: nil, in: world) { result in finish(result) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+                finish(.failure(NativeFileError("Read-only WebKit callback timed out; foreground watcher will recheck.")))
+            }
+        }
+    }
 
     static func monitorStatus(_ value: String) {
         if defaults.string(forKey: "device.commandMonitorStatus") != value {
@@ -390,8 +416,8 @@ enum ChatHealth {
 
     private static func readCommand(_ web: WKWebView, path: String) async throws -> DOMCommandProbe {
         let rules = try ProviderRuleStore.load().active
-        guard let json = try await web.callAsyncJavaScript(probe, arguments: ["path": path, "providerRules": rules.javascriptArguments],
-            in: nil, contentWorld: .defaultClient) as? String else {
+        guard let json = try await boundedRead(web, script: probe,
+            arguments: ["path": path, "providerRules": rules.javascriptArguments]) as? String else {
             throw NativeFileError("Rendered chat probe returned no result.")
         }
         return try JSONDecoder().decode(DOMCommandProbe.self, from: Data(json.utf8))
@@ -403,7 +429,18 @@ enum ChatHealth {
         var nextDeliveryRetry = Date.distantPast
         var retrySignature = ""
         var nextReconcile = Date.distantPast
+        var observedForeground = foregroundGeneration
+        var wasPresenting = false
         while !Task.isCancelled {
+            let presenting = canPresent()
+            if observedForeground != foregroundGeneration || (presenting && !wasPresenting) {
+                previous = ""
+                retrySignature = ""
+                nextDeliveryRetry = .distantPast
+                nextReconcile = .distantPast
+                observedForeground = foregroundGeneration
+            }
+            wasPresenting = presenting
             if !enabled {
                 monitorStatus("Automatic requests are disabled.")
             } else if !canPresent() {
@@ -436,10 +473,12 @@ enum ChatHealth {
                     }
                     await AgentOrchestrator.shared.observeChatGPT(web, conversation: id, canPresent: canPresent)
                     guard !Task.isCancelled, canPresent(), enabled, web.url == url, defaults.string(forKey: key) == id else { continue }
-                    await LiveUIInspection.refreshCacheIfDue(web, profile: profile, expectedURL: url)
+                    // Command recognition comes first; optional UI telemetry must
+                    // never gate the first post-resume command scan.
                     let observed = try await observeCommand(web, path: url.path, previous: previous,
                                                             waitMilliseconds: 12000)
                     guard !Task.isCancelled else { return }
+                    guard observedForeground == foregroundGeneration else { continue }
                     guard web.url == url, canPresent(), enabled, thread(web, profile) == id,
                           defaults.string(forKey: key) == id else { continue }
                     if !observed.message.isEmpty && observed.signature != previous && !scanning &&
@@ -455,6 +494,12 @@ enum ChatHealth {
                                 previous = ""
                                 retrySignature = observed.signature
                                 nextDeliveryRetry = Date().addingTimeInterval(15)
+                            } else if receipt.operation == "diagnostics" && receipt.report == nil &&
+                                      (receipt.phase == .claimed || receipt.phase == .running) {
+                                // An interrupted read-only diagnostic remains eligible.
+                                previous = ""
+                                retrySignature = observed.signature
+                                nextDeliveryRetry = Date().addingTimeInterval(15)
                             } else { previous = observed.signature }
                         }
                     } else if observed.reason != "unchanged" {
@@ -463,6 +508,9 @@ enum ChatHealth {
                            !scanning && canPresent() {
                             try await deliverCloudCompletion(web, profile: profile, conversation: id, url: url, canPresent: canPresent)
                         }
+                    }
+                    if canPresent(), !scanning, observed.message.isEmpty {
+                        await LiveUIInspection.refreshCacheIfDue(web, profile: profile, expectedURL: url)
                     }
                     if scanning || Date() < nextDeliveryRetry {
                         try await Task.sleep(nanoseconds: 750_000_000)
@@ -606,9 +654,9 @@ enum ChatHealth {
         for item in items {
             guard let report = item.report, enabled,
                   defaults.string(forKey: key) == conversation, web.url == url else { return }
-            let matched = try await web.callAsyncJavaScript(confirmRecent, arguments: [
+            let matched = try await boundedRead(web, script: confirmRecent, arguments: [
                 "path": url.path, "report": report, "providerRules": rules.javascriptArguments
-            ], in: nil, contentWorld: .defaultClient) as? Bool == true
+            ]) as? Bool == true
             if matched, enabled, defaults.string(forKey: key) == conversation, web.url == url {
                 try ledger.advance(item.key, to: .delivered)
             }
@@ -694,11 +742,20 @@ enum ChatHealth {
             let fingerprint = SHA256.hash(data: Data(observation.signature.utf8))
                 .map { String(format: "%02x", $0) }.joined()
             let retained = try ledger.recoverable(requestKey, fingerprint: fingerprint, scope: scope)
-            if let receipt = try ledger.read()[requestKey], retained == nil {
+            let prior = try ledger.read()[requestKey]
+            // Only diagnostics is safe to repeat after an interrupted execution.
+            // Same request identity, fingerprint and scope; no completed result,
+            // approval, mutation, or uncertain submission may be replayed.
+            let resumeDiagnostics = prior.map {
+                request.operation == "diagnostics" && $0.operation == "diagnostics" &&
+                    $0.fingerprint == fingerprint && $0.scope == scope && $0.report == nil &&
+                    ($0.phase == .claimed || $0.phase == .running)
+            } ?? false
+            if let receipt = prior, retained == nil, !resumeDiagnostics {
                 trace("duplicate", "Durable request receipt: " + receipt.phase.rawValue, distinct: !manual)
                 return finish("No new command: already claimed (" + receipt.phase.rawValue + "). Check Command Receipts; execution will not replay.")
             }
-            if retained == nil && (defaults.string(forKey: "device.lastHealthRequest") == requestKey || lastManualRequest == requestKey) {
+            if retained == nil && !resumeDiagnostics && (defaults.string(forKey: "device.lastHealthRequest") == requestKey || lastManualRequest == requestKey) {
                 trace("duplicate", "Request already submitted.", distinct: !manual)
                 return finish("No new command: the latest request has already been submitted.")
             }
@@ -710,7 +767,11 @@ enum ChatHealth {
             let permittedAtStart = AIFilePermissions.allows(request.operation)
             func stillAllowed() -> Bool {
                 guard !permittedAtStart || AIFilePermissions.allows(request.operation) else { return false }
-                guard !Task.isCancelled, web.url == url, web.window != nil else { return false }
+                guard !Task.isCancelled, web.url == url else { return false }
+                // iOS may temporarily detach the window while the scene is inactive.
+                // A detached visible chat is still invalid; presentation is checked
+                // separately before any composer interaction.
+                if canPresent() && web.window == nil { return false }
                 if (!manual || authorized) && !enabled { return false }
                 if authorized && (id != thread(web, profile) || defaults.string(forKey: key) != id) { return false }
                 return request.operation == "diagnostics" ||
@@ -747,8 +808,12 @@ enum ChatHealth {
                 trace("delivery_resumed", "Using durable completed result; no execution replay.")
                 status("Resuming retained command result: " + request.operation)
             } else {
-            guard try ledger.claim(requestKey, operation: request.operation, fingerprint: fingerprint, scope: scope) else {
-                return finish("No new command: request already claimed.")
+            if resumeDiagnostics {
+                trace("diagnostics_recovered", "Resuming interrupted read-only diagnostic with original receipt.")
+            } else {
+                guard try ledger.claim(requestKey, operation: request.operation, fingerprint: fingerprint, scope: scope) else {
+                    return finish("No new command: request already claimed.")
+                }
             }
             try ledger.advance(requestKey, to: .running)
             trace("execution_started", "authorized=\(authorized); operation=\(request.operation)")

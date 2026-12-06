@@ -42,8 +42,7 @@ enum LiveUIInspection {
         catch { rules = ProviderSendRules(); configurationError = true }
         let args: [String: Any] = ["path": expectedURL.path, "expectedURL": expectedURL.absoluteString,
                                    "providerRules": rules.javascriptArguments]
-        guard let raw = try await web.callAsyncJavaScript(script, arguments: args,
-            in: nil, contentWorld: .defaultClient) as? String,
+        guard let raw = try await ChatHealth.boundedRead(web, script: script, arguments: args) as? String,
             raw.utf8.count <= 49152, authorized(),
             let page = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
             page["ok"] as? Bool == true else {

@@ -57,14 +57,13 @@ struct AIChatTabView: View {
             }
             // The monitor activates the current route itself. Do not restart
             // it simply because activation changed the active chat or folder.
-            .task(id: [activeSessionID, String(scenePhase == .active && automaticCompanion && automaticRequests)]) {
+            // Do not cancel a claimed request merely because iOS suspends the scene.
+            // The shared presentation gate pauses scanning and delivery until active.
+            .task(id: [activeSessionID, String(automaticCompanion && automaticRequests)]) {
                 guard provider.id == .chatGPT else { ChatHealth.monitorStatus("Unsupported provider."); return }
                 guard automaticCompanion && automaticRequests else { ChatHealth.monitorStatus("Automatic requests are disabled."); return }
-                guard scenePhase == .active else {
-                    ChatHealth.monitorStatus("Paused while the app is inactive.")
-                    return
-                }
                 let gate = commandPresentation
+                gate.visible = canPresentCommand
                 await ChatHealth.monitor(webViewStore.webView, activeSessionID, canPresent: { gate.visible })
             }
             .ignoresSafeArea(.container, edges: .bottom)
@@ -115,7 +114,12 @@ struct AIChatTabView: View {
                 syncRibbonReadiness()
             }
             .onChange(of: scenePhase) { newPhase in
+                commandPresentation.visible = newPhase == .active && isChatActive && !devicePanel
                 DeveloperLiveInterceptorModel.native("app", "scene_phase", detail: String(describing: newPhase))
+                if newPhase == .active {
+                    ChatHealth.noteForegroundResume()
+                    return
+                }
                 guard newPhase == .inactive || newPhase == .background else { return }
                 persistAllLiveProfileSessions()
             }

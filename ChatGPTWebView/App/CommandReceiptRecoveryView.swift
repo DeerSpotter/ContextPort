@@ -8,7 +8,7 @@ struct CommandReceiptRecoveryView: View {
     var body: some View {
         List {
             Section("Execution recovery") {
-                Text("Completed results are retained until delivery is verified. The watcher retries eligible delivery in the original chat without running the command again. Uncertain sends are never repeated automatically. Review a retained report locally if the chat bridge cannot deliver it.")
+                Text("Completed results are retained until delivery is verified. The watcher retries eligible delivery in the original chat without running the command again. Uncertain sends are never repeated automatically. Only interrupted read-only diagnostics can resume their original execution receipt. Review a retained report locally if the chat bridge cannot deliver it.")
                 Button("Refresh receipts") { reload() }
                 Button("Copy diagnostic summary") {
                     UIPasteboard.general.string = records.prefix(50).map {
