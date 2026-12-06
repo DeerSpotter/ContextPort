@@ -8,6 +8,7 @@ enum AIFilePermissions {
     static let customOperations = ["list_tools", "request_tool", "tool_result"]
     static let inspectionOperations = ["inspect_ui"]
     static let cloudOperations = ["cloud_watch_status"]
+    static let agentOperations = ["agent_list", "agent_delegate", "agent_status"]
 
     static func allows(_ operation: String, defaults: UserDefaults = .standard) -> Bool {
         if operation == "diagnostics" { return true }
@@ -18,6 +19,7 @@ enum AIFilePermissions {
         switch operation {
         case "inspect_ui": return enabled("device.ai.inspectUI", true)
         case "cloud_watch_status": return enabled("device.ai.cloudWatch", true)
+        case "agent_list", "agent_delegate", "agent_status": return enabled("device.ai.agents", false)
         case "list_files": return enabled("device.ai.list", true)
         case "read_file": return enabled("device.ai.read", true)
         case "request_write": return enabled("device.ai.write", false)

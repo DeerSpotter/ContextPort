@@ -237,6 +237,10 @@ final class ChatGPTProfileSessionPool: NSObject, ObservableObject {
         }
     }
 
+    func existingStore(providerID: AIProviderID, profileID: String) -> ChatGPTWebViewStore? {
+        stores[AIProfileSessionKey(providerID: providerID, profileID: profileID)]
+    }
+
     func checkpointAllSessionURLs() {
         guard restoreLastChatEnabled else { return }
 

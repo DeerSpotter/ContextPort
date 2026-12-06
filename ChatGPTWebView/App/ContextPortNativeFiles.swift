@@ -121,6 +121,7 @@ enum ContextPortNativeFiles {
         var text: String? = nil
         var tool: String? = nil
         var request_id: String? = nil
+        var agent_id: String? = nil
     }
 
     struct Result: Encodable {

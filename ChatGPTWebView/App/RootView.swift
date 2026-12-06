@@ -230,6 +230,7 @@ struct RootView: View {
                 .zIndex(5)
             }
         }
+        .onAppear { AgentOrchestrator.shared.attach(profiles: profileManager, providers: providerManager) }
         .onChange(of: DeviceMCPLauncher.scope(sharedGrant, thread: sharedThread)) { _ in
             Task { await CompanionSession.shared.updateShare() }
         }
@@ -259,6 +260,7 @@ struct RootView: View {
             isShowingWorkspace = false
         }
         .onChange(of: appModel.openChatGPTTabRequestID) { _ in
+            isShowingSettings = false
             selectedTab = .assistant
             isShowingWorkspace = false
             isShowingProfiles = false
@@ -827,6 +829,7 @@ private struct SettingsView: View {
                     NavigationLink("Component Workspace") { ComponentWorkspaceView() }
                     NavigationLink("Extension Studio") { ExtensionStudioView() }
                     NavigationLink("Cloud Watches") { CloudWatchView() }
+                    NavigationLink("Agent Orchestrator") { AgentOrchestrationView() }
                     NavigationLink("Independent Extension Recovery") { ExtensionRecoveryView() }
                     NavigationLink("Recovery & Device Tests") { DeviceRecoveryCenter() }
                     NavigationLink("Device Permissions") { DevicePermissions() }

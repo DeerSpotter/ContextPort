@@ -303,6 +303,7 @@ final class ChatGPTWebViewStore: ObservableObject {
         delayedCaptureTask = nil
         cookieVault.delete(profileID: storageProfileID)
         browserStateVault.markLoggedOut(profileID: storageProfileID)
+        AgentOrchestrator.shared.revokeForSessionEnd(slot: storageProfileID)
     }
 
     private func scheduleProfileStateCapture() {
