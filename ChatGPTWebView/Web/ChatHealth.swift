@@ -395,6 +395,8 @@ enum ChatHealth {
         var previous = ""
         var previousRoute: URL?
         var nextDeliveryRetry = Date.distantPast
+        var retrySignature = ""
+        var nextReconcile = Date.distantPast
         while !Task.isCancelled {
             if !enabled {
                 monitorStatus("Automatic requests are disabled.")
@@ -409,19 +411,24 @@ enum ChatHealth {
                 guard activate(web, profile) else { continue }
                 if previousRoute != url {
                     previous = ""; previousRoute = url; nextDeliveryRetry = .distantPast
+                    retrySignature = ""; nextReconcile = .distantPast
                 }
                 do {
                     if changed { await CompanionSession.shared.updateShare() }
                     guard !Task.isCancelled, canPresent(), enabled, web.url == url,
                           defaults.string(forKey: key) == id else { continue }
-                    try await reconcileDelivery(web, conversation: id)
+                    if Date() >= nextReconcile {
+                        nextReconcile = Date().addingTimeInterval(5)
+                        try await reconcileDelivery(web, conversation: id)
+                    }
                     await LiveUIInspection.refreshCacheIfDue(web, profile: profile, expectedURL: url)
                     let observed = try await observeCommand(web, path: url.path, previous: previous,
                                                             waitMilliseconds: 12000)
                     guard !Task.isCancelled else { return }
                     guard web.url == url, canPresent(), enabled, thread(web, profile) == id,
                           defaults.string(forKey: key) == id else { continue }
-                    if !observed.message.isEmpty && observed.signature != previous && !scanning && Date() >= nextDeliveryRetry {
+                    if !observed.message.isEmpty && observed.signature != previous && !scanning &&
+                        (observed.signature != retrySignature || Date() >= nextDeliveryRetry) {
                         let result = await scanOnce(web, profile, manual: false, canPresent: canPresent,
                                                     observed: observed)
                         if !Task.isCancelled { monitorStatus(result) }
@@ -431,6 +438,7 @@ enum ChatHealth {
                             if receipt.report != nil && (receipt.phase == .completed || receipt.phase == .drafted) {
                                 // Retry delivery only; never re-execute a claimed operation.
                                 previous = ""
+                                retrySignature = observed.signature
                                 nextDeliveryRetry = Date().addingTimeInterval(15)
                             } else { previous = observed.signature }
                         }
@@ -485,7 +493,8 @@ enum ChatHealth {
     private static func reconcileDelivery(_ web: WKWebView, conversation: String) async throws {
         let ledger = try CommandReceiptLedger.deviceLedger()
         let items = try ledger.read().values.filter {
-            $0.key.hasPrefix(conversation + "|") && $0.phase == .submitting && $0.report != nil
+            $0.key.hasPrefix(conversation + "|") && $0.report != nil &&
+                [.completed, .drafted, .submitting].contains($0.phase)
         }.sorted { $0.timestamp > $1.timestamp }.prefix(16)
         guard !items.isEmpty, let url = web.url else { return }
         let rules = try ProviderRuleStore.load().active
