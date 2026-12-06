@@ -46,6 +46,10 @@ struct AIFilePermissionControls: View {
                     NotificationCenter.default.post(name: ChatHealth.authorize, object: nil)
                 }
             } else {
+                Button("Authorize the currently open chat") {
+                    NotificationCenter.default.post(name: ChatHealth.authorize, object: nil)
+                }
+                Text("Switching chats revokes the previous chat and resets the shared folder to AI Files.")
                 Button("Revoke chat and reset shared folder", role: .destructive) {
                     grant = Data()
                     thread = ""

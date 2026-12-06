@@ -59,7 +59,7 @@ private struct HelperListing: Decodable {
 @MainActor
 final class DeviceReaderStatus: ObservableObject {
     static let shared = DeviceReaderStatus()
-    @Published private(set) var message = "Checking bundled reader…"
+    @Published private(set) var message = "Bundled reader has not been checked."
 
     func verify() async {
         do {
@@ -96,7 +96,7 @@ private enum HelperAPI {
                 let code = CPDeviceRead(absolute, listing, handle.fileDescriptor)
                 try handle.close()
                 guard code == 0 else {
-                    throw HelperFailure(message: "ContextPortReader returned \(code) for \(absolute). " +
+                    throw HelperFailure(message: "ContextPortReader (\(CPReaderStage())) returned \(code) for \(absolute). " +
                         NSError(domain: NSPOSIXErrorDomain, code: Int(code)).localizedDescription)
                 }
                 return output

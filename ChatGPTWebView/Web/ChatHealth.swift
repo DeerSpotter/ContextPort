@@ -406,10 +406,13 @@ enum ChatHealth {
             let data: Data
             if request.operation == "diagnostics" {
                 let runtime = await checkRuntime()
+                await DeviceReaderStatus.shared.verify()
                 let events = defaults.stringArray(forKey: ChatDeviceRequest.history) ?? []
                 let grant = grantData.flatMap { ContextPortFileGrant.load($0) }
                 passed = runtime.passed
                 data = try JSONSerialization.data(withJSONObject: [
+                    "current_chat_authorized": authorized,
+                    "root_reader": DeviceReaderStatus.shared.message,
                     "native_executor": runtime.native_executor,
                     "bundled_python": runtime.bundled_python,
                     "embedded_mcp": runtime.embedded_mcp,
