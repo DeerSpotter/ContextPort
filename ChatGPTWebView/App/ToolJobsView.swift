@@ -38,6 +38,10 @@ struct ToolJobsView: View {
 
     var body: some View {
         Form {
+            Section("Persistent cloud monitoring") {
+                NavigationLink("Cloud Watches") { CloudWatchView() }
+                Text("Optional Cloudflare Workers continue checking approved tasks when this app is suspended. Existing local task requests remain available below.").font(.caption)
+            }
             Section("Request from chat") {
                 TextField("Paste task JSON", text: $requestText, axis: .vertical)
                     .textInputAutocapitalization(.never)

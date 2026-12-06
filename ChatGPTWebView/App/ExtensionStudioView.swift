@@ -163,6 +163,9 @@ struct ExtensionStudioView: View {
                 NavigationLink("Independent extension recovery") { ExtensionRecoveryView() }
                 NavigationLink("Existing Python tools") { LocalToolsView() }
             }
+            Section("Online monitoring") {
+                NavigationLink("Cloud Watches") { CloudWatchView() }
+            }
             Section("Native capability registry · API 1") {
                 ForEach(ExtensionPackage.Step.allCases, id: \.rawValue) { step in
                     LabeledContent(step.rawValue, value: step.detail).font(.caption)

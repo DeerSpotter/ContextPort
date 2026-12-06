@@ -238,6 +238,13 @@ struct RootView: View {
                 await CompanionSession.shared.refresh()
             }
         }
+        .task(id: companionPhase == .active) {
+            guard companionPhase == .active else { return }
+            while !Task.isCancelled {
+                await CloudWatchCenter.shared.refreshDue()
+                do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: ChatDeviceRequest.notification)) { event in
             guard deviceRequest == nil else { return }
             deviceRequest = event.object as? ChatDeviceRequest
@@ -819,6 +826,7 @@ private struct SettingsView: View {
                 Section("Tools") {
                     NavigationLink("Component Workspace") { ComponentWorkspaceView() }
                     NavigationLink("Extension Studio") { ExtensionStudioView() }
+                    NavigationLink("Cloud Watches") { CloudWatchView() }
                     NavigationLink("Independent Extension Recovery") { ExtensionRecoveryView() }
                     NavigationLink("Recovery & Device Tests") { DeviceRecoveryCenter() }
                     NavigationLink("Device Permissions") { DevicePermissions() }

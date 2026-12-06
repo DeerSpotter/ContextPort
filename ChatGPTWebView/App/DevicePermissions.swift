@@ -7,6 +7,7 @@ enum AIFilePermissions {
     static let operations = ["list_files", "read_file", "request_write", "request_delete"]
     static let customOperations = ["list_tools", "request_tool", "tool_result"]
     static let inspectionOperations = ["inspect_ui"]
+    static let cloudOperations = ["cloud_watch_status"]
 
     static func allows(_ operation: String, defaults: UserDefaults = .standard) -> Bool {
         if operation == "diagnostics" { return true }
@@ -16,6 +17,7 @@ enum AIFilePermissions {
         guard enabled("device.ai.enabled", true) else { return false }
         switch operation {
         case "inspect_ui": return enabled("device.ai.inspectUI", true)
+        case "cloud_watch_status": return enabled("device.ai.cloudWatch", true)
         case "list_files": return enabled("device.ai.list", true)
         case "read_file": return enabled("device.ai.read", true)
         case "request_write": return enabled("device.ai.write", false)
@@ -35,6 +37,7 @@ struct AIFilePermissionControls: View {
     @AppStorage("device.ai.delete") private var delete = false
     @AppStorage("device.ai.custom") private var custom = false
     @AppStorage("device.ai.inspectUI") private var inspectUI = true
+    @AppStorage("device.ai.cloudWatch") private var cloudWatch = true
     @AppStorage("device.nativeFileGrant") private var grant = Data()
     @AppStorage("device.healthThread") private var thread = ""
     @AppStorage("device.automaticRequests") private var automaticRequests = true
@@ -49,6 +52,7 @@ struct AIFilePermissionControls: View {
                 Toggle("Request single-file deletion", isOn: $delete)
                 Toggle("Allow reviewed custom tool requests", isOn: $custom)
                 Toggle("Allow live UI structure inspection", isOn: $inspectUI)
+                Toggle("Allow chat-bound cloud watch results", isOn: $cloudWatch)
             }.disabled(!enabled)
             Text("Live UI inspection returns current app and ChatGPT control geometry, structural markers and composer state. It does not return message text, draft text, credentials, screenshots or other apps.").font(.caption)
             Text(thread.isEmpty ? "No active saved chat." : "Active authorized chat " + String(thread.split(separator: "|").last ?? ""))

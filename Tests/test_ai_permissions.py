@@ -11,7 +11,10 @@ let prefs = UserDefaults(suiteName: suite)!
 defer { prefs.removePersistentDomain(forName: suite) }
 func allowed(_ op: String) -> Bool { AIFilePermissions.allows(op, defaults: prefs) }
 precondition(allowed("list_files") && allowed("read_file"))
-precondition(allowed("inspect_ui"))
+precondition(allowed("inspect_ui") && allowed("cloud_watch_status"))
+prefs.set(false, forKey: "device.ai.cloudWatch")
+precondition(!allowed("cloud_watch_status"))
+prefs.set(true, forKey: "device.ai.cloudWatch")
 prefs.set(false, forKey: "device.ai.inspectUI")
 precondition(!allowed("inspect_ui"))
 prefs.set(true, forKey: "device.ai.inspectUI")
@@ -34,6 +37,7 @@ prefs.set(false, forKey: "device.ai.enabled")
 precondition(!AIFilePermissions.operations.contains(where: allowed))
 precondition(!AIFilePermissions.customOperations.contains(where: allowed))
 precondition(!AIFilePermissions.inspectionOperations.contains(where: allowed))
+precondition(!AIFilePermissions.cloudOperations.contains(where: allowed))
 precondition(allowed("diagnostics"))
 '''
 with tempfile.TemporaryDirectory() as tmp:

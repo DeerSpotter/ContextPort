@@ -227,7 +227,7 @@ final class CloudWatchCenter: ObservableObject {
     func create(_ spec: CloudWatchSpec, conversation: String, autoReport: Bool) async throws {
         guard !busy, !endpoint.isEmpty, storeOK, records.count < 128 else { throw ExtensionFailure("Worker not configured, store full, or busy.") }
         try spec.validate()
-        if autoReport {
+        if autoReport || !conversation.isEmpty {
             guard ChatHealth.enabled, AIFilePermissions.allows("cloud_watch_status"), !conversation.isEmpty,
                   UserDefaults.standard.string(forKey: ChatHealth.key) == conversation else {
                 throw ExtensionFailure("Open the originating authorized chat before enabling automatic delivery.")
@@ -261,7 +261,9 @@ final class CloudWatchCenter: ObservableObject {
     func refreshDue(force: Bool = false) async {
         guard !busy, storeOK, !endpoint.isEmpty, force || Date() >= nextRefresh else { return }
         nextRefresh = Date().addingTimeInterval(60)
-        let pending = records.filter { $0.endpoint == endpoint && !$0.registrationPending && $0.remote?.terminal != true }
+        let now = Int(Date().timeIntervalSince1970)
+        let pending = records.filter { $0.endpoint == endpoint && !$0.registrationPending && $0.remote?.terminal != true &&
+            (force || ($0.remote?.nextCheckAt ?? 0) <= now) }
         guard !pending.isEmpty else { return }
         busy = true
         defer { busy = false }
@@ -299,12 +301,18 @@ final class CloudWatchCenter: ObservableObject {
         struct Entry: Encodable {
             let id: String
             let spec: CloudWatchSpec
+            let state: String
+            let conclusion: String?
+            let updatedAt: Int?
+            let nextCheckAt: Int?
             let remote: CloudWatchResponse?
             let issue: String?
             let registrationPending: Bool
         }
         let list = matching.prefix(id == nil ? 12 : 1).map {
-            Entry(id: $0.id, spec: $0.spec, remote: id == nil ? nil : $0.remote,
+            Entry(id: $0.id, spec: $0.spec, state: $0.remote?.state ?? "registration_pending",
+                  conclusion: $0.remote?.result.conclusion, updatedAt: $0.remote?.updatedAt,
+                  nextCheckAt: $0.remote?.nextCheckAt, remote: id == nil ? nil : $0.remote,
                   issue: $0.issue, registrationPending: $0.registrationPending)
         }
         let encoder = JSONEncoder()
@@ -320,6 +328,13 @@ final class CloudWatchCenter: ObservableObject {
             (result.state == "completed" ? "succeeded" : "failed") + "\npolling_required=false\nresult_json:\n" +
             String(decoding: data, as: UTF8.self)
     }
+    func permitsDelivery(_ record: CloudWatchRecord, conversation: String) -> Bool {
+        ChatHealth.enabled && AIFilePermissions.allows("cloud_watch_status") &&
+        UserDefaults.standard.string(forKey: ChatHealth.key) == conversation &&
+        records.contains { $0.id == record.id && $0.endpoint == endpoint &&
+            $0.conversation == conversation && $0.autoReport && $0.remote == record.remote && $0.remote?.terminal == true }
+    }
+
     func eligible(conversation: String) -> [CloudWatchRecord] {
         guard storeOK, ChatHealth.enabled, AIFilePermissions.allows("cloud_watch_status") else { return [] }
         return records.filter { $0.endpoint == endpoint && $0.conversation == conversation && $0.autoReport && $0.remote?.terminal == true }
@@ -342,6 +357,7 @@ struct CloudWatchView: View {
     @State private var bind = false
     @State private var automatic = false
     @State private var confirm = false
+    @State private var approvedConversation = ""
     @State private var message = ""
     var body: some View {
         Form {
@@ -369,7 +385,10 @@ struct CloudWatchView: View {
                 Toggle("Bind result to current saved chat", isOn: $bind).disabled(conversation.isEmpty)
                 Toggle("Automatically send terminal result to that chat", isOn: $automatic).disabled(!bind || conversation.isEmpty)
                 Text("Review the repository/run or adapter before creating. Cloud checking does not start or cancel GitHub workflows. Auto delivery only occurs in the original active, idle, authorized chat. The Worker does not receive the conversation ID.").font(.caption)
-                Button("Review and start monitoring") { confirm = true }.disabled(center.busy || center.endpoint.isEmpty)
+                Button("Review and start monitoring") {
+                    approvedConversation = bind ? conversation : ""
+                    confirm = true
+                }.disabled(center.busy || center.endpoint.isEmpty)
             }
             Section("Tracked cloud watches") {
                 Button("Refresh cached cloud status") { Task { await center.refreshDue(force: true) } }.disabled(center.busy)
@@ -410,8 +429,12 @@ struct CloudWatchView: View {
                 let spec = CloudWatchSpec(kind: kind, repository: kind == "github" ? repository : nil,
                     runID: kind == "github" ? runID : nil, expectedSHA: kind == "github" && !sha.isEmpty ? sha : nil,
                     adapter: kind == "json" ? adapter : nil, intervalSeconds: minutes * 60, ttlSeconds: hours * 3600)
-                let target = bind ? conversation : ""
+                let target = approvedConversation
                 let deliver = bind && automatic
+                guard target.isEmpty || target == conversation else {
+                    message = "The originating conversation changed. Review the watch again."
+                    return
+                }
                 Task {
                     do { try await center.create(spec, conversation: target, autoReport: deliver); message = center.status }
                     catch { message = error.localizedDescription }

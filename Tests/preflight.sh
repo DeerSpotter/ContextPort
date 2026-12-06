@@ -13,6 +13,7 @@ if [[ "$mode" == all || "$mode" == portable ]]; then
     done
     node Tests/test_composer_submission.cjs ChatGPTWebView/Web/ChatHealth.swift
     node Tests/test_live_ui_inspection.cjs ChatGPTWebView/Web/ChatHealth.swift ChatGPTWebView/Web/LiveUIInspection.swift
+    node --test cloud-watch/tests/*.test.mjs
 fi
 if [[ "$mode" == all || "$mode" == native ]]; then
     for test in test_ai_permissions test_reviewed_change test_scoped_reader test_command_bridge test_command_receipts test_provider_rules test_workspace_configuration test_extension_library; do
