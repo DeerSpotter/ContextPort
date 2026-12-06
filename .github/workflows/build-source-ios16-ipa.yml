@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
     inputs:
       signing_mode:
-        description: Leave app signing to the installer by default. Privileged mode explicitly adds experimental app entitlements.
+        description: Privileged embeds TrollStore filesystem entitlements. Unsigned preserves the archived app executable for troubleshooting.
         required: true
         type: choice
-        default: unsigned
+        default: privileged
         options:
           - unsigned
           - privileged
@@ -37,7 +37,7 @@ permissions:
   pull-requests: write
 
 env:
-  SIGNING_MODE: ${{ inputs.signing_mode || 'unsigned' }}
+  SIGNING_MODE: ${{ inputs.signing_mode || 'privileged' }}
   PROJECT_PATH: ChatGPTWebView.xcodeproj
   SCHEME_NAME: ChatGPTWebView
   ARCHIVE_PATH: build/ChatGPTWebView.xcarchive
@@ -201,7 +201,7 @@ jobs:
             echo "- Reused cached IPA: \`${{ steps.ipa_cache.outputs.cache-hit == 'true' }}\`"
             echo "- App signing mode: $SIGNING_MODE. Embedded frameworks are unchanged."
             echo
-            echo "Download the IPA from the workflow run's Artifacts section. The default IPA leaves app signing to the installer. Root operations require compatible app entitlements."
+            echo "Download the IPA from the workflow run's Artifacts section. Install the privileged IPA with TrollStore. The unsigned fallback leaves app signing to the installer."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Update PR build diagnostics

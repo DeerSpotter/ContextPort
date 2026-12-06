@@ -7,7 +7,7 @@ xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -fobjc-arc -O
 codesign --force --sign - --entitlements "$here/reader.plist" "$reader"
 test -x "$reader"
 codesign --verify "$reader"
-mode=${2:-unsigned}
+mode=${2:-privileged}
 case "$mode" in
   unsigned)
     echo "Leaving the archived app executable and frameworks unchanged for installer signing."
@@ -31,6 +31,7 @@ if sys.argv[4] == "privileged":
     app = pathlib.Path(sys.argv[3])
     executable = plistlib.loads((app / "Info.plist").read_bytes())["CFBundleExecutable"]
     targets.append(("app", str(app / executable)))
+    bundle_id = plistlib.loads((app / "Info.plist").read_bytes())["CFBundleIdentifier"]
 for name, target in targets:
     expected = plistlib.loads((pathlib.Path(sys.argv[1]) / (name + ".plist")).read_bytes())
     result = subprocess.run(["codesign", "--display", "--entitlements", "-", "--xml", target],
@@ -45,6 +46,9 @@ for name, target in targets:
             raise ValueError("expected a plist dictionary")
     except Exception as error:
         raise SystemExit(f"error: invalid signed entitlements for {target}: {error!r}; output starts with {result.stdout[:240]!r}") from error
+    if name == "app" and (actual.get("com.apple.private.security.no-container") or
+                          actual.get("com.apple.private.security.container-required") != bundle_id):
+        raise SystemExit(f"error: app signature must retain the data container for {bundle_id}")
     for key, value in expected.items():
         if actual.get(key) != value:
             raise SystemExit(f"error: {name} signature missing or changed entitlement {key}")
