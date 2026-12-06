@@ -616,7 +616,6 @@ enum ChatHealth {
                             request.operation, path: request.params.path ?? ".", offset: request.params.offset ?? 0,
                             limit: request.params.limit ?? (request.operation == "list_files" ? 50 : 8192), scope: scope, text: request.params.text)
                     }
-                    }
                 } catch {
                     passed = false
                     trace("file_operation_failed", DeveloperLiveInterceptorModel.errorIdentity(error))

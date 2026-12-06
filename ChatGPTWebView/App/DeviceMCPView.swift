@@ -121,7 +121,7 @@ struct DeviceMCPView: View {
         Form {
             NavigationLink("Local Updates & Tools") { LocalToolsView() }
             Section("AI starter prompt") {
-                Text("Authorize a saved chat below. Send this prompt once in that chat to check the connection and list the shared folder.")
+                Text("Saved chats are automatically authorized while automatic requests are enabled. Send this prompt in the chat to check the connection and list the shared folder.")
                 Button {
                     UIPasteboard.general.string = ChatHealth.toolInstructions
                     promptCopied = true
@@ -686,7 +686,7 @@ struct DeviceDirectory: View {
                     }
                     .disabled(thread.isEmpty || !automatic || !loaded || failure != nil)
                     .accessibilityIdentifier("shareNativeBrowserFolder")
-                    if thread.isEmpty { Text("Authorize a saved chat in Device MCP first.").font(.caption) }
+                    if thread.isEmpty { Text("Open a saved ChatGPT conversation with automatic requests enabled first.").font(.caption) }
                 }
                 Text(companion.status).font(.caption)
                 if !shareStatus.isEmpty { Text(verbatim: shareStatus).font(.footnote).textSelection(.enabled) }
