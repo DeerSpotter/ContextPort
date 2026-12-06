@@ -297,7 +297,45 @@ enum ChatHealth {
         }
     }
 
+    struct DOMCommandProbe: Decodable {
+        let message: String
+        let reason: String
+        let turnID: String
+        var signature: String { turnID + "|" + message }
+    }
+
+    // Bounded, read-only, isolated-world observation. No provider fetches.
+    private static func observeCommand(_ web: WKWebView, path: String, previous: String,
+                                       waitMilliseconds: Int) async throws -> DOMCommandProbe {
+        let raw: Any = try await withCheckedThrowingContinuation { continuation in
+            var finished = false
+            func finish(_ result: Result<Any, Error>) {
+                guard !finished else { return }
+                finished = true
+                continuation.resume(with: result)
+            }
+            web.callAsyncJavaScript(observeProbe, arguments: [
+                "path": path, "previous": previous, "waitMilliseconds": waitMilliseconds
+            ], in: nil, in: .defaultClient) { result in finish(result) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(waitMilliseconds) / 1000 + 3) {
+                finish(.failure(NativeFileError("Rendered chat observer did not return before its deadline.")))
+            }
+        }
+        guard let json = raw as? String else { throw NativeFileError("Rendered chat observer returned no result.") }
+        return try JSONDecoder().decode(DOMCommandProbe.self, from: Data(json.utf8))
+    }
+
+    private static func readCommand(_ web: WKWebView, path: String) async throws -> DOMCommandProbe {
+        guard let json = try await web.callAsyncJavaScript(probe, arguments: ["path": path],
+            in: nil, contentWorld: .defaultClient) as? String else {
+            throw NativeFileError("Rendered chat probe returned no result.")
+        }
+        return try JSONDecoder().decode(DOMCommandProbe.self, from: Data(json.utf8))
+    }
+
     static func monitor(_ web: WKWebView, _ profile: String, canPresent: @escaping () -> Bool = { true }) async {
+        var previous = ""
+        var previousRoute: URL?
         while !Task.isCancelled {
             if !enabled {
                 monitorStatus("Automatic requests are disabled.")
@@ -307,20 +345,43 @@ enum ChatHealth {
                 monitorStatus("Waiting for the chat WebView to attach.")
             } else if web.isLoading {
                 monitorStatus("Waiting for the chat page to finish loading.")
-            } else if let id = thread(web, profile), id == defaults.string(forKey: key) {
-                monitorStatus("Reading the newest turn in the authorized conversation.")
-                let result = await scanOnce(web, profile, manual: false, canPresent: canPresent)
-                if !Task.isCancelled { monitorStatus(result) }
+            } else if let url = web.url, let id = thread(web, profile), id == defaults.string(forKey: key) {
+                if previousRoute != url { previous = ""; previousRoute = url }
+                do {
+                    let observed = try await observeCommand(web, path: url.path, previous: previous,
+                                                            waitMilliseconds: 12000)
+                    guard !Task.isCancelled else { return }
+                    guard web.url == url, canPresent(), enabled, thread(web, profile) == id,
+                          defaults.string(forKey: key) == id else { continue }
+                    if !observed.message.isEmpty && observed.signature != previous && !scanning {
+                        let result = await scanOnce(web, profile, manual: false, canPresent: canPresent,
+                                                    observed: observed)
+                        if !Task.isCancelled { monitorStatus(result) }
+                        // Only remember a detected command once it has a durable claim.
+                        if let request = try? JSONDecoder().decode(Request.self, from: Data(observed.message.utf8)),
+                           try CommandReceiptLedger.deviceLedger().read()[id + "|" + request.id] != nil {
+                            previous = observed.signature
+                        }
+                    } else if observed.reason != "unchanged" {
+                        monitorStatus("Watching rendered chat: " + observed.reason)
+                    }
+                    if scanning { try await Task.sleep(nanoseconds: 750_000_000) }
+                    continue
+                } catch {
+                    if Task.isCancelled { return }
+                    monitorStatus("Rendered chat observation failed: " + error.localizedDescription)
+                }
             } else {
+                previous = ""; previousRoute = nil
                 monitorStatus("Current page is not the authorized saved conversation.")
             }
-            // A bounded provider read costs more than the old DOM-only poll.
-            do { try await Task.sleep(nanoseconds: 8_000_000_000) } catch { return }
+            do { try await Task.sleep(nanoseconds: 750_000_000) } catch { return }
         }
     }
 
     static func scanOnce(_ web: WKWebView, _ profile: String, manual: Bool = true,
                          canPresent: @escaping () -> Bool = { true },
+                         observed: DOMCommandProbe? = nil,
                          onProgress: ((String) -> Void)? = nil) async -> String {
         let started = Date()
         var correlation: String?
@@ -360,36 +421,23 @@ enum ChatHealth {
         }
         let path = url.path
         do {
-            let message: String
-            let mappedTurn: ChatGPTLatestTurn?
-            if id != nil {
-                onProgress?("Reading current conversation from Save Context transport…")
-                let capture = try await ChatGPTConversationMapCapture.captureLatest(from: web)
-                guard !Task.isCancelled else { return finish("Command scan cancelled.") }
-                trace("capture", "source=\(capture.strategy); latest_role=\(capture.latest?.role ?? "none"); complete=\(capture.latest?.complete ?? false); reason=\(capture.reason)", distinct: !manual)
-                guard let turn = capture.latest, let parsed = mapCommand(turn) else {
-                    let reason = capture.latest == nil ? capture.reason :
-                        capture.latest?.role != "assistant" ? "Latest turn is not an assistant response" :
-                        capture.latest?.complete != true ? "Latest assistant turn is not finished" :
-                        "Latest assistant turn contains no valid final command"
-                    trace("probe_empty", reason, distinct: !manual)
-                    return finish("No new command: " + reason)
-                }
-                mappedTurn = turn
-                message = parsed
-            } else {
-                // Temporary Chat has no saved conversation map; retain explicit DOM
-                // diagnostics only, with the original conversation permission rules.
-                let raw = try await web.callAsyncJavaScript(probe, arguments: ["path": path],
-                    in: nil, contentWorld: .page) as? String
-                guard let raw, let envelope = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
-                      let parsed = envelope["message"] as? String, !parsed.isEmpty else {
-                    trace("probe_empty", "Temporary-chat DOM command unavailable.", distinct: !manual)
-                    return finish("No new command in Temporary Chat.")
-                }
-                mappedTurn = nil
-                message = parsed
+            onProgress?("Reading newest rendered chat turn…")
+            let observation: DOMCommandProbe
+            if let observed { observation = observed }
+            else {
+                observation = try await observeCommand(web, path: path, previous: "", waitMilliseconds: 2200)
             }
+            guard !Task.isCancelled else { return finish("Command scan cancelled.") }
+            guard !observation.message.isEmpty else {
+                trace("probe_empty", observation.reason, distinct: !manual)
+                return finish("No new command: " + observation.reason)
+            }
+            let message = observation.message
+            let current = try await readCommand(web, path: path)
+            guard current.signature == observation.signature, !current.message.isEmpty else {
+                return finish("Newest rendered command changed before execution.")
+            }
+            trace("capture", "source=rendered_dom_observer; stable final command detected", distinct: !manual)
             guard let request = try? JSONDecoder().decode(Request.self, from: Data(message.utf8)),
                   request.id.range(of: #"^[A-Za-z0-9._-]{1,96}$"#, options: .regularExpression) != nil,
                   ["diagnostics", "list_files", "read_file", "request_write", "request_delete", "list_tools", "request_tool", "tool_result"].contains(request.operation) else {
@@ -439,6 +487,10 @@ enum ChatHealth {
             guard try await waitForPresentation(), stillAllowed() else {
                 trace("cancelled", "Conversation or permissions changed before execution.")
                 return finish("Conversation or permissions changed.")
+            }
+            let beforeClaim = try await readCommand(web, path: path)
+            guard stillAllowed(), canPresent(), beforeClaim.signature == observation.signature else {
+                return finish("Newest rendered command changed before execution.")
             }
             guard try ledger.claim(requestKey, operation: request.operation) else {
                 return finish("No new command: request already claimed.")
@@ -503,9 +555,8 @@ enum ChatHealth {
             try ledger.advance(requestKey, to: .completed)
             trace("execution_finished", "success=\(passed); result_bytes=\(data.count)")
             func verifyLatest() async throws -> Bool {
-                guard let mappedTurn else { return stillAllowed() }
-                let fresh = try await ChatGPTConversationMapCapture.captureLatest(from: web)
-                let same = fresh.latest == mappedTurn && stillAllowed()
+                let fresh = try await readCommand(web, path: path)
+                let same = fresh.signature == observation.signature && stillAllowed()
                 trace("revalidation", "latest_turn_unchanged=\(same)")
                 return same
             }
@@ -524,7 +575,7 @@ enum ChatHealth {
             onProgress?("Returning command result to chat…")
             var rules = try ProviderRuleStore.load().active
             var args: [String: Any] = ["path": path, "message": message, "report": report,
-                                       "mapVerified": mappedTurn != nil, "providerRules": rules.javascriptArguments]
+                                       "expectedTurnID": observation.turnID, "providerRules": rules.javascriptArguments]
             var result = try await web.callAsyncJavaScript(send, arguments: args,
                 in: nil, contentWorld: .page) as? String
             trace("composer_insert", result ?? "No insertion result.")
@@ -545,13 +596,11 @@ enum ChatHealth {
                         in: nil, contentWorld: .page) as? String) ?? "no_readiness_result"
                     trace("composer_readiness", readiness, distinct: true)
                     if readiness == "draft_changed_or_sent" {
-                        if mappedTurn != nil {
-                            let fresh = try await ChatGPTConversationMapCapture.captureLatest(from: web)
-                            if let user = fresh.latestUser, CommandReceiptLedger.matchesReport(user.content, id: request.id) {
-                                try ledger.advance(requestKey, to: .delivered)
-                                trace("delivery_confirmed", "Manually submitted matching request ID.")
-                                return finish("Latest command result already delivered.")
-                            }
+                        if (try await web.callAsyncJavaScript(confirm, arguments: ["path": path, "report": report],
+                            in: nil, contentWorld: .defaultClient) as? Bool) == true {
+                            try ledger.advance(requestKey, to: .delivered)
+                            trace("delivery_confirmed", "Manually submitted matching rendered report.")
+                            return finish("Latest command result already delivered.")
                         }
                         return finish("Result draft changed or was sent manually; not resubmitting.")
                     }
@@ -594,17 +643,11 @@ enum ChatHealth {
             } else {
                 lastManualRequest = requestKey
             }
-            for _ in 0..<(mappedTurn == nil ? 10 : 3) {
-                try await Task.sleep(nanoseconds: mappedTurn == nil ? 500_000_000 : 1_500_000_000)
+            for _ in 0..<16 {
+                try await Task.sleep(nanoseconds: 500_000_000)
                 guard try await waitForPresentation(), stillAllowed() else { break }
-                let delivered: Bool
-                if mappedTurn != nil {
-                    let fresh = try await ChatGPTConversationMapCapture.captureLatest(from: web)
-                    delivered = fresh.latestUser.map { CommandReceiptLedger.matchesReport($0.content, id: request.id) } ?? false
-                } else {
-                    delivered = (try await web.callAsyncJavaScript(confirm,
-                        arguments: ["path": path, "report": report], in: nil, contentWorld: .page) as? Bool) == true
-                }
+                let delivered = (try await web.callAsyncJavaScript(confirm,
+                    arguments: ["path": path, "report": report], in: nil, contentWorld: .defaultClient) as? Bool) == true
                 if delivered {
                     try ledger.advance(requestKey, to: .delivered)
                     trace("delivery_confirmed", "Matching result visible in user message.")
@@ -612,7 +655,7 @@ enum ChatHealth {
                 }
             }
             trace("delivery_unverified", "Matching result not visible after submission.")
-            return finish("Submission requested, but delivery not verified. Use a new request ID if retrying.")
+            return finish("Submission requested, but delivery not verified. Check the conversation and receipt before retrying; the operation will not be replayed automatically.")
         } catch {
             trace("failed", DeveloperLiveInterceptorModel.errorIdentity(error))
             return finish(Task.isCancelled ? "Command scan cancelled." : "Scan failed: " + error.localizedDescription)
@@ -844,12 +887,24 @@ enum ChatHealth {
     """
 
     static let checks = """
+    function latestRenderedTurn() {
+      const messages = Array.from(document.querySelectorAll('[data-message-author-role]'));
+      // Keep the newest role even if optimization has hidden it; never fall
+      // back to an older assistant command in that case.
+      return messages.filter(node => !node.parentElement?.closest('[data-message-author-role]')).pop() || null;
+    }
+    function renderedTurnID(node) {
+      return node?.dataset.messageId || node?.closest('[data-turn-id]')?.dataset.turnId ||
+        node?.closest('[data-testid^=conversation-turn-]')?.dataset.testid || '';
+    }
+    function responseStreaming() {
+      return !!document.querySelector('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Stop response"],button[aria-label="Stop streaming"],[data-is-streaming="true"]');
+    }
     function requestID() {
       if (location.origin !== 'https://chatgpt.com' || location.pathname !== path ||
-          document.visibilityState !== 'visible' || document.querySelector('[data-testid="stop-button"]')) return '';
-      const messages = Array.from(document.querySelectorAll('[data-message-author-role]'));
-      const last = messages.filter(node => !node.closest('[aria-hidden="true"]')).pop();
-      if (!last || last.dataset.messageAuthorRole !== 'assistant') return '';
+          document.visibilityState !== 'visible' || responseStreaming()) return '';
+      const last = latestRenderedTurn();
+      if (!last || last.closest('[aria-hidden="true"],[inert]') || last.dataset.messageAuthorRole !== 'assistant') return '';
       const text = (last.innerText || last.textContent || '').replace(/\\u00a0/g, ' ').trim();
       // Inspect only the final command marker in the newest assistant turn.
       // Do not fall back to an earlier command if the last one is incomplete.
@@ -867,23 +922,23 @@ enum ChatHealth {
         } catch { return ''; }
       }
       if (start >= 0 || text.split('\\n').pop().trim() !== 'CONTEXTPORT_HEALTH_REQUEST') return '';
-      const id = last.dataset.messageId || last.closest('[data-turn-id]')?.dataset.turnId ||
-        last.closest('[data-testid^=conversation-turn-]')?.dataset.testid || '';
+      const id = renderedTurnID(last);
       return id ? JSON.stringify({id,operation:'diagnostics',params:{}}) : '';
     }
     """
-    static let probe = checks + """
+    static let probeHelpers = checks + """
 
-    const message = requestID();
-    let reason = 'command_detected';
-    if (!message) {
-      if (location.origin !== 'https://chatgpt.com' || location.pathname !== path) reason = 'Conversation URL changed';
-      else if (document.visibilityState !== 'visible') reason = 'Web document not visible';
-      else if (document.querySelector('[data-testid="stop-button"]')) reason = 'Assistant response still streaming';
-      else {
-        const last = Array.from(document.querySelectorAll('[data-message-author-role]'))
-          .filter(node => !node.closest('[aria-hidden="true"]')).pop();
-        if (!last) reason = 'No message-role nodes found';
+    function snapshot() {
+      const message = requestID();
+      const last = latestRenderedTurn();
+      const turnID = renderedTurnID(last);
+      let reason = 'command_detected';
+      if (!message) {
+        if (location.origin !== 'https://chatgpt.com' || location.pathname !== path) reason = 'Conversation URL changed';
+        else if (document.visibilityState !== 'visible') reason = 'Web document not visible';
+        else if (responseStreaming()) reason = 'Assistant response still streaming';
+        else if (!last) reason = 'No message-role nodes found';
+        else if (last.closest('[aria-hidden="true"],[inert]')) reason = 'Latest turn is hidden';
         else if (last.dataset.messageAuthorRole !== 'assistant') reason = 'Latest turn is not an assistant response';
         else {
           const text = last.innerText || last.textContent || '';
@@ -891,22 +946,77 @@ enum ChatHealth {
           reason = hasMarker ? 'Latest command marker found but incomplete, invalid, or not at end of response' : 'Latest assistant response contains no supported command marker';
         }
       }
+      return {message,reason,turnID};
     }
-    return JSON.stringify({message, reason});
     """
-    static let confirm = """
+    static let probe = probeHelpers + """
+    return JSON.stringify(snapshot());
+    """
+
+    static let observeProbe = probeHelpers + #"""
+    return await new Promise(resolve => {
+      let closed = false, stabilityTimer = null, debounceTimer = null, timeout = null;
+      let candidate = '', observer = null;
+      const finish = value => {
+        if (closed) return;
+        closed = true;
+        observer?.disconnect();
+        clearTimeout(stabilityTimer); clearTimeout(debounceTimer); clearTimeout(timeout);
+        document.removeEventListener('visibilitychange', schedule);
+        resolve(JSON.stringify(value));
+      };
+      const signature = value => value.turnID + '|' + value.message;
+      function inspect() {
+        if (closed) return;
+        const value = snapshot(), key = signature(value);
+        if (!value.message || key === previous) {
+          candidate = ''; clearTimeout(stabilityTimer); stabilityTimer = null;
+          if (value.reason === 'Conversation URL changed' || value.reason === 'Web document not visible') finish(value);
+          return;
+        }
+        if (candidate === key && stabilityTimer !== null) return;
+        clearTimeout(stabilityTimer);
+        candidate = key;
+        stabilityTimer = setTimeout(() => {
+          stabilityTimer = null;
+          const latest = snapshot();
+          if (latest.message && signature(latest) === candidate) finish(latest);
+          else { candidate = ''; inspect(); }
+        }, 1000);
+      }
+      function schedule() {
+        if (closed || debounceTimer !== null) return;
+        debounceTimer = setTimeout(() => { debounceTimer = null; inspect(); }, 100);
+      }
+      observer = new MutationObserver(schedule);
+      observer.observe(document.documentElement, {subtree:true,childList:true,characterData:true,
+        attributes:true,attributeFilter:['aria-hidden','aria-label','inert','data-testid','data-message-author-role','data-message-id','data-turn-id','data-is-streaming']});
+      document.addEventListener('visibilitychange', schedule);
+      timeout = setTimeout(() => {
+        const value = snapshot();
+        finish({message:'',turnID:value.turnID,reason:value.message ?
+          (signature(value) === previous ? 'unchanged' : 'Waiting for stable final command') : value.reason});
+      }, waitMilliseconds);
+      inspect();
+    });
+    """#
+
+    static let confirm = #"""
     if (location.origin !== 'https://chatgpt.com' || location.pathname !== path) return false;
-    return Array.from(document.querySelectorAll('[data-message-author-role="user"]'))
-      .some(node => node.innerText.trim() === report.trim());
-    """
+    const users = Array.from(document.querySelectorAll('[data-message-author-role="user"]'))
+      .filter(node => !node.parentElement?.closest('[data-message-author-role]'));
+    const normalize = text => String(text || '').replace(/\r\n?/g,'\n').replace(/\u00a0/g,' ').trim();
+    return users.length > 0 && normalize(users[users.length-1].innerText) === normalize(report);
+    """#
     static let composer = checks + composerHelpers + """
 
     const editor = findEditor();
     const form = scopeFor(editor);
     function clearToSend() {
       const routeReady = location.origin === 'https://chatgpt.com' && location.pathname === path &&
-        document.visibilityState === 'visible' && !document.querySelector('[data-testid="stop-button"]');
-      return routeReady && (mapVerified === true || requestID() === message) &&
+        document.visibilityState === 'visible' && !responseStreaming();
+      return routeReady && requestID() === message &&
+        renderedTurnID(latestRenderedTurn()) === expectedTurnID &&
         editor && editor.isConnected && !hasComposerAttachments(editor);
     }
     """

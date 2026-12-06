@@ -24,9 +24,9 @@ function fixture({width=32, disabled=false, ambiguous=false, edited=false, hidde
   const extraEditor = {...editor,getAttribute:n=>n==='id'?'other-editor':null};
   const document = {visibilityState:'visible',querySelectorAll:s=>(modern?s==='[data-composer-input] textarea':s==='#prompt-textarea')?(twoEditors?[editor,extraEditor]:[editor]):s==='button'?(ambiguous?[button,{...button}]:[button]):[],
     querySelector:s=>streaming&&s.includes('stop-button')?{}:null};
-  const run = script => new Function('document','location','getComputedStyle','path','message','report','mapVerified','providerRules','window',
-    'function requestID(){return "command";}\n'+helpers+composer+checks+script)(
-      document,{origin:'https://chatgpt.com',pathname:'/c/sample'},el=>el.style,'/c/sample','command',report,true,{minimumSize:12,sendTestID:custom?'real-send':'',allowNearbySend:custom&&nearby,editorID:editorRule?'actual-editor':'',composerContainer:wrongContainer?'form':''},{innerWidth:400,innerHeight:800});
+  const run = script => new Function('document','location','getComputedStyle','path','message','report','expectedTurnID','providerRules','window',
+    'function requestID(){return "command";} function latestRenderedTurn(){return {};} function renderedTurnID(){return "turn";} function responseStreaming(){return !!document.querySelector("stop-button");}\n'+helpers+composer+checks+script)(
+      document,{origin:'https://chatgpt.com',pathname:'/c/sample'},el=>el.style,'/c/sample','command',report,'turn',{minimumSize:12,sendTestID:custom?'real-send':'',allowNearbySend:custom&&nearby,editorID:editorRule?'actual-editor':'',composerContainer:wrongContainer?'form':''},{innerWidth:400,innerHeight:800});
   return {ready:()=>run(readiness),submit:()=>run(submit),clicks:()=>clicks,button};
 }
 let x=fixture();assert.equal(x.ready(),'ready');assert.equal(x.submit(),'Requested submission. Check the conversation for delivery.');assert.equal(x.clicks(),1);
