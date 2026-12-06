@@ -229,6 +229,13 @@ struct RootView: View {
                 .background(Color(uiColor: .systemBackground))
                 .zIndex(5)
             }
+            ApprovalPopupHost(
+                active: companionPhase == .active && selectedTab == .assistant &&
+                    !isShowingSettings && !isShowingWorkspace && !isShowingDevicePanel &&
+                    !isShowingProfiles && deviceRequest == nil && providerManager.activeProviderID == .chatGPT,
+                conversation: sharedThread
+            )
+            .zIndex(6)
         }
         .onAppear { AgentOrchestrator.shared.attach(profiles: profileManager, providers: providerManager) }
         .onChange(of: DeviceMCPLauncher.scope(sharedGrant, thread: sharedThread)) { _ in

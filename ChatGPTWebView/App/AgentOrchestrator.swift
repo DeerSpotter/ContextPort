@@ -111,6 +111,9 @@ final class AgentOrchestrator: ObservableObject {
               let thread = AgentProviderAdapter.thread(provider: agent.provider, slot: agent.slot, url: store.webView.url) else {
             throw NativeFileError("Open a supported saved conversation in that profile first.")
         }
+        guard !tasks.contains(where: { $0.origin == thread }) else {
+            throw NativeFileError("This is the controlling chat. Use a different saved worker conversation; do not bind the current command origin.")
+        }
         guard !tasks.contains(where: { $0.agentID == agent.id && [.awaitingApproval, .handedOff, .completed].contains($0.phase) && $0.targetThread != nil }) else {
             throw NativeFileError("Finish or cancel the active delegation before changing the bound conversation.")
         }
@@ -119,6 +122,18 @@ final class AgentOrchestrator: ObservableObject {
         next.agents[i].boundThread = thread
         try commit(next)
         trace("thread_bound", agent.id, agent.slot)
+    }
+
+    func unbind(agent: ContextPortAgent) throws {
+        guard available(agent) else { throw NativeFileError("Agent unavailable.") }
+        guard !tasks.contains(where: { $0.agentID == agent.id && [.handedOff, .completed].contains($0.phase) }) else {
+            throw NativeFileError("Finish or cancel the active delegation first.")
+        }
+        var next = snapshot
+        guard let i = next.agents.firstIndex(where: { $0.id == agent.id }) else { throw NativeFileError("Agent missing.") }
+        next.agents[i].boundThread = nil
+        try commit(next)
+        trace("thread_unbound", agent.id, agent.slot)
     }
 
     func approveAutomatic(_ id: String, agent: ContextPortAgent) throws {
@@ -488,7 +503,10 @@ struct AgentOrchestrationView: View {
                             if let agent = center.activeAgent(slot: slot) {
                                 Text(agent.id).font(.caption.monospaced()).textSelection(.enabled)
                                 Button("Copy agent ID") { UIPasteboard.general.string = agent.id }
-                                if let bound = agent.boundThread { Text("Bound: " + bound).font(.caption).textSelection(.enabled) }
+                                if let bound = agent.boundThread {
+                                    Text("Bound: " + bound).font(.caption).textSelection(.enabled)
+                                    Button("Unbind conversation (keep agent ID)") { attempt { try center.unbind(agent: agent) } }
+                                }
                                 Button("Bind loaded saved conversation") {
                                     attempt {
                                         guard let store = sessions.existingStore(providerID: provider.id, profileID: profile.id) else { throw NativeFileError("Open the intended saved conversation in this profile first.") }

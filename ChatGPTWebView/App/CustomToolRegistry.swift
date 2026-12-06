@@ -169,7 +169,7 @@ final class CustomToolRegistry: ObservableObject {
             pending = Pending(id: id, conversation: conversation, tool: name, digest: digest, input: input)
             output = nil; error = nil; released = false; progress = ""
             result = ["state": "pending_device_approval", "request_id": id, "tool": name,
-                      "review": "Settings → Device Permissions → Review custom tool request"]
+                      "review": "Native approval popup or Settings → Device Permissions → Review custom tool request"]
         case "tool_result":
             guard let item = pending, item.conversation == conversation, params.request_id == item.id else {
                 throw NativeFileError("No matching tool request in this app session.")
