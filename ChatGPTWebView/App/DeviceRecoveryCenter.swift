@@ -103,7 +103,7 @@ struct DeviceRecoveryCenter: View {
             }
             Section("Device test center") {
                 Text("Runs real local checks with disposable test files. No chat submission or user-file mutation. Live provider delivery, transfer links and protected access require separate verification.")
-                Toggle("Include protected reader diagnostic", isOn: $includeReader)
+                Toggle("Include optional protected helper diagnostic", isOn: $includeReader)
                 Button("Run local verification suite") {
                     busy = true
                     Task { await runSuite(); busy = false }
@@ -157,7 +157,8 @@ struct DeviceRecoveryCenter: View {
         let runtime = await ChatHealth.checkRuntime()
         var results = ["Native file I/O and traversal checks": runtime.native_executor,
                        "Embedded Python": runtime.bundled_python,
-                       "MCP and WebDAV handshake": runtime.embedded_mcp]
+                       "MCP and WebDAV handshake": runtime.embedded_mcp,
+                       "Native root directory enumeration": await NativeDeviceFilesystem.rootListingDiagnostic()]
         do {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)

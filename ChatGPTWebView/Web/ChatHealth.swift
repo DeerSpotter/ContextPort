@@ -75,7 +75,9 @@ enum ChatHealth {
             try Data(sample.utf8).write(to: folder.appendingPathComponent("sample.txt"))
             try Data([0, 255, 1]).write(to: folder.appendingPathComponent("binary.dat"))
             let grantData = try ContextPortFileGrant.select(folder, conversation: "local-runtime-check")
-            guard let grant = ContextPortFileGrant.load(grantData) else {
+            let deviceGrantData = try ContextPortFileGrant.device(folder, conversation: "local-runtime-check")
+            guard let grant = ContextPortFileGrant.load(grantData),
+                  let nativeGrant = ContextPortFileGrant.load(deviceGrantData) else {
                 throw NativeFileError("Fixture bookmark could not be decoded.")
             }
             func fixture(_ operation: String, _ params: [String: Any]) throws -> Request {
@@ -93,6 +95,11 @@ enum ChatHealth {
             }
             let list = try fixture("list_files", ["path": ".", "limit": 10])
             let listed = try await executeFile(list, grant: grant)
+            let nativeListed = try await executeFile(list, grant: nativeGrant)
+            let nativeEntries = (try JSONSerialization.jsonObject(with: nativeListed) as? [String: Any])?["entries"] as? [String]
+            guard nativeEntries?.contains("sample.txt") == true, nativeEntries?.contains("binary.dat") == true else {
+                throw NativeFileError("Native browser folder grant listing mismatch.")
+            }
             let listJSON = try JSONSerialization.jsonObject(with: listed) as? [String: Any]
             guard let entries = listJSON?["entries"] as? [String],
                   entries.contains("sample.txt"), entries.contains("binary.dat") else {
@@ -100,6 +107,10 @@ enum ChatHealth {
             }
             let read = try fixture("read_file", ["path": "sample.txt", "offset": 0, "limit": 100])
             let bytes = try await executeFile(read, grant: grant)
+            let nativeBytes = try await executeFile(read, grant: nativeGrant)
+            guard (try JSONSerialization.jsonObject(with: nativeBytes) as? [String: Any])?["text"] as? String == sample else {
+                throw NativeFileError("Native browser folder grant read mismatch.")
+            }
             let envelope = resultReport(read, passed: true, data: bytes)
             let readJSON = try JSONSerialization.jsonObject(with: bytes) as? [String: Any]
             guard readJSON?["text"] as? String == sample,
@@ -159,6 +170,8 @@ enum ChatHealth {
             "app_version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
             "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
             "native_file_io": native,
+            "native_root_listing": await NativeDeviceFilesystem.rootListingDiagnostic(),
+            "filesystem_backend": "in_process_app_permissions",
             "local_mcp_sample_read": CompanionSession.shared.sampleVerified,
             "composer": composer,
             "automatic_requests_enabled": enabled,
@@ -502,7 +515,7 @@ enum ChatHealth {
             var data: Data
             if request.operation == "diagnostics" {
                 let runtime = await checkRuntime()
-                await DeviceReaderStatus.shared.verify()
+                let nativeRootListing = await NativeDeviceFilesystem.rootListingDiagnostic()
                 let events = defaults.stringArray(forKey: ChatDeviceRequest.history) ?? []
                 let grant = grantData.flatMap { ContextPortFileGrant.load($0) }
                 passed = runtime.passed
@@ -511,7 +524,9 @@ enum ChatHealth {
                     "process_uid": Int(getuid()),
                     "process_euid": Int(geteuid()),
                     "current_chat_authorized": authorized,
-                    "root_reader": DeviceReaderStatus.shared.message,
+                    "native_root_listing": nativeRootListing,
+                    "filesystem_backend": "in_process_app_permissions",
+                    "optional_protected_reader": DeviceReaderStatus.shared.message,
                     "native_executor": runtime.native_executor,
                     "bundled_python": runtime.bundled_python,
                     "embedded_mcp": runtime.embedded_mcp,

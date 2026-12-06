@@ -93,7 +93,7 @@ struct DevicePermissions: View {
         Form {
             Section("Protected system writes") {
                 Toggle("Use the TrollStore helper for approved changes", isOn: $protectedWrites)
-                Text(protectedWrites ? "Enabled. Local file changes use the privileged helper. For AI requests, select a device folder and explicitly approve each protected change." : "Off. Changes use app permissions.")
+                Text(protectedWrites ? "Enabled. Local file changes use the privileged helper. MCP and WebDAV shared-folder approvals use app permissions; the helper remains separate for explicitly reviewed local changes." : "Off. Changes use app permissions.")
                 Text("Changing system files can prevent startup. Existing files are backed up before protected changes. Read-only volumes and iOS protections still apply.")
             }
             AIFilePermissionControls()

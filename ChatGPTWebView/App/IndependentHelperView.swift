@@ -78,9 +78,9 @@ struct BundledDeviceLink: View {
     var body: some View {
         NavigationLink("Choose shared folder") { BundledFolderPicker() }
         NavigationLink("Protected reader (/)") { HelperDirectory(path: [], key: nil) }
-        Text(status.message).font(.footnote)
-            .task { await status.verify() }
+        Text("Optional protected reader: " + status.message).font(.footnote)
         Button("Check bundled reader again") { Task { await status.verify() } }
+        Text("The native browser and shared-folder MCP/WebDAV service do not depend on this helper.").font(.caption)
     }
 }
 
@@ -244,9 +244,9 @@ struct BundledFolderPicker: View {
             }
             Section("Local filesystem") {
                 NavigationLink("Browse with app permissions") {
-                    DeviceDirectory(url: URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true))
+                    DeviceDirectory(url: URL(fileURLWithPath: "/", isDirectory: true))
                 }
-                Text("Files selection uses the operating system's folder permission. Only the selected folder is shared; file changes still require review.")
+                Text("Browse with the app's actual permissions and share a specific accessible folder directly, or choose a folder in Files. Only the selected folder is shared; file changes still require review.")
             }
             Section("Protected reader diagnostics") {
                 Text(verbatim: reader.message).font(.footnote).textSelection(.enabled)

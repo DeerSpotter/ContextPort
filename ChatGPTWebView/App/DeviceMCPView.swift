@@ -465,13 +465,12 @@ enum DeviceMCPLauncher {
                             throw DeviceMCPError(message: "Folder authorization changed. Select the folder again.")
                         }
                         if grant.devicePath != nil {
-                            try grant.withDeviceFolder { fd in
-                                if let error = CPInvoke("", "mount_device", String(fd), identifier)["error"] {
-                                    throw DeviceMCPError(message: error)
-                                }
-                            }
+                            // Same ordinary descriptor mount as a Files grant.
+                            // MCP and WebDAV use descriptor-relative traversal and
+                            // reviewed writes with the actual app permissions.
+                            try grant.withDeviceFolder { try publish($0, identifier) }
                             mounted = true
-                            return (identifier, "device " + grant.name)
+                            return (identifier, "app-accessible " + grant.name)
                         }
                         let url = try grant.resolvedFolder()
                         if url.startAccessingSecurityScopedResource() { activeBookmark = url }
@@ -639,11 +638,37 @@ struct DeviceDirectory: View {
     let url: URL
     @State private var items: [URL] = []
     @State private var failure: String?
+    @State private var loaded = false
+    @AppStorage("device.healthThread") private var thread = ""
+    @AppStorage("device.nativeFileGrant") private var grant = Data()
+    @AppStorage("device.autoStart") private var automatic = true
+    @State private var confirmShare = false
+    @State private var confirmedThread = ""
+    @State private var confirmedGrant = Data()
+    @State private var shareStatus = ""
+    @ObservedObject private var companion = CompanionSession.shared
 
     var body: some View {
         List {
             Text(url.path).textSelection(.enabled)
             if let failure { Text(failure).foregroundColor(.red) }
+            Section("Share selected folder") {
+                if url.path == "/" {
+                    Text("Browse into the specific folder you want to share. Root browsing remains local.")
+                        .font(.footnote)
+                } else {
+                    Button("Share this folder with MCP and WebDAV") {
+                        confirmedThread = thread
+                        confirmedGrant = grant
+                        confirmShare = true
+                    }
+                    .disabled(thread.isEmpty || !automatic || !loaded || failure != nil)
+                    .accessibilityIdentifier("shareNativeBrowserFolder")
+                    if thread.isEmpty { Text("Authorize a saved chat in Device MCP first.").font(.caption) }
+                }
+                Text(companion.status).font(.caption)
+                if !shareStatus.isEmpty { Text(verbatim: shareStatus).font(.footnote).textSelection(.enabled) }
+            }
             ForEach(items, id: \.self) { item in
                 if item.hasDirectoryPath {
                     NavigationLink {
@@ -661,17 +686,32 @@ struct DeviceDirectory: View {
         .navigationTitle(url.lastPathComponent)
         .task(id: url) { await reload() }
         .refreshable { await reload() }
+        .confirmationDialog("Share this folder with the authorized chat?", isPresented: $confirmShare, titleVisibility: .visible) {
+            Button("Share selected folder") {
+                do {
+                    guard automatic, !thread.isEmpty, thread == confirmedThread,
+                          grant == confirmedGrant else {
+                        throw NativeFileError("Authorization or folder changed. Review the selection again.")
+                    }
+                    grant = try ContextPortFileGrant.device(url, conversation: thread)
+                    shareStatus = "Folder selected. Check the MCP and WebDAV verification status."
+                } catch { shareStatus = error.localizedDescription }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(url.path + "\nThe authorized chat and local token holders can read accessible files in this folder. Select only intended files, not unrelated private data. File changes still require local review.")
+        }
     }
 
     @MainActor private func reload() async {
         let directory = url
         do {
-            items = try await Task.detached {
-                try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey])
-                    .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-            }.value
+            loaded = false
+            items = try await Task.detached { try NativeDeviceFilesystem.list(directory) }.value
             failure = nil
+            loaded = true
         } catch {
+            loaded = false
             items = []
             failure = error.localizedDescription
         }
@@ -869,7 +909,6 @@ struct PendingWriteControls: View {
     @ObservedObject private var companion = CompanionSession.shared
     @AppStorage("device.protectedWrites") private var protectedWrites = false
     @AppStorage("device.nativeFileGrant") private var grantData = Data()
-    @State private var confirmProtected = false
     var inline = false
 
     var body: some View {
@@ -894,15 +933,8 @@ struct PendingWriteControls: View {
                     HStack { rejectButton; approveButton(proposal) }
                     VStack(alignment: .leading) { rejectButton; approveButton(proposal) }
                 }
-                if protectedWrites, let folder = ContextPortFileGrant.load(grantData)?.devicePath {
-                    Button("Approve with protected helper", role: .destructive) { confirmProtected = true }
-                        .disabled(!proposal.allowed)
-                        .confirmationDialog("Apply this change with root privileges?", isPresented: $confirmProtected, titleVisibility: .visible) {
-                            Button("Apply protected change", role: .destructive) { model.review("claim_device") }
-                        } message: {
-                            Text(verbatim: (folder == "/" ? "" : folder) + "/" + proposal.path +
-                                "\nExisting contents will be backed up. System changes can prevent startup.")
-                        }
+                if protectedWrites, ContextPortFileGrant.load(grantData)?.devicePath != nil {
+                    Text("Shared-folder approvals use app permissions. The optional protected helper is separate from MCP and WebDAV.").font(.caption)
                 }
             }
             if model.busy { ProgressView() }

@@ -1,7 +1,46 @@
 import Foundation
 import Darwin
 
-// A saved Files bookmark replaces the default AI Files share for its authorized chat.
+// In-process filesystem access: the browser and explicit device-folder grants
+// use the same app identity. No helper process or privilege escalation.
+enum NativeDeviceFilesystem {
+    static func list(_ directory: URL) throws -> [URL] {
+        try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey])
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+    }
+
+    static func canonicalFolder(_ url: URL) throws -> URL {
+        guard url.isFileURL else { throw NativeFileError("Choose a local filesystem folder.") }
+        let folder = url.resolvingSymlinksInPath().standardizedFileURL
+        guard folder.path != "/" else {
+            throw NativeFileError("Select a specific folder to share, not the entire filesystem root.")
+        }
+        return folder
+    }
+
+    static func withFolder<T>(_ url: URL, _ work: (Int32) throws -> T) throws -> T {
+        let folder = try canonicalFolder(url)
+        // Open the selected directory directly, just as the app browser does.
+        // Do not enumerate inaccessible ancestors or invoke the privileged reader.
+        let fd = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw NativeFileError.posix() }
+        defer { Darwin.close(fd) }
+        return try work(fd)
+    }
+
+    static func rootListingDiagnostic() async -> String {
+        do {
+            let count = try await Task.detached {
+                try list(URL(fileURLWithPath: "/", isDirectory: true)).count
+            }.value
+            return "passed: app UID \(geteuid()) listed / (\(count) entries); not proof of unrestricted file access"
+        } catch {
+            return "failed: " + error.localizedDescription
+        }
+    }
+}
+
+// A saved Files bookmark or explicitly approved native folder replaces the default AI Files share for its authorized chat.
 struct ContextPortFileGrant: Codable {
     static let key = "device.nativeFileGrant"
     let conversation: String
@@ -26,25 +65,22 @@ struct ContextPortFileGrant: Codable {
 
     static func device(_ url: URL, conversation: String) throws -> Data {
         guard !conversation.isEmpty else { throw NativeFileError("Authorize a saved chat first.") }
-        let path = url.resolvingSymlinksInPath().path
+        let folder = try NativeDeviceFilesystem.canonicalFolder(url)
+        let path = folder.path
         let grant = Self(conversation: conversation, name: path, bookmark: Data(), devicePath: path)
+        _ = try NativeDeviceFilesystem.list(folder)
         try grant.withDeviceFolder { _ in () }
         return try JSONEncoder().encode(grant)
     }
 
     func withDeviceFolder<T>(_ work: (Int32) throws -> T) throws -> T {
         guard let devicePath, devicePath.hasPrefix("/") else { throw NativeFileError("Invalid device folder.") }
-        let root = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard root >= 0 else { throw NativeFileError.posix() }
-        defer { Darwin.close(root) }
-        let fd = CPScopedOpen(root, devicePath)
-        guard fd >= 0 else { throw NativeFileError.posix() }
-        defer { Darwin.close(fd) }
-        var info = stat()
-        guard fstat(fd, &info) == 0, (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) else {
-            throw NativeFileError("Expected a device directory.")
+        let folder = URL(fileURLWithPath: devicePath, isDirectory: true)
+        // A saved canonical path must still refer to the same canonical location.
+        guard try NativeDeviceFilesystem.canonicalFolder(folder).path == devicePath else {
+            throw NativeFileError("Selected folder path changed. Choose it again.")
         }
-        return try work(fd)
+        return try NativeDeviceFilesystem.withFolder(folder, work)
     }
 
     func resolvedFolder() throws -> URL {
@@ -55,6 +91,7 @@ struct ContextPortFileGrant: Codable {
     }
 
     func withFolder<T>(_ work: (Int32) throws -> T) throws -> T {
+        if devicePath != nil { return try withDeviceFolder(work) }
         let url = try resolvedFolder()
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
