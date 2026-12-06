@@ -669,7 +669,11 @@ private struct DeviceDirectory: View {
 }
 
 struct PendingWriteView: View {
-    private struct Proposal: Decodable {
+    @AppStorage("device.protectedWrites") private var protectedWrites = false
+    @AppStorage("device.nativeFileGrant") private var grantData = Data()
+    @State private var confirmProtected = false
+    private struct Proposal: Decodable, Equatable {
+        let identity: String
         let id: String
         let path: String
         let text: String
@@ -706,6 +710,16 @@ struct PendingWriteView: View {
                     Button(proposal.deleting ? "Back up and delete" : (proposal.replacing ? "Approve replacement" : "Approve creation"), role: .destructive) {
                         review("approve")
                     }.disabled(!proposal.allowed)
+                    if protectedWrites, let folder = ContextPortFileGrant.load(grantData)?.devicePath {
+                        Button("Approve with protected helper", role: .destructive) { confirmProtected = true }
+                            .disabled(!proposal.allowed)
+                            .confirmationDialog("Apply this change with root privileges?", isPresented: $confirmProtected, titleVisibility: .visible) {
+                                Button("Apply protected change", role: .destructive) { review("claim_device") }
+                            } message: {
+                                Text(verbatim: (folder == "/" ? "" : folder) + "/" + proposal.path +
+                                    "\nExisting contents will be backed up. System changes can prevent startup.")
+                            }
+                    }
                     Button("Reject") { review("reject") }
                 }
             }
@@ -728,19 +742,52 @@ struct PendingWriteView: View {
             let response: [String: String]
             do {
                 var backup = ""
-                if action == "approve" {
+                if action == "approve" || action == "claim_device" {
                     guard let reviewed, reviewed.allowed else {
                         throw NativeFileError("Action disabled in Device Permissions.")
                     }
                     if reviewed.deleting { backup = try DeviceFiles.backups().path }
                 }
-                response = CPInvoke(backup, action, ticket, scope)
+                if action == "claim_device" {
+                    guard ReviewedDeviceChange.enabled, let reviewed,
+                          let data = defaults.data(forKey: ContextPortFileGrant.key),
+                          let grant = ContextPortFileGrant.load(data), grant.devicePath != nil,
+                          grant.conversation == defaults.string(forKey: "device.healthThread") else {
+                        throw NativeFileError("Enable protected writes and select a device folder first.")
+                    }
+                    let claim = CPInvoke("", action, ticket, scope)
+                    if let error = claim["error"] { throw NativeFileError(error) }
+                    guard let json = claim["ok"],
+                          try JSONDecoder().decode(Proposal.self, from: Data(json.utf8)) == reviewed else {
+                        throw NativeFileError("Request changed. Review a fresh request.")
+                    }
+                    let saved = try grant.withDeviceFolder { root in
+                        guard reviewed.allowed, defaults.data(forKey: ContextPortFileGrant.key) == data else {
+                            throw NativeFileError("Permission changed during approval.")
+                        }
+                        return try ReviewedDeviceChange.apply(root: root, relative: reviewed.path,
+                            expected: reviewed.identity, contents: reviewed.deleting ? nil : Data(reviewed.text.utf8),
+                            stillAllowed: {
+                                reviewed.allowed && defaults.data(forKey: ContextPortFileGrant.key) == data &&
+                                    defaults.string(forKey: "device.healthThread") == grant.conversation
+                            })
+                    }
+                    response = ["ok": "Protected change completed. " + (saved.map { "Backup " + $0 } ?? "Created new file.")]
+                } else {
+                    response = CPInvoke(backup, action, ticket, scope)
+                }
             } catch {
                 response = ["error": error.localizedDescription]
             }
             DispatchQueue.main.async {
                 busy = false
-                if let error = response["error"] { status = error; return }
+                if let error = response["error"] {
+                    if action == "claim_device" {
+                        proposal = nil
+                        status = error + " Refresh the queue. If empty, request the change again."
+                    } else { status = error }
+                    return
+                }
                 let value = response["ok"] ?? ""
                 proposal = nil
                 if value == "{}" { status = "No pending file change."; return }

@@ -23,7 +23,7 @@ def stop_service():
 def invoke(source, mode, value, grants):
     global _service
     try:
-        if mode in ("preview", "approve", "reject"):
+        if mode in ("preview", "approve", "reject", "claim_device"):
             if _service is None:
                 raise RuntimeError("Device service is offline")
             return {"ok": _service[0].review(mode, value, grants, source or None)}

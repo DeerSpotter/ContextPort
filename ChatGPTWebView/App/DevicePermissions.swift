@@ -52,7 +52,7 @@ struct AIFilePermissionControls: View {
                 }
             }
             Text("Shared folder " + (ContextPortFileGrant.load(grant)?.name ?? "Documents/AI Files"))
-            Text("Chat reads return file contents to the provider. Each change needs your approval below and uses app write permissions. Replacement and deletion also require their individual device switches. Local WebDAV and MCP token holders retain read access until you revoke the folder or stop the service.")
+            Text("Chat reads return file contents to the provider. Each change needs approval below. Protected changes require the separate helper switch. Replacement and deletion also require their individual device switches. Local WebDAV and MCP token holders retain read access until you revoke the folder or stop the service.")
             NavigationLink("Review pending file change") { PendingWriteView() }
             NavigationLink("Choose device folder") { BundledFolderPicker() }
             if !grant.isEmpty {
@@ -64,6 +64,7 @@ struct AIFilePermissionControls: View {
 
 // These preferences govern native actions. Imported Python shares the app process.
 struct DevicePermissions: View {
+    @AppStorage("device.protectedWrites") private var protectedWrites = false
     @AppStorage("device.install") private var install = true
     @AppStorage("device.replace") private var replace = true
     @AppStorage("device.delete") private var delete = true
@@ -80,6 +81,11 @@ struct DevicePermissions: View {
 
     var body: some View {
         Form {
+            Section("Protected system writes") {
+                Toggle("Use the TrollStore helper for approved changes", isOn: $protectedWrites)
+                Text(protectedWrites ? "Enabled. Local file changes use the privileged helper. For AI requests, select a device folder and explicitly approve each protected change." : "Off. Changes use app permissions.")
+                Text("Changing system files can prevent startup. Existing files are backed up before protected changes. Read-only volumes and iOS protections still apply.")
+            }
             AIFilePermissionControls()
             Section("Ask before each action") {
                 Toggle("Open packages in an installer", isOn: $install)
@@ -108,7 +114,7 @@ struct DevicePermissions: View {
                 }
                 Button("Review deletion", role: .destructive) { review("Delete") }
                     .disabled(!delete || target.isEmpty)
-                Text("Only writable regular files are supported. A private backup is saved before each change. Restore by selecting an exported backup as replacement contents. Deleted files must first be recreated. Never remove installed apps by deleting their files.")
+                Text("Only individual regular files are supported. A private backup is saved before each change. Restore by selecting an exported backup as replacement contents. Deleted files must first be recreated. Never remove installed apps by deleting their files.")
                 if let backup { ShareLink(item: backup) { Text("Export last backup") } }
                 NavigationLink("All backups") { DeviceBackupList() }
             }
@@ -139,7 +145,7 @@ struct DevicePermissions: View {
             Button("Cancel", role: .cancel) {}
             Button(pending, role: .destructive) { apply() }
         } message: {
-            Text(target + (pending == "Replace" ? "\nSource SHA-256 " + digest : "") +
+            Text((protectedWrites ? "Protected helper enabled.\n" : "") + target + (pending == "Replace" ? "\nSource SHA-256 " + digest : "") +
                  "\nChanging system files can prevent the device from starting.")
         }
     }
@@ -187,6 +193,10 @@ enum DeviceFiles {
         return folder
     }
 
+    static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
     static func hash(_ url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
@@ -211,6 +221,9 @@ enum DeviceFiles {
         let permission = source == nil ? "device.delete" : "device.replace"
         guard (UserDefaults.standard.object(forKey: permission) as? Bool) ?? true else {
             throw NativeFileError("This operation is disabled in Device Permissions.")
+        }
+        if ReviewedDeviceChange.enabled {
+            return try ReviewedDeviceChange.local(path, source: source, digest: digest)
         }
         let canonical = path.hasPrefix("/var/") ? "/private" + path : path
         let url = URL(fileURLWithPath: canonical)
@@ -278,7 +291,7 @@ struct LocalFileEditor: View {
     var body: some View {
         Form {
             Text(verbatim: path).textSelection(.enabled)
-            Text("Local changes use app permissions. A backup is saved before replacement or deletion.")
+            Text(ReviewedDeviceChange.enabled ? "Protected helper enabled. A backup is saved before replacement or deletion." : "Local changes use app permissions. A backup is saved before replacement or deletion.")
             if originalHash != nil {
                 TextEditor(text: $contents)
                     .font(.system(.body, design: .monospaced))
@@ -297,6 +310,13 @@ struct LocalFileEditor: View {
             guard originalHash == nil, !removed else { return }
             do {
                 let result = try await Task.detached { () throws -> (String, String) in
+                    if ReviewedDeviceChange.enabled {
+                        let bytes = try ReviewedDeviceChange.readTextBytes(path)
+                        guard !bytes.contains(0), let text = String(data: bytes, encoding: .utf8) else {
+                            throw NativeFileError("This file is not UTF-8 text.")
+                        }
+                        return (text, DeviceFiles.digest(bytes))
+                    }
                     let url = URL(fileURLWithPath: path)
                     let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
                     guard info.isRegularFile == true, info.isSymbolicLink != true,
@@ -329,8 +349,14 @@ struct LocalFileEditor: View {
             defer { busy = false }
             do {
                 let result = try await Task.detached { () throws -> (String, String?) in
-                    if let expected, try DeviceFiles.hash(URL(fileURLWithPath: target)) != expected {
-                        throw NativeFileError("File changed. Reopen it before continuing.")
+                    if let expected {
+                        let current: String
+                        if ReviewedDeviceChange.enabled {
+                            current = DeviceFiles.digest(try ReviewedDeviceChange.readTextBytes(target))
+                        } else {
+                            current = try DeviceFiles.hash(URL(fileURLWithPath: target))
+                        }
+                        guard current == expected else { throw NativeFileError("File changed. Reopen it before continuing.") }
                     }
                     if removing { return (try DeviceFiles.change(target, nil, ""), nil) }
                     guard expected != nil, bytes.count <= 1_048_576 else { throw NativeFileError("Invalid edit size.") }

@@ -160,11 +160,25 @@ class DeviceServer(HTTPServer):
                 raise PermissionError("Shared folder changed")
             if self.pending:
                 raise ValueError("Review the pending file change in Device Permissions first")
-            parent = relative_open(self.shared, parts[:-1])
-            try:
-                original = self.identity(parent, parts[-1])
-            finally:
-                os.close(parent)
+            if self.reader is not None:
+                try:
+                    fd = self.reader(self.shared, "/" + path)
+                except FileNotFoundError:
+                    original = None
+                else:
+                    try:
+                        info = os.fstat(fd)
+                        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                            raise PermissionError("Expected a regular single-link file")
+                        original = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_mode)
+                    finally:
+                        os.close(fd)
+            else:
+                parent = relative_open(self.shared, parts[:-1])
+                try:
+                    original = self.identity(parent, parts[-1])
+                finally:
+                    os.close(parent)
             if deleting and original is None:
                 raise FileNotFoundError("No file to delete")
             ticket = secrets.token_hex(16)
@@ -190,8 +204,16 @@ class DeviceServer(HTTPServer):
                 return "{}"
             if scope != self.scope or item["scope"] != scope:
                 raise PermissionError("The active share changed")
-            if action == "preview":
-                return json.dumps({k: item[k] for k in ("id", "path", "text", "replacing", "deleting")})
+            if action in ("preview", "claim_device"):
+                result = {k: item[k] for k in ("id", "path", "text", "replacing", "deleting")}
+                original = item["original"]
+                result["identity"] = "new" if original is None else ":".join(
+                    str(n) for n in (original[0] & 0xffffffff, *original[1:]))
+                if action == "claim_device":
+                    if self.reader is None or ticket != item["id"]:
+                        raise PermissionError("Review the current device request again")
+                    self.pending = None
+                return json.dumps(result)
             if ticket != item["id"] or action not in ("approve", "reject"):
                 raise PermissionError("Review the current request again")
             if action == "reject":

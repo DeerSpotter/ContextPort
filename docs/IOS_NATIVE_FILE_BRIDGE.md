@@ -83,7 +83,7 @@ Device verification should cover upgrading an existing installation, saved sessi
 
 Authorize a saved conversation in Device MCP. Open Device filesystem (/), navigate to the intended folder and select Share this folder with WebDAV and authorized chat. Review the path before confirming. Selecting / includes sensitive device and application data accessible to the helper. The selection persists for that conversation. Revoke it in Device MCP to return to AI Files. Use canonical paths such as private/var under a root share. Symlinks, special files and hard-linked files are excluded. Directory metadata checks may still encounter app permissions.
 
-MCP request_write and authenticated WebDAV PUT under /shared/ queue one UTF-8 proposal of at most 64 KiB. HTTP 202 means pending. Open Settings → Device Permissions → Review pending file change to inspect the destination and complete text, then approve or reject. Reopen or refresh this screen for new requests. The queue is in memory. Changing the share or stopping the service cancels it. Read the destination again to verify success. Writes use app permissions and may fail in protected directories. Replacement changes the inode and can change ownership, extended attributes and other metadata. Use this for ordinary text files.
+MCP request_write and authenticated WebDAV PUT under /shared/ queue one UTF-8 proposal of at most 64 KiB. HTTP 202 means pending. Open Settings → Device Permissions → Review pending file change to inspect the destination and complete text, then approve or reject. Reopen or refresh this screen for new requests. The queue is in memory. Changing the share or stopping the service cancels it. Read the destination again to verify success. Ordinary approval uses app permissions. Replacement changes the inode and can change ownership, extended attributes and other metadata. Use this for ordinary text files.
 
 
 ## AI permissions and local editing
@@ -92,4 +92,15 @@ Settings → Device Permissions controls access for the authorized saved chat. L
 
 Enable only the requested actions. A replacement also requires Replace individual files, and deletion requires Delete individual files. The phone rechecks permission at approval. Open Review pending file change to inspect the operation, target and proposed contents. A pending result is not confirmation of completion. Approved deletion requires a successful backup in All backups. Reject an unwanted request to clear the queue.
 
-Hold a file in the native browser to edit UTF-8 text up to 1 MiB or review deletion. Local operations use the existing backup facility and app permissions. The privileged reader does not grant write permissions. No recursive deletion or unattended changes are provided.
+Hold a file in the native browser to edit UTF-8 text up to 1 MiB or review deletion. Local changes use app permissions unless protected writes are enabled. No recursive deletion or unattended changes are provided.
+
+
+## Protected system writes
+
+In Settings → Device Permissions, enable Use the TrollStore helper for approved changes. This switch defaults to off. It controls the native app's choice of helper and does not change the signed entitlements at runtime. Trusted extensions run in the app process and should be treated as privileged code.
+
+For an AI request, enable the relevant request type and select a folder through Choose device folder. In Review pending file change, inspect the destination and contents, choose Approve with protected helper and confirm the full path. Ordinary approval still uses the app account. The local confirmation claims the matching proposal once. A failed attempt may require a new request. The network protocols cannot claim or approve tickets.
+
+The helper operates on one regular file in an already opened directory. The app saves a content backup before replacement or deletion. Find backups under All backups. Replacement attempts to retain metadata but changes the inode and can affect metadata. Backups contain file bytes, not a complete system restore point. New files are created with mode 0600 under the helper account. Read-only volumes, data protection and OS policy may deny changes even as root. Changing system files can prevent startup.
+
+Verify with a disposable file on the device before relying on this feature. Check the disabled state, a rejected proposal, backup contents, a changed target, a successful replacement and toggling access off again.

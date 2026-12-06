@@ -20,11 +20,14 @@ static int emit(const void *bytes, size_t length) {
 }
 
 #include "ScopedReader.h"
+#include "ReviewedChange.h"
 
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc != 3 || argv[2][0] != '/') return EINVAL;
         if (geteuid() != 0) return EPERM;
+        if (!strcmp(argv[1], "approved-save") || !strcmp(argv[1], "approved-delete"))
+            return cpApply(STDIN_FILENO, STDOUT_FILENO, argv[2] + 1, !strcmp(argv[1], "approved-delete"));
         if (!strcmp(argv[1], "open-scoped")) return sendScopedFile(argv[2]);
         if (!strcmp(argv[1], "list")) {
             NSString *path = [NSString stringWithUTF8String:argv[2]];

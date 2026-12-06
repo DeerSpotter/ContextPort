@@ -83,3 +83,19 @@ int CPScopedOpen(int root, NSString *path) {
     if (fd < 0) errno = rc;
     return fd;
 }
+
+#include "../../ios-mcp/native/ReviewedChange.h"
+
+NSString *CPFileIdentity(int fd) {
+    struct stat st;
+    char identity[192];
+    if (fstat(fd, &st) || cpIdentity(&st, identity)) return nil;
+    return [NSString stringWithUTF8String:identity];
+}
+
+int CPReviewedChange(int parent, NSString *name, int payload, BOOL deleting) {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if (![defaults boolForKey:@"device.protectedWrites"]) return EPERM;
+    NSString *path = [@"/" stringByAppendingString:name];
+    return runReader(path, deleting ? "approved-delete" : "approved-save", parent, payload);
+}

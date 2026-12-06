@@ -6,7 +6,7 @@
 	<true/>
 	<key>com.apple.private.security.storage.AppDataContainers</key>
 	<true/>
-	<key>com.apple.security.exception.files.absolute-path.read-only</key>
+	<key>com.apple.security.exception.files.absolute-path.read-write</key>
 	<array>
 		<string>/</string>
 	</array>

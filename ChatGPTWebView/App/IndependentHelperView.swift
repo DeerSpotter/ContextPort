@@ -235,7 +235,7 @@ private struct HelperDirectory: View {
                             } catch { shareStatus = error.localizedDescription }
                         }
                     } message: {
-                        Text("The authorized chat and local token holders can read accessible files below this folder, including private data. Choosing / grants root-level reads across the device, including sensitive app data. Each text write requires approval in Device MCP and app write permission.")
+                        Text("The authorized chat and local token holders can read accessible files below this folder, including private data. Choosing / grants root-level reads across the device, including sensitive app data. Each change requires local approval. Protected changes also require the switch in Device Permissions.")
                     }
                 if thread.isEmpty { Text("Authorize a saved chat in Device MCP before sharing.") }
                 if !shareStatus.isEmpty { Text(shareStatus) }

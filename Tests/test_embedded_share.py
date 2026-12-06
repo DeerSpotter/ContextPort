@@ -73,6 +73,8 @@ class EmbeddedShare(unittest.TestCase):
 
             pending = tool("request_write", "new.txt", text="approved contents")
             ticket = pending["id"]
+            forbidden = rpc("tools/call", name="claim_device", arguments=dict(id=ticket))
+            self.assertTrue(forbidden["isError"])
             self.assertFalse((folder / "new.txt").exists())
             self.assertEqual(json.loads(review("preview")["ok"])["text"], "approved contents")
             self.assertIn("error", review("approve", "wrong"))
