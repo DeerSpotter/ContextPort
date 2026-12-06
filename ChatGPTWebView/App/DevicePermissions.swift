@@ -19,7 +19,7 @@ enum AIFilePermissions {
         case "request_write": return enabled("device.ai.write", false)
         case "request_delete": return enabled("device.ai.delete", false) && enabled("device.delete", true)
         case "list_tools", "request_tool", "tool_result":
-            return enabled("device.ai.custom", false) && enabled("device.python", true)
+            return enabled("device.ai.custom", false) && enabled("device.python", true) && !defaults.bool(forKey: "device.extensionSafeMode")
         default: return false
         }
     }

@@ -818,6 +818,8 @@ private struct SettingsView: View {
 
                 Section("Tools") {
                     NavigationLink("Component Workspace") { ComponentWorkspaceView() }
+                    NavigationLink("Extension Studio") { ExtensionStudioView() }
+                    NavigationLink("Independent Extension Recovery") { ExtensionRecoveryView() }
                     NavigationLink("Recovery & Device Tests") { DeviceRecoveryCenter() }
                     NavigationLink("Device Permissions") { DevicePermissions() }
                     NavigationLink("Tools and IPA Builds") { ContextPortToolsView() }

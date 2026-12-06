@@ -21,6 +21,7 @@ struct ComponentWorkspaceView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 serviceStatus
+                NavigationLink("Extension Studio") { ExtensionStudioView() }
                 if let store {
                     Text("Workspace revision \(store.revision)").font(.caption).foregroundStyle(.secondary)
                     componentGrid(store.active)

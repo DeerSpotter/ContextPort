@@ -91,6 +91,7 @@ struct DeviceRecoveryCenter: View {
                 NavigationLink("Provider Send configuration") { ProviderRulesView() }
                 NavigationLink("Command receipts") { CommandReceiptRecoveryView() }
                 NavigationLink("Local Updates & Tools") { LocalToolsView() }
+                NavigationLink("Independent extension recovery") { ExtensionRecoveryView() }
                 Button("Restart MCP and WebDAV") {
                     busy = true
                     Task { await companion.refresh(forceRestart: true); busy = false }

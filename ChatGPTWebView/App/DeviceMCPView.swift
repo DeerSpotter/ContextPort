@@ -599,8 +599,21 @@ enum DeviceMCPLauncher {
             String(format: "%02x", UInt8.random(in: .min ... .max, using: &generator))
         }.joined()
 
-        let custom = ((UserDefaults.standard.object(forKey: "device.python") as? Bool) ?? true) ? try LocalTools.load().active["file_service.py"] : nil
+        let defaults = UserDefaults.standard
+        // If a custom companion crashed during startup, the next launch uses
+        // the bundled service. This marker is not a success claim.
+        let marker = "device.customCompanionStarting"
+        if defaults.bool(forKey: marker) {
+            defaults.set(true, forKey: ExtensionSafety.key)
+            defaults.removeObject(forKey: marker)
+        }
+        let custom = ExtensionSafety.permitsPython ? try LocalTools.load().active["file_service.py"] : nil
         let source = try custom ?? String(contentsOfFile: script, encoding: .utf8)
+        if custom != nil {
+            defaults.set(true, forKey: marker)
+            defaults.synchronize()
+        }
+        defer { defaults.removeObject(forKey: marker) }
         if let error = CPInvoke(source, "service", token, grants.path(percentEncoded: false))["error"] {
             throw DeviceMCPError(message: error)
         }

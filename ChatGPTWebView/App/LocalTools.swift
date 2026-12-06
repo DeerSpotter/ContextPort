@@ -55,6 +55,7 @@ struct LocalToolsView: View {
     var body: some View {
         Form {
             Section("Recovery") {
+                NavigationLink("Extension Studio") { ExtensionStudioView() }
                 NavigationLink("Provider Send configuration") { ProviderRulesView() }
             }
             Section("Download rules") {
@@ -235,7 +236,7 @@ struct LocalToolsView: View {
     }
 
     private func restoreBackup(_ imported: LocalTools) {
-        guard allowed else { return }
+        guard allowed, ExtensionSafety.permitsPython else { status = "Extensions disabled or safe mode active."; return }
         busy = true
         DeviceMCPLauncher.queue.async {
             var failure: String?
@@ -247,7 +248,7 @@ struct LocalToolsView: View {
                 busy = false
                 stagedBackup = nil
                 if let failure { status = failure; return }
-                guard allowed else { status = "Python extension permission changed. Nothing restored."; return }
+                guard allowed, ExtensionSafety.permitsPython else { status = "Python extension permission changed. Nothing restored."; return }
                 do {
                     // Preserve the pre-restore library as a separate local backup.
                     let url = try LocalTools.location()
@@ -286,7 +287,7 @@ struct LocalToolsView: View {
     }
 
     private func invoke(_ mode: String) {
-        guard allowed else { status = "Python extensions disabled in Device Permissions."; return }
+        guard allowed, ExtensionSafety.permitsPython else { status = "Python extensions disabled or safe mode active."; return }
         guard !input.utf8.contains(0) else { status = "Input contains a NUL character."; return }
         busy = true
         status = ""

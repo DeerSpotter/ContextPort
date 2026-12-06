@@ -60,8 +60,45 @@ final class CustomToolRegistry: ObservableObject {
         UserDefaults.standard.set(enabledVersions, forKey: "device.customToolVersions")
     }
 
+    func packageEnabled(_ package: ExtensionPackage) -> Bool {
+        guard let digest = try? package.digest else { return false }
+        return enabledVersions[package.id + ".cpx"] == digest
+    }
+
+    func setPackageEnabled(_ enabled: Bool, package: ExtensionPackage) {
+        let name = package.id + ".cpx"
+        if enabled, ExtensionSafety.permitsPython, let digest = try? package.digest,
+           let library = try? ExtensionLibrary.load(),
+           library.active[package.id] == package {
+            enabledVersions[name] = digest
+        } else { enabledVersions.removeValue(forKey: name) }
+        UserDefaults.standard.set(enabledVersions, forKey: "device.customToolVersions")
+    }
+
+    func revokePackageApprovals() {
+        for name in Array(enabledVersions.keys) where name.hasSuffix(".cpx") {
+            enabledVersions.removeValue(forKey: name)
+        }
+        UserDefaults.standard.set(enabledVersions, forKey: "device.customToolVersions")
+    }
+
+    private func validatedPackage(_ item: Pending) throws -> ExtensionPackage {
+        guard allowed(item.conversation), item.tool.hasSuffix(".cpx"),
+              let package = try ExtensionLibrary.load().active[String(item.tool.dropLast(4))],
+              packageEnabled(package), try package.digest == item.digest else {
+            throw NativeFileError("Package, approved version or conversation changed.")
+        }
+        _ = try package.checkedInput(item.input)
+        return package
+    }
+
+    private func validatePending(_ item: Pending) throws {
+        if item.tool.hasSuffix(".cpx") { _ = try validatedPackage(item) }
+        else { _ = try validatedSource(item) }
+    }
+
     private func allowed(_ conversation: String) -> Bool {
-        ChatHealth.enabled && !conversation.isEmpty && UserDefaults.standard.string(forKey: ChatHealth.key) == conversation &&
+        ExtensionSafety.permitsPython && ChatHealth.enabled && !conversation.isEmpty && UserDefaults.standard.string(forKey: ChatHealth.key) == conversation &&
             AIFilePermissions.allows("request_tool")
     }
 
@@ -88,15 +125,38 @@ final class CustomToolRegistry: ObservableObject {
                         "description": "Locally reviewed installed Python tool", "inputSchema": schema,
                         "requires_local_approval": true, "watcher_api": "main(text) or main(text, progress); return text"]
             }
-            result = ["tools": catalog, "execution": "local approval and result release required"]
+            let packages: [[String: Any]] = try ExtensionLibrary.load().active.values.sorted { $0.id < $1.id }.compactMap { package in
+                guard packageEnabled(package) else { return nil }
+                let fields = package.fields.map { ["id": $0.id, "label": $0.label, "kind": $0.kind.rawValue, "initial": $0.initial] }
+                return ["name": package.id + ".cpx", "sha256": try package.digest,
+                        "description": package.title, "version": package.version, "api_version": package.apiVersion,
+                        "inputSchema": ["type": "object", "properties": ["text": ["type": "string"]], "required": ["text"]],
+                        "fields": fields, "input_format": package.fields.isEmpty ? "text" : "JSON object with string values for all fields",
+                        "output_format": package.output.rawValue, "requires_local_approval": true]
+            }
+            result = ["tools": catalog + packages, "execution": "local approval and result release required"]
         case "request_tool":
+            // A released result is durably retained by the receipt ledger.
+            // It must not block every subsequent tool request.
+            if released && !busy { clear() }
             guard pending == nil, !busy else { throw NativeFileError("Review or clear the existing custom tool request first.") }
             guard let name = params.tool, let input = params.text,
-                  input.utf8.count <= 16384, !input.utf8.contains(0),
-                  let code = try LocalTools.load().active[name], isEnabled(name: name, source: code) else {
+                  input.utf8.count <= 16384, !input.utf8.contains(0) else {
                 throw NativeFileError("Choose an enabled installed tool and input text up to 16 KB.")
             }
-            pending = Pending(id: id, conversation: conversation, tool: name, digest: Self.digest(code), input: input)
+            let digest: String
+            if name.hasSuffix(".cpx") {
+                guard let package = try ExtensionLibrary.load().active[String(name.dropLast(4))],
+                      packageEnabled(package) else { throw NativeFileError("Choose an enabled installed package.") }
+                _ = try package.checkedInput(input)
+                digest = try package.digest
+            } else {
+                guard let code = try LocalTools.load().active[name], isEnabled(name: name, source: code) else {
+                    throw NativeFileError("Choose an enabled installed tool.")
+                }
+                digest = Self.digest(code)
+            }
+            pending = Pending(id: id, conversation: conversation, tool: name, digest: digest, input: input)
             output = nil; error = nil; released = false; progress = ""
             result = ["state": "pending_device_approval", "request_id": id, "tool": name,
                       "review": "Settings → Device Permissions → Review custom tool request"]
@@ -104,7 +164,7 @@ final class CustomToolRegistry: ObservableObject {
             guard let item = pending, item.conversation == conversation, params.request_id == item.id else {
                 throw NativeFileError("No matching tool request in this app session.")
             }
-            _ = try validatedSource(item)
+            try validatePending(item)
             if released {
                 if let error { result = ["state": "failed", "error": error, "request_id": item.id] }
                 else { result = ["state": "completed", "output": output ?? "", "request_id": item.id] }
@@ -119,26 +179,35 @@ final class CustomToolRegistry: ObservableObject {
     func runApproved() async {
         guard !busy, let item = pending, output == nil, error == nil else { return }
         do {
-            let code = try validatedSource(item)
+            try validatePending(item)
             busy = true
             progress = "Started"
             defer { busy = false }
-            let result: [String: String] = await withCheckedContinuation { continuation in
-                DeviceMCPLauncher.queue.async {
-                    continuation.resume(returning: CPInvoke(code, "run_watched", item.input, item.id))
+            if item.tool.hasSuffix(".cpx") {
+                let package = try validatedPackage(item)
+                let value = try await ExtensionEngine.shared.run(package, input: item.input, requestID: item.id)
+                guard pending == item else { return }
+                try validatePending(item)
+                output = value
+            } else {
+                let code = try validatedSource(item)
+                let result: [String: String] = await withCheckedContinuation { continuation in
+                    DeviceMCPLauncher.queue.async {
+                        continuation.resume(returning: CPInvoke(code, "run_watched", item.input, item.id))
+                    }
                 }
+                guard pending == item else { return }
+                try validatePending(item)
+                if let failure = result["error"] { error = failure }
+                else { output = result["ok"] ?? "" }
             }
-            guard pending == item else { return }
-            _ = try validatedSource(item)
-            if let failure = result["error"] { error = failure }
-            else { output = result["ok"] ?? "" }
         } catch { self.error = error.localizedDescription }
     }
 
     func release() {
         guard let item = pending, !busy, output != nil || error != nil else { return }
         do {
-            _ = try validatedSource(item)
+            try validatePending(item)
             // Persist the exact released result at its source, before notifying
             // the observer. A suspended/cancelled monitor must not lose it.
             let key = item.conversation + "|" + item.id
