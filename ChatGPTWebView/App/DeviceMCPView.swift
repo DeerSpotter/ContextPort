@@ -189,7 +189,7 @@ struct DeviceMCPView: View {
             }
             Section("Troubleshooting") {
                 NavigationLink("Device Console") {
-                    DeviceConsole()
+                    DeviceTerminalView()
                 }
             }
             Section("Connection") {
@@ -620,52 +620,6 @@ enum DeviceMCPLauncher {
         let session = (token, sample.path(percentEncoded: false))
         running = session
         return session
-    }
-}
-
-private struct DeviceConsole: View {
-    @State private var command = ""
-    @State private var output = DeviceMCPLauncher.diagnostics()
-
-    var body: some View {
-        Form {
-            Section("App access") {
-                Text(output)
-                    .font(.system(.footnote, design: .monospaced))
-                    .textSelection(.enabled)
-                Button("Copy Report for Chat") {
-                    UIPasteboard.general.string = output
-                }
-            }
-            Section("Local commands") {
-                TextField("check, id, pwd, or clear", text: $command)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    .onSubmit(run)
-                Button("Run", action: run)
-                Button("Run Diagnostics") {
-                    output = DeviceMCPLauncher.diagnostics()
-                }
-            }
-        }
-        .navigationTitle("Device Console")
-    }
-
-    private func run() {
-        let input = command.trimmingCharacters(in: .whitespacesAndNewlines)
-        command = ""
-        switch input {
-        case "check":
-            output = DeviceMCPLauncher.diagnostics()
-        case "id":
-            output = "uid=\(getuid()) euid=\(geteuid()) gid=\(getgid())"
-        case "pwd":
-            output = FileManager.default.currentDirectoryPath
-        case "clear":
-            output = ""
-        default:
-            output = "Available commands: check, id, pwd, clear"
-        }
     }
 }
 
