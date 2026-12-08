@@ -12,7 +12,11 @@ private struct FileMetadata: Equatable {
     let uid: uid_t
     let gid: gid_t
     let size: Int64
+    let flags: UInt32
     let modified: Date
+    let created: Date
+    let accessed: Date
+    let links: UInt64
     let changedSeconds: Int
     let changedNanos: Int
 
@@ -24,7 +28,11 @@ private struct FileMetadata: Equatable {
         uid = st.st_uid
         gid = st.st_gid
         size = Int64(st.st_size)
+        flags = st.st_flags
         modified = Date(timeIntervalSince1970: Double(st.st_mtimespec.tv_sec))
+        created = Date(timeIntervalSince1970: Double(st.st_birthtimespec.tv_sec))
+        accessed = Date(timeIntervalSince1970: Double(st.st_atimespec.tv_sec))
+        links = UInt64(st.st_nlink)
         changedSeconds = st.st_ctimespec.tv_sec
         changedNanos = st.st_ctimespec.tv_nsec
     }
@@ -40,6 +48,13 @@ private struct FileMetadata: Equatable {
         var st = stat()
         guard Darwin.fstat(fd, &st) == 0 else { throw NativeFileError.posix() }
         return Self(st)
+    }
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.device == rhs.device && lhs.inode == rhs.inode && lhs.kind == rhs.kind &&
+        lhs.mode == rhs.mode && lhs.uid == rhs.uid && lhs.gid == rhs.gid &&
+        lhs.size == rhs.size && lhs.flags == rhs.flags && lhs.links == rhs.links &&
+        lhs.modified == rhs.modified && lhs.changedSeconds == rhs.changedSeconds &&
+        lhs.changedNanos == rhs.changedNanos
     }
     var editable: Bool { kind == mode_t(S_IFREG) || kind == mode_t(S_IFDIR) }
     var typeName: String {
@@ -75,10 +90,14 @@ private struct FilePermissionChange {
     let mode: UInt16
     let uid: uid_t
     let gid: gid_t
+    let flags: UInt32
+    // Only user-changeable ordinary flags. Preserve all system flags.
+    static let editableFlags: UInt32 = 0x00008007
 
     func apply(path: String) throws -> String {
         guard UserDefaults.standard.object(forKey: "device.editAttributes") as? Bool ?? true,
-              before.editable, path != "/" else {
+              before.editable, path != "/",
+              (flags ^ before.flags) & ~Self.editableFlags == 0 else {
             throw NativeFileError("Local attribute editing is disabled or this target is not editable.")
         }
         // Hold the exact object reviewed, reject symlinks and replacement races.
@@ -105,9 +124,17 @@ private struct FilePermissionChange {
             }
             completed.append("permissions")
         }
+        if flags != before.flags {
+            if Darwin.fchflags(fd, flags) != 0 {
+                let code = errno
+                throw NativeFileError((completed.isEmpty ? "" : completed.joined(separator: ", ") + " changed; ") +
+                    "chflags failed (errno \(code)): " + NSError(domain: NSPOSIXErrorDomain, code: Int(code)).localizedDescription)
+            }
+            completed.append("flags")
+        }
         let after = try FileMetadata.load(fd: fd)
-        guard after.mode == mode, after.uid == uid, after.gid == gid else {
-            throw NativeFileError("The OS did not retain the requested attributes. Actual mode \(after.octal), UID \(after.uid), GID \(after.gid).")
+        guard after.mode == mode, after.uid == uid, after.gid == gid, after.flags == flags else {
+            throw NativeFileError("The OS did not retain the requested attributes. Actual mode \(after.octal), UID \(after.uid), GID \(after.gid), flags \(String(format: "%08X", after.flags)).")
         }
         return "Verified " + completed.joined(separator: " and ") + ": \(after.octal), UID \(after.uid), GID \(after.gid)."
     }
@@ -120,6 +147,7 @@ struct FilePropertiesView: View {
     @State private var octal = ""
     @State private var owner = ""
     @State private var group = ""
+    @State private var flags: UInt32 = 0
     @State private var ownerName = ""
     @State private var groupName = ""
     @State private var status = ""
@@ -134,8 +162,8 @@ struct FilePropertiesView: View {
         guard enabled, path != "/", let before = metadata, before.editable,
               let mode = proposedMode, let uid = uid_t(owner), let gid = gid_t(group),
               uid != uid_t.max, gid != gid_t.max,
-              mode != before.mode || uid != before.uid || gid != before.gid else { return nil }
-        return FilePermissionChange(before: before, mode: mode, uid: uid, gid: gid)
+              mode != before.mode || uid != before.uid || gid != before.gid || flags != before.flags else { return nil }
+        return FilePermissionChange(before: before, mode: mode, uid: uid, gid: gid, flags: flags)
     }
 
     var body: some View {
@@ -146,6 +174,12 @@ struct FilePropertiesView: View {
                     LabeledContent("Type", value: metadata.typeName)
                     LabeledContent("Size", value: ByteCountFormatter.string(fromByteCount: metadata.size, countStyle: .file))
                     LabeledContent("Modified", value: metadata.modified.formatted())
+                    LabeledContent("Created", value: metadata.created.formatted())
+                    LabeledContent("Accessed", value: metadata.accessed.formatted())
+                    LabeledContent("Hard links", value: String(metadata.links))
+                    LabeledContent("Filesystem flags", value: String(format: "0x%08X", metadata.flags))
+                    LabeledContent("Effective UID / GID", value: "\(geteuid()) / \(getegid())")
+                    NavigationLink("Extended attributes") { ExtendedAttributesView(path: path, expected: metadata) }
                     LabeledContent("Owner", value: ownerName.isEmpty ? String(metadata.uid) : "\(ownerName) (\(metadata.uid))")
                     LabeledContent("Group", value: groupName.isEmpty ? String(metadata.gid) : "\(groupName) (\(metadata.gid))")
                     LabeledContent("Permissions", value: metadata.octal + " · " + metadata.symbolic)
@@ -168,6 +202,13 @@ struct FilePropertiesView: View {
                     Toggle("Set UID", isOn: bit(0o4000))
                     Toggle("Set GID", isOn: bit(0o2000))
                     Toggle("Sticky bit", isOn: bit(0o1000))
+                }.disabled(!enabled)
+                Section("Filesystem flags") {
+                    Toggle("Do not dump", isOn: flagBit(0x1))
+                    Toggle("User immutable", isOn: flagBit(0x2))
+                    Toggle("User append-only", isOn: flagBit(0x4))
+                    Toggle("Hidden", isOn: flagBit(0x8000))
+                    Text("Other filesystem flags remain unchanged. iOS can reject changes to protected files.").font(.caption)
                 }.disabled(!enabled)
                 Section("Ownership") {
                     TextField("Owner UID", text: $owner).keyboardType(.numberPad)
@@ -194,7 +235,8 @@ struct FilePropertiesView: View {
         } message: {
             if let review {
                 Text(path + "\nMode: " + review.before.octal + " → " + String(format: "%04o", UInt32(review.mode)) +
-                     "\nUID: \(review.before.uid) → \(review.uid)\nGID: \(review.before.gid) → \(review.gid)")
+                     "\nUID: \(review.before.uid) → \(review.uid)\nGID: \(review.before.gid) → \(review.gid)" +
+                     "\nFlags: " + String(format: "%08X → %08X", review.before.flags, review.flags))
             }
         }
     }
@@ -215,6 +257,11 @@ struct FilePropertiesView: View {
             octal = String(format: "%04o", UInt32(value ? mode | flag : mode & ~flag))
         })
     }
+    private func flagBit(_ mask: UInt32) -> Binding<Bool> {
+        Binding(get: { flags & mask != 0 }, set: { on in
+            flags = on ? flags | mask : flags & ~mask
+        })
+    }
     private func reload(keepStatus: Bool = false) {
         if !keepStatus { status = "" }
         do {
@@ -223,6 +270,7 @@ struct FilePropertiesView: View {
             octal = value.octal
             owner = String(value.uid)
             group = String(value.gid)
+            flags = value.flags
             let attrs = try? FileManager.default.attributesOfItem(atPath: path)
             ownerName = attrs?[.ownerAccountName] as? String ?? ""
             groupName = attrs?[.groupOwnerAccountName] as? String ?? ""
@@ -234,7 +282,7 @@ struct FilePropertiesView: View {
     private func apply() {
         guard let review, enabled, let current = proposal,
               current.before == review.before, current.mode == review.mode,
-              current.uid == review.uid, current.gid == review.gid else {
+              current.uid == review.uid, current.gid == review.gid, current.flags == review.flags else {
             status = "The requested change changed. Review it again."
             return
         }
@@ -242,5 +290,152 @@ struct FilePropertiesView: View {
         do { status = try review.apply(path: path) }
         catch { status = error.localizedDescription }
         reload(keepStatus: true)
+    }
+}
+
+ // Extended attributes use the same reviewed inode, not a symlink target.
+ // User-defined values can be changed. OS-managed security metadata is listed
+ // but is not altered by this interface.
+private struct ExtendedAttributesView: View {
+    let path: String
+    let expected: FileMetadata
+    @AppStorage("device.editAttributes") private var enabled = true
+    @State private var names: [String] = []
+    @State private var name = ""
+    @State private var value = ""
+    @State private var original: Data?
+    @State private var loaded = false
+    @State private var removing = false
+    @State private var reviewing = false
+    @State private var status = ""
+    @State private var baseline: FileMetadata?
+    @State private var request: Edit?
+    private struct Edit {
+        let name: String
+        let before: Data?
+        let after: Data?
+        let metadata: FileMetadata
+    }
+    private var editableName: Bool {
+        (name.hasPrefix("user.") || name.hasPrefix("com.contextport.")) &&
+            name.utf8.count <= 127 && !name.utf8.contains(0)
+    }
+    var body: some View {
+        Form {
+            Text(path).textSelection(.enabled)
+            Section("Attribute names") {
+                ForEach(names, id: \.self) { item in
+                    Button(item) { name = item; readValue() }
+                }
+                if names.isEmpty { Text("No listed attributes.").foregroundStyle(.secondary) }
+                Button("Reload") { reload() }
+            }
+            Section("Inspect or edit") {
+                TextField("Attribute name", text: $name)
+                    .autocorrectionDisabled().textInputAutocapitalization(.never)
+                    .onChange(of: name) { _ in loaded = false; original = nil }
+                Button("Read attribute") { readValue() }
+                TextEditor(text: $value).font(.system(.footnote, design: .monospaced))
+                    .frame(minHeight: 100).disabled(!loaded || !editableName || !enabled)
+                Text("Values are Base64 (including binary attributes). Only user.* and com.contextport.* may be written; system metadata is read-only.").font(.caption)
+                Button("Review save") { prepare(remove: false) }
+                    .disabled(!enabled || !loaded || !editableName || Data(base64Encoded: value) == nil)
+                Button("Review removal", role: .destructive) { prepare(remove: true) }
+                    .disabled(!enabled || !loaded || !editableName || original == nil)
+            }
+            if !status.isEmpty { Text(status).textSelection(.enabled) }
+        }
+        .navigationTitle("Extended Attributes")
+        .task { reload() }
+        .confirmationDialog("Apply reviewed attribute change?", isPresented: $reviewing, titleVisibility: .visible) {
+            Button(removing ? "Remove attribute" : "Save attribute") { apply() }
+            Button("Cancel", role: .cancel) { request = nil }
+        } message: {
+            if let request {
+                Text(path + "\n" + request.name + "\nOld: " + (request.before?.base64EncodedString() ?? "(absent)") +
+                    "\nNew: " + (request.after?.base64EncodedString() ?? "(remove)"))
+            }
+        }
+    }
+    private func withFD<T>(_ work: (Int32, FileMetadata) throws -> T) throws -> T {
+        guard expected.editable, path != "/" else { throw NativeFileError("Only regular files and directories are supported.") }
+        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw NativeFileError.posix() }
+        defer { Darwin.close(fd) }
+        let now = try FileMetadata.load(fd: fd)
+        guard now.device == expected.device, now.inode == expected.inode, now.editable else {
+            throw NativeFileError("Item identity changed. Reopen properties.")
+        }
+        return try work(fd, now)
+    }
+    private func list(_ fd: Int32) throws -> [String] {
+        let size = Darwin.flistxattr(fd, nil, 0, 0)
+        guard size >= 0 else { throw NativeFileError.posix() }
+        guard size <= 65536 else { throw NativeFileError("Attribute list exceeds 64 KiB.") }
+        if size == 0 { return [] }
+        var bytes = [CChar](repeating: 0, count: size)
+        let count = bytes.withUnsafeMutableBufferPointer { Darwin.flistxattr(fd, $0.baseAddress, $0.count, 0) }
+        guard count >= 0 else { throw NativeFileError.posix() }
+        return bytes.prefix(count).split(separator: 0).map { String(decoding: $0.map { UInt8(bitPattern: $0) }, as: UTF8.self) }.sorted()
+    }
+    private func get(_ fd: Int32, _ key: String) throws -> Data? {
+        guard !key.isEmpty, key.utf8.count <= 127, !key.utf8.contains(0) else { throw NativeFileError("Invalid attribute name.") }
+        let size = Darwin.fgetxattr(fd, key, nil, 0, 0, 0)
+        if size < 0 {
+            if errno == ENOATTR { return nil }
+            throw NativeFileError.posix()
+        }
+        guard size <= 65536 else { throw NativeFileError("Attribute value exceeds 64 KiB.") }
+        if size == 0 { return Data() }
+        var bytes = Data(count: size)
+        let count = bytes.withUnsafeMutableBytes { Darwin.fgetxattr(fd, key, $0.baseAddress, $0.count, 0, 0) }
+        guard count >= 0 else { throw NativeFileError.posix() }
+        return Data(bytes.prefix(count))
+    }
+    private func reload() {
+        do { names = try withFD { fd, _ in try list(fd) }; status = "Attribute names loaded." }
+        catch { names = []; status = error.localizedDescription }
+    }
+    private func readValue() {
+        loaded = false
+        do {
+            let result = try withFD { fd, now in (try get(fd, name), now) }
+            original = result.0
+            baseline = result.1
+            value = result.0?.base64EncodedString() ?? ""
+            loaded = true
+            status = result.0 == nil ? "Attribute absent; a user-defined value may be created." : "Value loaded."
+        } catch { status = error.localizedDescription }
+    }
+    private func prepare(remove: Bool) {
+        guard enabled, editableName, loaded, let baseline else { return }
+        let after = remove ? nil : Data(base64Encoded: value)
+        guard remove ? original != nil : (after != nil && after!.count <= 65536) else { status = "Invalid or oversized attribute."; return }
+        request = Edit(name: name, before: original, after: after, metadata: baseline)
+        removing = remove
+        reviewing = true
+    }
+    private func apply() {
+        guard let request, enabled, editableName, name == request.name,
+              (removing ? nil : Data(base64Encoded: value)) == request.after else { status = "Review changed."; return }
+        self.request = nil
+        do {
+            try withFD { fd, now in
+                guard now == request.metadata, try get(fd, request.name) == request.before else {
+                    throw NativeFileError("Attribute or item changed; read it again.")
+                }
+                let rc: Int32
+                if let after = request.after {
+                    rc = after.withUnsafeBytes { Darwin.fsetxattr(fd, request.name, $0.baseAddress, $0.count, 0, request.before == nil ? XATTR_CREATE : XATTR_REPLACE) }
+                } else {
+                    rc = Darwin.fremovexattr(fd, request.name, 0)
+                }
+                guard rc == 0 else { throw NativeFileError.posix() }
+                guard try get(fd, request.name) == request.after else { throw NativeFileError("Attribute read-back did not match.") }
+            }
+            reload()
+            readValue()
+            status = "Verified attribute change."
+        } catch { status = error.localizedDescription }
     }
 }

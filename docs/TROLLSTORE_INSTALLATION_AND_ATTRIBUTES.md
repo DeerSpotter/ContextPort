@@ -11,3 +11,9 @@ Workspace → Files → folder or file Properties shows POSIX metadata, owner/gr
 Edits require the explicit local review of old/new mode and owner/group IDs. A held descriptor and identity/metadata comparison reject changed targets. Only one regular file or directory is edited, using fchown/fchmod and read-back verification under ordinary app permissions. Symlinks, special files, root and recursive changes are excluded. No remote MCP/WebDAV or elevated helper route is added. Ownership and mode updates cannot be atomic together; errors report partial changes and reload actual attributes. A file without readable descriptor access may remain view-only. Special bits are shown and explicitly reviewed. ACLs, extended attributes and filesystem flags are not edited by this screen.
 
 No new IPA build triggered. Xcode/device verification pending.
+
+## Expanded metadata
+
+Properties additionally shows creation/access times, hard-link count, effective process identity and raw filesystem flags. The four ordinary user flags (nodump, immutable, append-only, hidden) can be edited through the same reviewed, descriptor-based operation. Other flags are preserved, and partial changes are reported. Extended attributes can be enumerated and inspected as Base64 without truncation up to 64 KiB per value. The local editor permits explicit reviewed writes and removals of user-defined user.* or com.contextport.* attributes; system-managed attributes remain inspectable, not writable. File ACL editing is not implemented: public iOS SDK availability and target support remain unverified. Batch/recursive changes remain separate work; no attempt to bypass OS permissions.
+
+A pre-install packaging path now exists for the verified user-supplied Fish runtime. The ordinary build does not contain the user's source archive unless it is provided to the build machine. No entitlements changed.
