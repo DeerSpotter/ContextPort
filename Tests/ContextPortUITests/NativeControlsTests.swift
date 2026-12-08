@@ -53,6 +53,7 @@ final class NativeControlsTests: XCTestCase {
             connect.tap()
             let done = app.buttons["contextPortConnectDone"]
             XCTAssertTrue(done.waitForExistence(timeout: 10), "Device panel did not open")
+            XCTAssertTrue(app.navigationBars["ContextPort Workspace"].exists, "Workspace is not the server landing page")
             XCTAssertTrue(app.staticTexts["commandMonitorState"].waitForExistence(timeout: 10),
                           "Monitor status unavailable")
             done.tap()
@@ -65,6 +66,13 @@ final class NativeControlsTests: XCTestCase {
         let connect = app.buttons["contextPortConnectTest"]
         XCTAssertTrue(connect.waitForExistence(timeout: 20), "Connect & Test ribbon missing")
         connect.tap()
+        let diagnostics = app.buttons["contextPortConnectionDiagnostics"]
+        for _ in 0..<8 {
+            if diagnostics.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(diagnostics.isHittable, "Connection & Diagnostics navigation missing")
+        diagnostics.tap()
         let result = app.staticTexts["runtimeCheckResult"]
         XCTAssertTrue(result.waitForExistence(timeout: 90), "Bundled runtime check did not complete")
         let diagnostic = result.label
