@@ -26,6 +26,17 @@ struct ComponentWorkspaceView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 serviceStatus
+                NavigationLink {
+                    NativeFishTerminalView()
+                } label: {
+                    Label("Native Terminal", systemImage: "terminal")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground),
+                                    in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("workspace-native-terminal")
                 if let store {
                     Text("Workspace revision \(store.revision)").font(.caption).foregroundStyle(.secondary)
                     componentGrid(store.active)

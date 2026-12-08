@@ -11,6 +11,13 @@ settings:
     CURRENT_PROJECT_VERSION: "99"
     CONTEXTPORT_SOURCE_COMMIT: "local"
     CODE_SIGN_STYLE: Manual
+packages:
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm.git
+    exactVersion: "1.2.5"
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation.git
+    exactVersion: "0.9.19"
 targets:
   ChatGPTWebView:
     type: application
@@ -24,6 +31,8 @@ targets:
       - path: ios-mcp/file_service.py
         buildPhase: resources
     dependencies:
+      - package: SwiftTerm
+      - package: ZIPFoundation
       - framework: Python.xcframework
         embed: true
         codeSign: false
