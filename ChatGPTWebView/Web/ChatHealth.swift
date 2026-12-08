@@ -1370,15 +1370,25 @@ enum ChatHealth {
     }
     function insertReport(editor, report) {
       if (!editor || editorText(editor) || hasComposerAttachments(editor)) return false;
-      editor.focus();
+      // Never focus an automated composer. In WKWebView focus activates the
+      // software keyboard before a result is sent. Use the normal editor event
+      // path, without changing the document selection or system clipboard.
       if (editor.tagName === 'TEXTAREA') {
         const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
         if (!setter) return false;
         setter.call(editor, report);
-        editor.dispatchEvent(new Event('input', {bubbles:true}));
-      } else {
-        if (!document.execCommand('insertText', false, report)) return false;
-      }
+        editor.dispatchEvent(new InputEvent('input', {bubbles:true,inputType:'insertText',data:report}));
+      } else if (editor.isContentEditable) {
+        if (typeof DataTransfer !== 'function' || typeof ClipboardEvent !== 'function') return false;
+        const data = new DataTransfer();
+        data.setData('text/plain', report);
+        // Rich-text editors (including ProseMirror) consume their own paste
+        // event and update their document model. Do not mutate their DOM,
+        // use a private editor API, or retry via focus if they reject it.
+        editor.dispatchEvent(new ClipboardEvent('paste', {
+          clipboardData:data,bubbles:true,cancelable:true,composed:true
+        }));
+      } else return false;
       return editorText(editor) === report.trim();
     }
     """#
@@ -1784,7 +1794,7 @@ enum ChatHealth {
     if (editorText(editor) === report.trim() && clearToSend()) return 'inserted';
     if (editorText(editor)) return 'Waiting: clear the existing draft.';
     if (!clearToSend()) return 'Waiting: check for attachments or a changed conversation.';
-    if (!insertReport(editor, report)) return 'Could not insert report. Open Connect & Test for the manual report.';
+    if (!insertReport(editor, report)) return 'Focus-free report insertion was not accepted by the composer. Open Connect & Test for the manual report.';
     return 'inserted';
     """
     static let submissionChecks = composer + """
