@@ -161,6 +161,17 @@ jobs:
           path: artifacts
           key: contextport-ipa-${{ env.SIGNING_MODE }}-${{ runner.os }}-${{ inputs.configuration || 'Release' }}-ios${{ inputs.deployment_target || '16.0' }}-${{ env.SOURCE_SHA }}-${{ inputs.cache_version || 'v1' }}
 
+      - name: Obtain verified Fish source for prepackaging
+        if: steps.ipa_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            SOURCE_IPA="$RUNNER_TEMP/Filza_5.0.1_b6.ipa"
+            bash ios-mcp/native/prepare_fish_source.sh "$SOURCE_IPA"
+            echo "CONTEXTPORT_FISH_SOURCE_IPA=$SOURCE_IPA" >> "$GITHUB_ENV"
+          } 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+
       - name: Identify Xcode cache version
         if: steps.ipa_cache.outputs.cache-hit != 'true'
         id: xcode
@@ -248,7 +259,9 @@ jobs:
           cp ios-mcp/file_service.py "$ARTIFACTS_PATH/Payload/$APP_NAME/file_service.py"
           python3 ios-mcp/build_packages.py "$ARTIFACTS_PATH/Payload/$APP_NAME"
           PACKAGED="$ARTIFACTS_PATH/Payload/$APP_NAME"
+          : "${CONTEXTPORT_FISH_SOURCE_IPA:?Fish source must be verified before packaging}"
           bash ios-mcp/native/package.sh "$PACKAGED" "$SIGNING_MODE"
+          test -x "$PACKAGED/NativeFish/bin/fish"
           python3 Tests/verify_archive_signing.py "$APP_PATH" "$PACKAGED" "$SIGNING_MODE"
           python3 Tests/verify_runtime_bundle.py "$ARTIFACTS_PATH/Payload/$APP_NAME"
 
@@ -268,6 +281,20 @@ jobs:
         with:
           path: artifacts
           key: contextport-ipa-${{ env.SIGNING_MODE }}-${{ runner.os }}-${{ inputs.configuration || 'Release' }}-ios${{ inputs.deployment_target || '16.0' }}-${{ env.SOURCE_SHA }}-${{ inputs.cache_version || 'v1' }}
+
+      - name: Verify prepackaged Fish in final IPA (including cache hits)
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            shopt -s nullglob
+            packages=(artifacts/*.ipa)
+            if [[ "${#packages[@]}" -ne 1 ]]; then
+              echo "error: Expected exactly one ContextPort IPA, found ${#packages[@]}" >&2
+              exit 1
+            fi
+            python3 Tests/verify_fish_ipa.py "${packages[0]}"
+          } 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
@@ -289,6 +316,7 @@ jobs:
             echo "- Commit: \`$SOURCE_SHA\`"
             echo "- Reused cached IPA: \`${{ steps.ipa_cache.outputs.cache-hit == 'true' }}\`"
             echo "- App signing mode: $SIGNING_MODE. Embedded frameworks are unchanged."
+            echo "- Fish 3.5.1 runtime and terminal resources: prepackaged and verified."
             echo
             echo "Download the IPA from the workflow run's Artifacts section. Install the privileged IPA with TrollStore. The unsigned fallback leaves app signing to the installer."
           } >> "$GITHUB_STEP_SUMMARY"

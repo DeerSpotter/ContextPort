@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Prepare the user's verified Fish runtime for their own IPA."""
 import hashlib
+import json
 import pathlib
 import stat
 import sys
@@ -51,4 +52,19 @@ for item in required:
         raise SystemExit("error: missing Fish dependency " + item)
 if hashlib.sha256((destination / "bin/fish").read_bytes()).hexdigest() != fish_digest:
     raise SystemExit("error: Fish executable SHA-256 mismatch")
+if len(seen) != 1270 or total != 14600317:
+    raise SystemExit(f"error: Unexpected Fish inventory: {len(seen)} files, {total} bytes")
+missing_commands = allowed - {pathlib.PurePosixPath(item).name for item in seen if item.startswith(("bin/", "usr/bin/", "usr/sbin/"))}
+if missing_commands:
+    raise SystemExit("error: Missing expected commands: " + ", ".join(sorted(missing_commands)))
+manifest = {}
+for item in sorted(destination.rglob("*")):
+    if item.is_file():
+        manifest[item.relative_to(destination).as_posix()] = {
+            "sha256": hashlib.sha256(item.read_bytes()).hexdigest(),
+            "mode": stat.S_IMODE(item.stat().st_mode),
+            "bytes": item.stat().st_size,
+        }
+(destination / "runtime-manifest.json").write_text(json.dumps(
+    {"source_sha256": expected, "files": manifest}, sort_keys=True, indent=2) + "\n")
 print(f"Verified Fish runtime: {len(seen)} entries, {total} bytes, original executable signatures preserved")
