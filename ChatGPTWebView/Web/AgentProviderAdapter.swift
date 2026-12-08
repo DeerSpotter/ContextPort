@@ -188,7 +188,7 @@ enum AgentProviderAdapter {
     if(action==='probe')return out('ready',{...observation,draft});
     if(action==='insert'){
       if(draft!=='empty')return out('draft_not_empty',{...observation,draft});
-      editor.focus({preventScroll:true});
+      // An independent worker must not take keyboard focus from the visible chat.
       if(norm(read())!=='')return out('draft_changed',{...observation,draft:'other'});
       if(editor.matches('textarea,input')){
         const setter=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(editor),'value')?.set;
@@ -197,10 +197,13 @@ enum AgentProviderAdapter {
         editor.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:prompt}));
         editor.dispatchEvent(new Event('change',{bubbles:true}));
       }else{
-        const selection=window.getSelection(),range=document.createRange();
-        range.selectNodeContents(editor);range.collapse(false);
-        selection.removeAllRanges();selection.addRange(range);
-        if(!document.execCommand('insertText',false,prompt))return out('insert_uncertain',{...observation,draft});
+        if(typeof DataTransfer!=='function'||typeof ClipboardEvent!=='function')
+          return out('focus_free_paste_unavailable',{...observation,draft});
+        const data=new DataTransfer();
+        data.setData('text/plain',prompt);
+        editor.dispatchEvent(new ClipboardEvent('paste',{
+          clipboardData:data,bubbles:true,cancelable:true,composed:true
+        }));
       }
       return out(norm(read())===expected?'inserted':'insert_uncertain',{...observation,draft:norm(read())===expected?'matching':'unknown'});
     }
