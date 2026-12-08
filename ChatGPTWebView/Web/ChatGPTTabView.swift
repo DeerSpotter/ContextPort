@@ -152,97 +152,13 @@ struct AIChatTabView: View {
             .overlay {
                 if devicePanel {
                 NavigationStack {
-                    Form {
-                        Section("Connection") {
-                            Text(deviceStage.isEmpty ? "Run the local checks independently of chat request detection." : deviceStage)
-                            if deviceBusy { ProgressView() }
-                            if !runtimeSummary.isEmpty {
-                                Text(verbatim: runtimeSummary)
-                                    .font(.footnote)
-                                    .accessibilityIdentifier("runtimeCheckResult")
-                                    .textSelection(.enabled)
-                            }
-                            Button("Run bundled runtime check") {
-                                Task { await testRuntime() }
-                            }.disabled(deviceBusy)
-                            Button("Run local checks") { Task { await testDevice() } }.disabled(deviceBusy)
-                            Button("Authorize this saved chat for automatic requests") {
-                                ChatHealth.bind(webViewStore.webView, activeSessionID)
-                                deviceStage = UserDefaults.standard.string(forKey: "device.healthStatus") ?? ""
-                            }.disabled(deviceBusy || provider.id != .chatGPT)
-                            Text("Every saved ChatGPT conversation is authorized automatically when enabled. New conversations use Documents/AI Files until you choose a folder for that conversation. Temporary or unsaved pages use the manual diagnostic report below. The authorization button remains available for recovery.")
-                        }
-                        Section("Automatic Send") {
-                            NavigationLink("Calibrate Send button") {
-                                SendCalibrationView(web: webViewStore.webView, profile: activeSessionID)
-                            }.disabled(provider.id != .chatGPT)
-                            Text("Automatic Send recognizes the current ChatGPT Send label. Calibration is optional recovery; an empty composer displays Start Voice instead of Send.")
-                        }
-                        Section("Command monitor") {
-                            NavigationLink("Inspect conversation structure") {
-                                ConversationCalibrationView(web: webViewStore.webView, profile: activeSessionID)
-                            }.disabled(provider.id != .chatGPT)
-                            Text(verbatim: monitorStatus)
-                                .font(.footnote).textSelection(.enabled)
-                                .accessibilityIdentifier("commandMonitorState")
-                            if !commandStatus.isEmpty {
-                                Text(verbatim: commandStatus).font(.footnote).textSelection(.enabled)
-                            }
-                            Button("Copy monitor status") {
-                                UIPasteboard.general.string = monitorStatus + "\n" + commandStatus
-                            }
-                            Button("Return to chat and scan latest command") {
-                                devicePanel = false
-                                actionBridge.request(.scanLatestCommand)
+                    ComponentWorkspaceView(serverNavigation: AnyView(serverNavigation))
+                        .toolbar {
+                            ToolbarItem(placement: .navigationBarTrailing) {
+                                Button("Done") { devicePanel = false }
+                                    .accessibilityIdentifier("contextPortConnectDone")
                             }
                         }
-                        Section("Report") {
-                            Text(deviceReport.isEmpty ? "No checks yet." : deviceReport)
-                                .font(.system(.footnote, design: .monospaced))
-                                .textSelection(.enabled)
-                            Button("Copy report") {
-                                UIPasteboard.general.string = deviceReport
-                                deviceStage = "Copied. Paste and send in the current chat."
-                            }.disabled(deviceReport.isEmpty)
-                            Button("Send connection test to chat") {
-                                let report = deviceReport
-                                let session = activeSessionID
-                                let web = webViewStore.webView
-                                guard let url = web.url else {
-                                    deviceStage = "No chat page is loaded."
-                                    return
-                                }
-                                devicePanel = false
-                                Task { @MainActor in
-                                    guard activeSessionID == session else { return }
-                                    let result = await ChatHealth.sendManualReport(report, in: web, expectedURL: url)
-                                    guard activeSessionID == session else { return }
-                                    switch result {
-                                    case .delivered:
-                                        appModel.statusMessage = "Connection test delivered to this chat."
-                                    case .submittedUnverified:
-                                        deviceStage = "Submission could not be verified. Check this chat before retrying."
-                                        devicePanel = true
-                                    case .draftReady:
-                                        deviceStage = "Report inserted. Tap Send in the chat."
-                                        appModel.statusMessage = deviceStage
-                                    case .unavailable:
-                                        UIPasteboard.general.string = report
-                                        deviceStage = "Composer not ready or contains a draft. Report copied; paste manually."
-                                        devicePanel = true
-                                    }
-                                }
-                            }.disabled(deviceReport.isEmpty || deviceBusy || provider.id != .chatGPT)
-                            Text("Sends only the displayed diagnostic report, not your files.")
-                        }
-                        ServerToolSections()
-                    }
-                    .navigationTitle("ContextPort Server")
-                    .toolbar { Button("Done") { devicePanel = false }
-                        .accessibilityIdentifier("contextPortConnectDone") }
-                    .task {
-                        if runtimeSummary.isEmpty && !deviceBusy { await testRuntime() }
-                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(uiColor: .systemBackground))
@@ -392,6 +308,141 @@ struct AIChatTabView: View {
                 actionBridge.scanStatus = result
                 appModel.statusMessage = result
             }
+        }
+    }
+
+
+    // The workspace owns layout and service status; the existing server form is
+    // now a destination rather than the first screen of the server overlay.
+    private var serverNavigation: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Server tools").font(.headline)
+            serverLink("Connection & Diagnostics", symbol: "stethoscope") {
+                serverDiagnostics
+            }
+            .accessibilityIdentifier("contextPortConnectionDiagnostics")
+            serverLink("Agent Orchestrator", symbol: "person.3") { AgentOrchestrationView() }
+            serverLink("Cloud Watches", symbol: "cloud") { CloudWatchView() }
+            serverLink("Storage Analyzer", symbol: "internaldrive") { NativeStorageAnalyzerView() }
+            serverLink("Process Explorer", symbol: "list.bullet.rectangle") { NativeProcessExplorerView() }
+            serverLink("Terminal", symbol: "terminal") { DeviceTerminalView() }
+            serverLink("Extension Studio", symbol: "puzzlepiece.extension") { ExtensionStudioView() }
+            serverLink("Independent Extension Recovery", symbol: "wrench.and.screwdriver") { ExtensionRecoveryView() }
+            serverLink("Tools and IPA Builds", symbol: "hammer") { ContextPortToolsView() }
+            serverLink("All server tools & packages", symbol: "square.grid.2x2") {
+                Form { ServerToolSections() }
+                    .navigationTitle("Server Tools & Packages")
+            }
+        }
+    }
+
+    private func serverLink<Destination: View>(_ title: String, symbol: String,
+                                               @ViewBuilder destination: () -> Destination) -> some View {
+        NavigationLink(destination: destination) {
+            HStack {
+                Label(title, systemImage: symbol)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(uiColor: .secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var serverDiagnostics: some View {
+        Form {
+            Section("Connection") {
+                Text(deviceStage.isEmpty ? "Run the local checks independently of chat request detection." : deviceStage)
+                if deviceBusy { ProgressView() }
+                if !runtimeSummary.isEmpty {
+                    Text(verbatim: runtimeSummary)
+                        .font(.footnote)
+                        .accessibilityIdentifier("runtimeCheckResult")
+                        .textSelection(.enabled)
+                }
+                Button("Run bundled runtime check") {
+                    Task { await testRuntime() }
+                }.disabled(deviceBusy)
+                Button("Run local checks") { Task { await testDevice() } }.disabled(deviceBusy)
+                Button("Authorize this saved chat for automatic requests") {
+                    ChatHealth.bind(webViewStore.webView, activeSessionID)
+                    deviceStage = UserDefaults.standard.string(forKey: "device.healthStatus") ?? ""
+                }.disabled(deviceBusy || provider.id != .chatGPT)
+                Text("Every saved ChatGPT conversation is authorized automatically when enabled. New conversations use Documents/AI Files until you choose a folder for that conversation. Temporary or unsaved pages use the manual diagnostic report below. The authorization button remains available for recovery.")
+            }
+            Section("Automatic Send") {
+                NavigationLink("Calibrate Send button") {
+                    SendCalibrationView(web: webViewStore.webView, profile: activeSessionID)
+                }.disabled(provider.id != .chatGPT)
+                Text("Automatic Send recognizes the current ChatGPT Send label. Calibration is optional recovery; an empty composer displays Start Voice instead of Send.")
+            }
+            Section("Command monitor") {
+                NavigationLink("Inspect conversation structure") {
+                    ConversationCalibrationView(web: webViewStore.webView, profile: activeSessionID)
+                }.disabled(provider.id != .chatGPT)
+                Text(verbatim: monitorStatus)
+                    .font(.footnote).textSelection(.enabled)
+                    .accessibilityIdentifier("commandMonitorState")
+                if !commandStatus.isEmpty {
+                    Text(verbatim: commandStatus).font(.footnote).textSelection(.enabled)
+                }
+                Button("Copy monitor status") {
+                    UIPasteboard.general.string = monitorStatus + "\n" + commandStatus
+                }
+                Button("Return to chat and scan latest command") {
+                    devicePanel = false
+                    actionBridge.request(.scanLatestCommand)
+                }
+            }
+            Section("Report") {
+                Text(deviceReport.isEmpty ? "No checks yet." : deviceReport)
+                    .font(.system(.footnote, design: .monospaced))
+                    .textSelection(.enabled)
+                Button("Copy report") {
+                    UIPasteboard.general.string = deviceReport
+                    deviceStage = "Copied. Paste and send in the current chat."
+                }.disabled(deviceReport.isEmpty)
+                Button("Send connection test to chat") {
+                    let report = deviceReport
+                    let session = activeSessionID
+                    let web = webViewStore.webView
+                    guard let url = web.url else {
+                        deviceStage = "No chat page is loaded."
+                        return
+                    }
+                    devicePanel = false
+                    Task { @MainActor in
+                        guard activeSessionID == session else { return }
+                        let result = await ChatHealth.sendManualReport(report, in: web, expectedURL: url)
+                        guard activeSessionID == session else { return }
+                        switch result {
+                        case .delivered:
+                            appModel.statusMessage = "Connection test delivered to this chat."
+                        case .submittedUnverified:
+                            deviceStage = "Submission could not be verified. Check this chat before retrying."
+                            devicePanel = true
+                        case .draftReady:
+                            deviceStage = "Report inserted. Tap Send in the chat."
+                            appModel.statusMessage = deviceStage
+                        case .unavailable:
+                            UIPasteboard.general.string = report
+                            deviceStage = "Composer not ready or contains a draft. Report copied; paste manually."
+                            devicePanel = true
+                        }
+                    }
+                }.disabled(deviceReport.isEmpty || deviceBusy || provider.id != .chatGPT)
+                Text("Sends only the displayed diagnostic report, not your files.")
+            }
+        }
+        .navigationTitle("Connection & Diagnostics")
+        .task {
+            if runtimeSummary.isEmpty && !deviceBusy { await testRuntime() }
         }
     }
 
