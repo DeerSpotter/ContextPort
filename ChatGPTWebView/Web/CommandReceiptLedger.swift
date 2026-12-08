@@ -5,6 +5,7 @@ import Foundation
 // requires an explicit new assistant request. A bounded result outbox retains
 // only completed reports until delivery is verified. No pending input is stored.
 struct CommandReceiptLedger {
+    static let didChange = Notification.Name("ContextPortCommandReceiptsDidChange")
     enum Phase: String, Codable {
         case claimed, running, awaitingApproval, completed, drafted, submitting, delivered
     }
@@ -49,6 +50,7 @@ struct CommandReceiptLedger {
         values.isExcludedFromBackup = true
         try local.setResourceValues(values)
         #endif
+        NotificationCenter.default.post(name: Self.didChange, object: url)
     }
 
     func claim(_ key: String, operation: String, fingerprint: String? = nil, scope: String? = nil) throws -> Bool {

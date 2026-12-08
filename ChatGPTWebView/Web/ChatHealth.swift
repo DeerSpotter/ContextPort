@@ -394,12 +394,14 @@ enum ChatHealth {
         let message: String
         let reason: String
         let turnID: String
+        // Optional for compatibility with older read-only probe fixtures.
+        var streaming: Bool? = nil
         var signature: String { turnID + "|" + message }
     }
 
     // Bounded, read-only, isolated-world observation. No provider fetches.
     private static func observeCommand(_ web: WKWebView, path: String, previous: String,
-                                       waitMilliseconds: Int) async throws -> DOMCommandProbe {
+                                       waitMilliseconds: Int, watcherStreaming: String = "disabled") async throws -> DOMCommandProbe {
         let rules = try ProviderRuleStore.load().active
         let raw: Any = try await withCheckedThrowingContinuation { continuation in
             var finished = false
@@ -410,7 +412,7 @@ enum ChatHealth {
             }
             web.callAsyncJavaScript(observeProbe, arguments: [
                 "path": path, "previous": previous, "waitMilliseconds": waitMilliseconds,
-                "providerRules": rules.javascriptArguments
+                "watcherStreaming": watcherStreaming, "providerRules": rules.javascriptArguments
             ], in: nil, in: .defaultClient) { result in finish(result) }
             DispatchQueue.main.asyncAfter(deadline: .now() + Double(waitMilliseconds) / 1000 + 3) {
                 finish(.failure(NativeFileError("Rendered chat observer did not return before its deadline.")))
@@ -437,6 +439,7 @@ enum ChatHealth {
         var nextReconcile = Date.distantPast
         var observedForeground = foregroundGeneration
         var wasPresenting = false
+        var previousStreaming = "unknown"
         while !Task.isCancelled {
             let presenting = canPresent()
             if observedForeground != foregroundGeneration || (presenting && !wasPresenting) {
@@ -445,20 +448,26 @@ enum ChatHealth {
                 nextDeliveryRetry = .distantPast
                 nextReconcile = .distantPast
                 observedForeground = foregroundGeneration
+                previousStreaming = "unknown"
             }
             wasPresenting = presenting
             if !enabled {
+                WatcherActivity.shared.clear(profile: profile)
                 monitorStatus("Automatic requests are disabled.")
             } else if !canPresent() {
+                WatcherActivity.shared.clear(profile: profile)
                 monitorStatus("Native panel open. Automatic scan will resume when you return to chat.")
             } else if web.window == nil {
+                WatcherActivity.shared.clear(profile: profile)
                 monitorStatus("Waiting for the chat WebView to attach.")
             } else if web.isLoading {
+                WatcherActivity.shared.clear(profile: profile)
                 monitorStatus("Waiting for the chat page to finish loading.")
             } else if let url = web.url, let id = thread(web, profile) {
                 // Dedicated delegated chats are data-producing targets, not local command origins.
                 if AgentOrchestrator.shared.isDedicatedTarget(id) {
                     if defaults.string(forKey: key) == id { clearActiveConversation(); await CompanionSession.shared.updateShare() }
+                    WatcherActivity.shared.clear(profile: profile)
                     monitorStatus("Dedicated agent target; local command execution is isolated.")
                     do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
                     continue
@@ -468,6 +477,7 @@ enum ChatHealth {
                 if previousRoute != url {
                     previous = ""; previousRoute = url; nextDeliveryRetry = .distantPast
                     retrySignature = ""; nextReconcile = .distantPast
+                    previousStreaming = "unknown"
                 }
                 do {
                     if changed { await CompanionSession.shared.updateShare() }
@@ -482,11 +492,13 @@ enum ChatHealth {
                     // Command recognition comes first; optional UI telemetry must
                     // never gate the first post-resume command scan.
                     let observed = try await observeCommand(web, path: url.path, previous: previous,
-                                                            waitMilliseconds: 12000)
+                                                            waitMilliseconds: 12000, watcherStreaming: previousStreaming)
                     guard !Task.isCancelled else { return }
                     guard observedForeground == foregroundGeneration else { continue }
                     guard web.url == url, canPresent(), enabled, thread(web, profile) == id,
                           defaults.string(forKey: key) == id else { continue }
+                    previousStreaming = observed.streaming.map { $0 ? "true" : "false" } ?? "unknown"
+                    WatcherActivity.shared.observe(scope: id, streaming: observed.streaming, reason: observed.reason)
                     if !observed.message.isEmpty && observed.signature != previous && !scanning &&
                         (observed.signature != retrySignature || Date() >= nextDeliveryRetry) {
                         let result = await scanOnce(web, profile, manual: false, canPresent: canPresent,
@@ -524,11 +536,15 @@ enum ChatHealth {
                     continue
                 } catch {
                     if Task.isCancelled { return }
+                    if thread(web, profile) == id {
+                        WatcherActivity.shared.observe(scope: id, streaming: nil, reason: "Rendered observation unavailable")
+                    }
                     monitorStatus("Rendered chat observation failed: " + error.localizedDescription)
                     await LiveUIInspection.refreshCacheIfDue(web, profile: profile, expectedURL: url)
                 }
             } else {
-                previous = ""; previousRoute = nil
+                previous = ""; previousRoute = nil; previousStreaming = "unknown"
+                WatcherActivity.shared.clear(profile: profile)
                 if defaults.string(forKey: key)?.isEmpty == false {
                     clearActiveConversation()
                     await CompanionSession.shared.updateShare()
@@ -579,7 +595,11 @@ enum ChatHealth {
         }
         guard valid() else { return }
         scanning = true
-        defer { scanning = false }
+        WatcherActivity.shared.beginScan(scope: conversation)
+        defer {
+            scanning = false
+            WatcherActivity.shared.endScan(scope: conversation)
+        }
         let rules = try ProviderRuleStore.load().active
         var args: [String: Any] = ["expectedURL": url.absoluteString, "report": report,
             "providerRules": rules.javascriptArguments, "expectedTurnID": ""]
@@ -710,7 +730,12 @@ enum ChatHealth {
         let authorized = enabled && id != nil && id == defaults.string(forKey: key)
         guard manual || authorized else { return "Automatic commands are not authorized." }
         scanning = true
-        defer { scanning = false }
+        let scanScope = id ?? profile + "|" + url.absoluteString
+        WatcherActivity.shared.beginScan(scope: scanScope)
+        defer {
+            scanning = false
+            WatcherActivity.shared.endScan(scope: scanScope)
+        }
         func finish(_ text: String) -> String {
             if manual || !text.hasPrefix("No new command") { status(text) }
             return text
@@ -1659,11 +1684,12 @@ enum ChatHealth {
       const message = requestID();
       const last = latestRenderedTurn();
       const turnID = renderedTurnID(last);
+      const streaming = responseStreaming();
       let reason = 'command_detected';
       if (!message) {
         if (location.origin !== 'https://chatgpt.com' || location.pathname !== path) reason = 'Conversation URL changed';
         else if (document.visibilityState !== 'visible') reason = 'Web document not visible';
-        else if (responseStreaming()) reason = 'Assistant response still streaming';
+        else if (streaming) reason = 'Assistant response still streaming';
         else if (!last) reason = 'No compatible conversation turn found; inspect conversation structure';
         else if (hiddenTurn(last.node) || hiddenTurn(last.root)) reason = 'Latest turn is hidden';
         else if (last.role === 'unknown') reason = 'Newest conversation turn is empty or ambiguous';
@@ -1675,7 +1701,7 @@ enum ChatHealth {
           reason = hasMarker ? 'Latest command marker found but incomplete, invalid, or not at end of response' : 'Latest assistant response contains no supported command marker';
         }
       }
-      return {message,reason,turnID};
+      return {message,reason,turnID,streaming};
     }
     """
     static let probe = probeHelpers + """
@@ -1701,6 +1727,12 @@ enum ChatHealth {
         if (!value.message || key === previous) {
           candidate = ''; clearTimeout(stabilityTimer); stabilityTimer = null;
           if (value.reason === 'Conversation URL changed' || value.reason === 'Web document not visible') finish(value);
+          else if (typeof watcherStreaming === 'string' && watcherStreaming !== 'disabled' &&
+                   watcherStreaming !== String(value.streaming)) {
+            // Observe state transitions immediately; never release an unstable
+            // command or a previously processed request via this UI-only path.
+            finish({...value,message:'',reason:value.message ? 'unchanged' : value.reason});
+          }
           return;
         }
         if (candidate === key && stabilityTimer !== null) return;
@@ -1723,7 +1755,7 @@ enum ChatHealth {
       document.addEventListener('visibilitychange', schedule);
       timeout = setTimeout(() => {
         const value = snapshot();
-        finish({message:'',turnID:value.turnID,reason:value.message ?
+        finish({message:'',turnID:value.turnID,streaming:value.streaming,reason:value.message ?
           (signature(value) === previous ? 'unchanged' : 'Waiting for stable final command') : value.reason});
       }, waitMilliseconds);
       inspect();

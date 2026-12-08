@@ -14,6 +14,7 @@ struct AIChatTabView: View {
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var actionBridge: ChatActionBridge
     let isChatActive: Bool
+    let onOpenWorkspace: () -> Void
     @State private var manualScanTask: Task<Void, Never>?
     @StateObject private var commandPresentation = ChatPresentationGate()
     @ObservedObject private var fileReview = PendingWriteReview.shared
@@ -61,7 +62,11 @@ struct AIChatTabView: View {
             // The shared presentation gate pauses scanning and delivery until active.
             .task(id: [activeSessionID, String(automaticCompanion && automaticRequests)]) {
                 guard provider.id == .chatGPT else { ChatHealth.monitorStatus("Unsupported provider."); return }
-                guard automaticCompanion && automaticRequests else { ChatHealth.monitorStatus("Automatic requests are disabled."); return }
+                guard automaticCompanion && automaticRequests else {
+                    WatcherActivity.shared.clear(profile: activeSessionID)
+                    ChatHealth.monitorStatus("Automatic requests are disabled.")
+                    return
+                }
                 let gate = commandPresentation
                 gate.visible = canPresentCommand
                 await ChatHealth.monitor(webViewStore.webView, activeSessionID, canPresent: { gate.visible })
@@ -129,6 +134,33 @@ struct AIChatTabView: View {
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
                 setTypingPriority(false)
             }
+            // Reserve only the compact header. The expanded watcher floats
+            // over the page, so dragging never changes the WebView layout.
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if !devicePanel {
+                    Color.clear.frame(height: WatcherDrawer.headerHeight)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .overlay(alignment: .top) {
+                if !devicePanel {
+                    GeometryReader { geometry in
+                        WatcherDrawer(
+                            scope: provider.id == .chatGPT && !healthThread.isEmpty &&
+                                ChatHealth.thread(webViewStore.webView, activeSessionID) == healthThread ? healthThread : nil,
+                            active: canPresentCommand,
+                            automaticEnabled: automaticCompanion && automaticRequests,
+                            typing: isKeyboardVisible,
+                            maxDetailHeight: min(460, max(0, geometry.size.height - WatcherDrawer.headerHeight - 48)),
+                            onWorkspace: onOpenWorkspace
+                        )
+                        .id(activeSessionID + "|" + healthThread)
+                        .frame(maxWidth: .infinity, alignment: .top)
+                    }
+                }
+            }
+            // Approval controls are outside the watcher overlay and keep
+            // their existing visible presentation and execution gate.
             .safeAreaInset(edge: .top, spacing: 0) {
                 if canPresentCommand && automaticCompanion && automaticRequests && provider.id == .chatGPT &&
                    ChatHealth.thread(webViewStore.webView, activeSessionID) == healthThread && !healthThread.isEmpty {

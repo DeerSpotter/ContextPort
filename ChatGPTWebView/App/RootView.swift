@@ -63,9 +63,6 @@ struct RootView: View {
     @State private var isShowingSettings = false
     @State private var isShowingDevicePanel = false
     @State private var isShowingWorkspace = false
-    @AppStorage("device.healthStatus") private var operationStatus = ""
-    @AppStorage("device.commandMonitorStatus") private var operationMonitor = ""
-    @ObservedObject private var localCompanion = CompanionSession.shared
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -74,33 +71,12 @@ struct RootView: View {
             ZStack {
                 AIChatTabView(actionBridge: chatActions,
                               isChatActive: selectedTab == .assistant && !isShowingSettings && !isShowingWorkspace && deviceRequest == nil,
+                              onOpenWorkspace: {
+                                  isShowingProfiles = false
+                                  isShowingWorkspace = true
+                              },
                               devicePanel: $isShowingDevicePanel)
                     .safeAreaInset(edge: .top, spacing: 0) {
-                        if !isShowingDevicePanel {
-                            HStack(spacing: 8) {
-                                Image(systemName: localCompanion.sampleVerified ? "checkmark.circle.fill" : "exclamationmark.circle")
-                                    .foregroundStyle(localCompanion.sampleVerified ? Color.green : Color.secondary)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(operationStatus.isEmpty ? "ContextPort" : operationStatus)
-                                        .font(.caption).lineLimit(2)
-                                    if !operationMonitor.isEmpty {
-                                        Text(operationMonitor).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                                    }
-                                }
-                                Spacer(minLength: 4)
-                                Button {
-                                    isShowingProfiles = false
-                                    isShowingWorkspace = true
-                                } label: {
-                                    Image(systemName: "square.grid.2x2").frame(width: 44, height: 32)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Component Workspace")
-                                .accessibilityIdentifier("contextPortWorkspace")
-                            }
-                            .padding(.horizontal, 8)
-                            .background(.regularMaterial)
-                        }
                         if !chatActions.scanStatus.isEmpty {
                             HStack(spacing: 8) {
                                 if chatActions.scanInProgress { ProgressView().controlSize(.small) }
