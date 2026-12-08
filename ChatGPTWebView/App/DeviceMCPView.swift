@@ -640,6 +640,7 @@ struct DeviceDirectory: View {
     var body: some View {
         List {
             Text(url.path).textSelection(.enabled)
+            NavigationLink("Folder properties & permissions") { FilePropertiesView(path: url.path) }
             if let failure { Text(failure).foregroundColor(.red) }
             Section("Share selected folder") {
                 if url.path == "/" {
@@ -670,6 +671,12 @@ struct DeviceDirectory: View {
                         Label(item.lastPathComponent, systemImage: "doc")
                     }
                     NavigationLink("Inspect or edit " + item.lastPathComponent) { LocalFileEditor(path: item.path) }
+                }
+                NavigationLink {
+                    FilePropertiesView(path: item.path)
+                } label: {
+                    Label("Properties: " + item.lastPathComponent, systemImage: "info.circle")
+                        .font(.caption)
                 }
             }
         }

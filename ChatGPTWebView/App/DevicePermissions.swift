@@ -109,6 +109,7 @@ struct AIFilePermissionControls: View {
 // These preferences govern native actions. Imported Python shares the app process.
 struct DevicePermissions: View {
     @AppStorage("device.protectedWrites") private var protectedWrites = false
+    @AppStorage("device.editAttributes") private var editAttributes = true
     @AppStorage("device.install") private var install = true
     @AppStorage("device.replace") private var replace = true
     @AppStorage("device.delete") private var delete = true
@@ -134,6 +135,7 @@ struct DevicePermissions: View {
             Section("Ask before each action") {
                 Toggle("Open packages in an installer", isOn: $install)
                 Toggle("Replace individual files", isOn: $replace)
+                Toggle("Edit file and folder attributes", isOn: $editAttributes)
                 Toggle("Delete individual files", isOn: $delete)
                 Toggle("Allow trusted Python extensions", isOn: $python)
                 Text("Off blocks the corresponding tool. iOS still controls access. Trusted Python runs with all app permissions and can bypass these switches. Fully quit after disabling it to stop running code.")
@@ -151,6 +153,8 @@ struct DevicePermissions: View {
             Section("Exact file access") {
                 TextField("Absolute destination path", text: $target, axis: .vertical)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
+                NavigationLink("Inspect ownership & permissions") { FilePropertiesView(path: target) }
+                    .disabled(!target.hasPrefix("/") || target.utf8.contains(0))
                 Button("Select replacement contents") { choose("replacement") }.disabled(!replace)
                 if let staged, purpose == "replacement" {
                     Text(staged.lastPathComponent + " · SHA-256 " + digest).textSelection(.enabled)
@@ -335,6 +339,7 @@ struct LocalFileEditor: View {
     var body: some View {
         Form {
             Text(verbatim: path).textSelection(.enabled)
+            NavigationLink("File properties & permissions") { FilePropertiesView(path: path) }
             Text(ReviewedDeviceChange.enabled ? "Protected helper enabled. A backup is saved before replacement or deletion." : "Local changes use app permissions. A backup is saved before replacement or deletion.")
             if originalHash != nil {
                 TextEditor(text: $contents)
