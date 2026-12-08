@@ -53,6 +53,7 @@ struct WatcherDrawer: View {
     @GestureState private var dragDelta: CGFloat = 0
     @State private var automaticOpening = false
     @State private var userAdjustedDuringWork = false
+    @State private var inWorkCycle = false
 
     private var observation: WatcherActivity.Observation? {
         guard let scope, activity.observation?.scope == scope else { return nil }
@@ -66,7 +67,7 @@ struct WatcherDrawer: View {
         active && automaticEnabled && (observation?.streaming == true || scanning)
     }
     private var detailHeight: CGFloat {
-        min(maxDetailHeight, max(0, expandedHeight + dragDelta))
+        min(maxDetailHeight, max(0, min(expandedHeight, maxDetailHeight) + dragDelta))
     }
     private var latest: CommandReceiptLedger.Receipt? { receipts.first }
     private var scopedAgents: [AgentDelegation] {
@@ -80,13 +81,14 @@ struct WatcherDrawer: View {
     private var headline: String {
         if scanning { return "ContextPort command activity" }
         if observation?.streaming == true { return "GPT response in progress" }
-        if scope != nil, !operationStatus.isEmpty { return operationStatus }
+        if observation != nil, !operationStatus.isEmpty { return operationStatus }
         return "ContextPort Watcher"
     }
     private var subtitle: String {
         if scope == nil { return "Open a saved ChatGPT conversation to watch its activity." }
         if !automaticEnabled { return "Automatic requests disabled" }
         if !active { return "Watcher presentation paused" }
+        guard observation != nil || scanning else { return "Waiting for rendered chat observation" }
         return monitorStatus.isEmpty ? (observation?.reason ?? "Waiting for rendered chat observation") : monitorStatus
     }
 
@@ -129,7 +131,7 @@ struct WatcherDrawer: View {
                     .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
                         .updating($dragDelta) { value, delta, _ in delta = value.translation.height }
                         .onEnded { value in
-                            let proposed = expandedHeight + value.translation.height
+                            let proposed = min(expandedHeight, maxDetailHeight) + value.translation.height
                             setUserHeight(proposed < 32 ? 0 : proposed)
                         })
                     .accessibilityElement()
@@ -175,13 +177,23 @@ struct WatcherDrawer: View {
         .shadow(color: detailHeight > 0 ? .black.opacity(0.16) : .clear, radius: 8, x: 0, y: 4)
         .onAppear { reloadReceipts(); reconcileAutoOpen() }
         .onChange(of: scope) { _ in
-            expandedHeight = 0; automaticOpening = false; userAdjustedDuringWork = false
+            expandedHeight = 0; automaticOpening = false; userAdjustedDuringWork = false; inWorkCycle = false
             reloadReceipts(); reconcileAutoOpen()
         }
-        .onChange(of: working) { value in
-            userAdjustedDuringWork = false
-            if value { reconcileAutoOpen() }
-            else if automaticOpening { collapseAutomatic() }
+        .task(id: working) {
+            if working {
+                if !inWorkCycle { userAdjustedDuringWork = false; inWorkCycle = true }
+                reconcileAutoOpen()
+            } else {
+                // The response-to-command-to-result transition can briefly go
+                // idle. Do not reset the user's collapsed position in that gap.
+                do { try await Task.sleep(nanoseconds: 2_500_000_000) }
+                catch { return }
+                guard !Task.isCancelled else { return }
+                if automaticOpening { collapseAutomatic() }
+                userAdjustedDuringWork = false
+                inWorkCycle = false
+            }
         }
         .onChange(of: typing) { _ in reconcileAutoOpen() }
         .onChange(of: autoExpand) { _ in reconcileAutoOpen() }
@@ -193,7 +205,7 @@ struct WatcherDrawer: View {
     private var suggestedHeight: CGFloat { min(maxDetailHeight, 330) }
     private func setUserHeight(_ requested: CGFloat) {
         automaticOpening = false
-        if working { userAdjustedDuringWork = true }
+        if working || inWorkCycle { userAdjustedDuringWork = true }
         withAnimation(.easeOut(duration: 0.18)) {
             expandedHeight = min(maxDetailHeight, max(0, requested))
         }

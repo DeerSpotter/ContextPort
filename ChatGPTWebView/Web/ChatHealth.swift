@@ -453,21 +453,26 @@ enum ChatHealth {
             wasPresenting = presenting
             if !enabled {
                 WatcherActivity.shared.clear(profile: profile)
+                previousStreaming = "unknown"
                 monitorStatus("Automatic requests are disabled.")
             } else if !canPresent() {
                 WatcherActivity.shared.clear(profile: profile)
+                previousStreaming = "unknown"
                 monitorStatus("Native panel open. Automatic scan will resume when you return to chat.")
             } else if web.window == nil {
                 WatcherActivity.shared.clear(profile: profile)
+                previousStreaming = "unknown"
                 monitorStatus("Waiting for the chat WebView to attach.")
             } else if web.isLoading {
                 WatcherActivity.shared.clear(profile: profile)
+                previousStreaming = "unknown"
                 monitorStatus("Waiting for the chat page to finish loading.")
             } else if let url = web.url, let id = thread(web, profile) {
                 // Dedicated delegated chats are data-producing targets, not local command origins.
                 if AgentOrchestrator.shared.isDedicatedTarget(id) {
                     if defaults.string(forKey: key) == id { clearActiveConversation(); await CompanionSession.shared.updateShare() }
                     WatcherActivity.shared.clear(profile: profile)
+                    previousStreaming = "unknown"
                     monitorStatus("Dedicated agent target; local command execution is isolated.")
                     do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
                     continue
