@@ -35,6 +35,7 @@ on:
 permissions:
   contents: read
   pull-requests: write
+  actions: read
 
 env:
   SIGNING_MODE: ${{ inputs.signing_mode || 'privileged' }}
@@ -374,6 +375,67 @@ jobs:
                 (details.trim() ? details.split('\n').map(line => '    ' + line).join('\n') :
                   'The build did not produce a compiler or packaging log. Check the failed step in the run.');
             }
+            if (existing) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...issue, body });
+            }
+
+  # A runner that never starts cannot publish its in-job diagnostics.
+  report-unstarted-build:
+    name: Report missing build diagnostics
+    needs: [portable-preflight, build-ipa]
+    if: >-
+      always() && !cancelled() && github.event_name == 'pull_request' &&
+      github.event.label.name == 'build-ios' &&
+      (needs.build-ipa.result == 'cancelled' || needs.build-ipa.result == 'failure' ||
+       needs.portable-preflight.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Update existing PR diagnostic if the build reporter could not run
+        uses: actions/github-script@v7
+        env:
+          PREFLIGHT_RESULT: ${{ needs.portable-preflight.result }}
+          BUILD_RESULT: ${{ needs.build-ipa.result }}
+        with:
+          script: |
+            const marker = '<!-- contextport-ios-build -->';
+            const issue = { ...context.repo, issue_number: context.issue.number };
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const pull = await github.rest.pulls.get({ ...context.repo, pull_number: context.issue.number });
+            if (pull.data.head.sha !== context.payload.pull_request.head.sha) {
+              core.info('A newer source commit superseded this diagnostic.');
+              return;
+            }
+            const comments = await github.paginate(github.rest.issues.listComments, issue);
+            const existing = comments.find(comment =>
+              comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker));
+            if (existing) {
+              const previousRun = existing.body.match(/\/actions\/runs\/(\d+)/);
+              if (previousRun && Number(previousRun[1]) >= context.runId) {
+                core.info('Current or newer build diagnostics are already present.');
+                return;
+              }
+            }
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+              ...context.repo, run_id: context.runId, filter: 'latest'
+            });
+            const build = jobs.find(job => job.name === 'Build ContextPort TrollStore IPA');
+            const preflight = jobs.find(job => job.name === 'Portable preflight (Linux)');
+            const failed = [build, preflight].filter(Boolean).flatMap(job =>
+              (job.steps || []).filter(step => step.conclusion === 'failure' || step.conclusion === 'cancelled')
+                .map(step => job.name + ': ' + step.name + ' — ' + step.conclusion));
+            const details = [
+              'Portable preflight: ' + process.env.PREFLIGHT_RESULT,
+              'macOS build: ' + process.env.BUILD_RESULT,
+              build && (!build.steps || !build.steps.length)
+                ? 'No macOS job steps were recorded; no compiler or packaging diagnostic is available.'
+                : 'The in-job diagnostic reporter did not publish a result for this run.',
+              ...failed
+            ].join('\n');
+            const body = marker + '\n**iOS build did not complete.** [Open the run](' + run + ').\n\n' +
+              details.split('\n').map(line => '    ' + line).join('\n');
             if (existing) {
               await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
             } else {
