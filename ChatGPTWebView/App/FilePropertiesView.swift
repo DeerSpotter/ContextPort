@@ -237,12 +237,23 @@ struct FilePropertiesView: View {
             Button("Cancel", role: .cancel) { review = nil }
         } message: {
             if let review {
-                Text(path + "\nMode: " + review.before.octal + " → " + String(format: "%04o", UInt32(review.mode)) +
-                     "\nUID: \(review.before.uid) → \(review.uid)\nGID: \(review.before.gid) → \(review.gid)" +
-                     "\nFlags: " + String(format: "%08X → %08X", review.before.flags, review.flags))
+                Text(verbatim: permissionReviewMessage(review))
             }
         }
     }
+    // Build plain strings outside SwiftUI's result builder to keep overload
+    // resolution bounded and retain every reviewed attribute.
+    private func permissionReviewMessage(_ change: FilePermissionChange) -> String {
+        let newMode: String = String(format: "%04o", UInt32(change.mode))
+        let modeLine: String = "Mode: \(change.before.octal) → \(newMode)"
+        let ownerLine: String = "UID: \(change.before.uid) → \(change.uid)"
+        let groupLine: String = "GID: \(change.before.gid) → \(change.gid)"
+        let flagValues: String = String(format: "%08X → %08X", change.before.flags, change.flags)
+        let flagLine: String = "Flags: \(flagValues)"
+        let lines: [String] = [path, modeLine, ownerLine, groupLine, flagLine]
+        return lines.joined(separator: "\n")
+    }
+
     private func permissionRow(_ title: String, shift: Int) -> some View {
         HStack {
             Text(title).frame(maxWidth: .infinity, alignment: .leading)
@@ -358,11 +369,19 @@ private struct ExtendedAttributesView: View {
             Button("Cancel", role: .cancel) { request = nil }
         } message: {
             if let request {
-                Text(path + "\n" + request.name + "\nOld: " + (request.before?.base64EncodedString() ?? "(absent)") +
-                    "\nNew: " + (request.after?.base64EncodedString() ?? "(remove)"))
+                Text(verbatim: attributeReviewMessage(request))
             }
         }
     }
+    private func attributeReviewMessage(_ edit: Edit) -> String {
+        let oldValue: String = edit.before?.base64EncodedString() ?? "(absent)"
+        let newValue: String = edit.after?.base64EncodedString() ?? "(remove)"
+        let oldLine: String = "Old: \(oldValue)"
+        let newLine: String = "New: \(newValue)"
+        let lines: [String] = [path, edit.name, oldLine, newLine]
+        return lines.joined(separator: "\n")
+    }
+
     private func withFD<T>(_ work: (Int32, FileMetadata) throws -> T) throws -> T {
         guard expected.editable, path != "/" else { throw NativeFileError("Only regular files and directories are supported.") }
         let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -480,6 +499,15 @@ private struct BatchFilePermissionsView: View {
         let items: [Item]
         let skipped: [String]
     }
+    private func itemReviewMessage(_ change: FilePermissionChange) -> String {
+        let newMode: String = String(format: "%04o", UInt32(change.mode))
+        let mode: String = "\(change.before.octal) → \(newMode)"
+        let owner: String = "UID \(change.before.uid) → \(change.uid)"
+        let group: String = "GID \(change.before.gid) → \(change.gid)"
+        let fields: [String] = [mode, owner, group]
+        return fields.joined(separator: " · ")
+    }
+
     private static func parseMode(_ text: String) -> UInt16? {
         // Do not apply setuid/setgid/sticky bits across a directory tree.
         guard (3...4).contains(text.count), text.allSatisfy({ "01234567".contains($0) }),
@@ -522,9 +550,7 @@ private struct BatchFilePermissionsView: View {
                     ForEach(plan.items) { item in
                         VStack(alignment: .leading) {
                             Text(item.path).font(.caption).textSelection(.enabled)
-                            Text(item.change.before.octal + " → " + String(format: "%04o", UInt32(item.change.mode)) +
-                                 " · UID \(item.change.before.uid) → \(item.change.uid)" +
-                                 " · GID \(item.change.before.gid) → \(item.change.gid)").font(.caption2)
+                            Text(verbatim: itemReviewMessage(item.change)).font(.caption2)
                         }
                     }
                     if plan.items.isEmpty { Text("No attribute changes needed.") }
