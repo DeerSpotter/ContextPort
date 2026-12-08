@@ -16,12 +16,16 @@ struct ComponentWorkspaceView: View {
     @State private var replacing = false
     @State private var restoring = false
     @State private var recovering = false
+    private let serverNavigation: AnyView?
+
+    init(serverNavigation: AnyView? = nil) {
+        self.serverNavigation = serverNavigation
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 serviceStatus
-                NavigationLink("Extension Studio") { ExtensionStudioView() }
                 if let store {
                     Text("Workspace revision \(store.revision)").font(.caption).foregroundStyle(.secondary)
                     componentGrid(store.active)
@@ -34,7 +38,7 @@ struct ComponentWorkspaceView: View {
                     }
                     .buttonStyle(.bordered)
                 } else {
-                    Text("Workspace configuration unavailable. Existing tools remain accessible from Settings and Connect & Test.")
+                    Text("Workspace configuration unavailable. Existing tools remain accessible from Settings and the server tools menu.")
                         .font(.footnote)
                     Button("Reload configuration") { reload() }
                     Button("Back up and restore bundled workspace", role: .destructive) { recovering = true }
@@ -42,10 +46,16 @@ struct ComponentWorkspaceView: View {
                 if !status.isEmpty {
                     Text(verbatim: status).font(.footnote).textSelection(.enabled)
                 }
+                if let serverNavigation {
+                    Divider()
+                    serverNavigation
+                } else {
+                    NavigationLink("Extension Studio") { ExtensionStudioView() }
+                }
             }
             .padding()
         }
-        .navigationTitle("Component Workspace")
+        .navigationTitle(serverNavigation == nil ? "Component Workspace" : "ContextPort Workspace")
         .onAppear { reload() }
         .sheet(isPresented: $editing) { editor }
         .confirmationDialog("Back up the unreadable store and restore the bundled workspace?",
@@ -67,6 +77,7 @@ struct ComponentWorkspaceView: View {
                 .font(.headline)
             Text(verbatim: companion.status).font(.footnote).textSelection(.enabled)
             Text(verbatim: monitor).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                .accessibilityIdentifier("commandMonitorState")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
