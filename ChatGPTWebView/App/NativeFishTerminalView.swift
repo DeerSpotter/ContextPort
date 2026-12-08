@@ -167,11 +167,12 @@ struct NativeFishTerminalView: View {
     @State private var busy = false
     @State private var installed = false
     @State private var importStatus = ""
+    @State private var runtimeSource = "Runtime not installed."
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Toggle("Enable local terminal", isOn: $enabled).disabled(session.running || busy)
             HStack {
-                Button(installed ? "Fish 3.5.1 imported" : "Import Filza IPA") { importing = true }
+                Button(installed ? "Fish 3.5.1 ready" : "Import Filza IPA") { importing = true }
                     .disabled(busy || session.running || installed)
                 Spacer()
                 if busy { ProgressView() }
@@ -181,6 +182,8 @@ struct NativeFishTerminalView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(!enabled || !installed || busy)
             }
+            Text(runtimeSource + " · UID " + String(geteuid()) + " · GID " + String(getegid()))
+                .font(.caption).textSelection(.enabled)
             Text(importStatus.isEmpty ? session.status : importStatus)
                 .font(.caption).textSelection(.enabled)
             NativeFishTerminalSurface(view: session.terminal)
@@ -202,7 +205,7 @@ struct NativeFishTerminalView: View {
         .padding()
         .navigationTitle("Native Terminal")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { installed = (try? NativeFishRuntime.verifiedLocation()) != nil }
+        .onAppear { refreshRuntime() }
         .onDisappear { session.stop() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { result in
             switch result {
@@ -214,11 +217,20 @@ struct NativeFishTerminalView: View {
                     defer { busy = false }
                     do {
                         _ = try await Task.detached(priority: .utility) { try NativeFishRuntime.install(from: url) }.value
-                        installed = true
+                        refreshRuntime()
                         importStatus = ""
                     } catch { importStatus = error.localizedDescription }
                 }
             }
+        }
+    }
+    private func refreshRuntime() {
+        do {
+            runtimeSource = try NativeFishRuntime.sourceDescription()
+            installed = true
+        } catch {
+            runtimeSource = error.localizedDescription
+            installed = false
         }
     }
 }

@@ -14,17 +14,25 @@ enum NativeFishRuntime {
         "ls", "cp", "sync", "chmod", "tar", "rm", "bzip2", "tee", "split", "du",
         "renice", "xxd", "sed", "tset", "seq", "uname", "wc", "printf", "tail",
         "script", "time", "head", "clear", "killall", "stat", "arch", "cut",
-        "xargs", "what", "chflags", "id", "find", "true", "false", "which", "nohup", "w"
+        "xargs", "what", "chflags", "id", "find", "true", "false", "which", "nohup", "w",
+        "hostinfo", "vm_stat", "lsmp", "sc_usage", "chown"
     ]
     static func location() throws -> URL {
         try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                     appropriateFor: nil, create: true)
-            .appendingPathComponent("NativeFish-3.5.1-b6", isDirectory: true)
+            .appendingPathComponent("NativeFish-3.5.1-b6-v2", isDirectory: true)
     }
     private static func sha(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
     static func verifiedLocation() throws -> URL {
+        // Installer signing can change executable bytes. Packaged sources
+        // are verified at packaging; local imports retain the original hash.
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("NativeFish", isDirectory: true),
+           FileManager.default.fileExists(atPath: bundled.path) {
+            try verifyLayout(bundled)
+            return bundled
+        }
         let root = try location()
         let executable = root.appendingPathComponent("bin/fish")
         guard FileManager.default.fileExists(atPath: executable.path) else {
@@ -33,7 +41,21 @@ enum NativeFishRuntime {
         guard sha(try Data(contentsOf: executable)) == fishSHA else {
             throw NativeFileError("Installed Fish executable does not match the reviewed IPA.")
         }
+        try verifyLayout(root)
         return root
+    }
+    static func sourceDescription() throws -> String {
+        let root = try verifiedLocation()
+        return root.path.hasPrefix(Bundle.main.bundlePath + "/") ?
+            "Packaged runtime (installed with the app)" : "Locally imported runtime"
+    }
+    private static func verifyLayout(_ root: URL) throws {
+        for relative in ["bin/fish", "share/fish/config.fish", "etc/fish/config.fish",
+                         "share/terminfo/78/xterm-256color", "share/licenses/fish-COPYING.txt"] {
+            guard FileManager.default.fileExists(atPath: root.appendingPathComponent(relative).path) else {
+                throw NativeFileError("Fish runtime missing " + relative + ". Import the reviewed IPA or rebuild the packaged runtime.")
+            }
+        }
     }
     static func install(from url: URL) throws -> URL {
         let granted = url.startAccessingSecurityScopedResource()
@@ -59,9 +81,9 @@ enum NativeFishRuntime {
             let parts = relative.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
             guard !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." || $0.hasPrefix(".") || $0.contains("\\") }) else { continue }
             let executable = (parts.count == 2 && parts[0] == "bin" && utilities.contains(parts[1])) ||
-                (parts.count == 3 && parts[0] == "usr" && parts[1] == "bin" && utilities.contains(parts[2]))
+                (parts.count == 3 && parts[0] == "usr" && ["bin", "sbin"].contains(parts[1]) && utilities.contains(parts[2]))
             let support = relative.hasPrefix("share/fish/") || relative.hasPrefix("etc/fish/") ||
-                relative.hasPrefix("share/licenses/") || relative == "README.txt"
+                relative.hasPrefix("share/licenses/") || relative.hasPrefix("share/terminfo/") || relative == "README.txt"
             guard executable || support else { continue }
             guard seen.insert(relative).inserted, entry.uncompressedSize <= 12 * 1024 * 1024,
                   total + entry.uncompressedSize <= 80 * 1024 * 1024 else {
@@ -77,6 +99,10 @@ enum NativeFishRuntime {
         guard sha(try Data(contentsOf: stage.appendingPathComponent("bin/fish"))) == fishSHA,
               fm.fileExists(atPath: stage.appendingPathComponent("share/fish/config.fish").path) else {
             throw NativeFileError("Required Fish executable or support files are missing.")
+        }
+        try verifyLayout(stage)
+        if let notice = archive["Payload/Filza.app/THIRD_PARTY_NOTICES.md"], notice.type == .file {
+            _ = try archive.extract(notice, to: stage.appendingPathComponent("THIRD_PARTY_NOTICES.md"))
         }
         try fm.moveItem(at: stage, to: target)
         return target

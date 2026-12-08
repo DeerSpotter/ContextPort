@@ -60,11 +60,12 @@ NSDictionary<NSString *, id> *CPStartFishTerminal(NSString *root, NSString *home
     if (!rc) rc = posix_spawn_file_actions_addclose(&actions, master);
     if (!rc) rc = posix_spawn_file_actions_addclose(&actions, slave);
 
-    NSString *path = [NSString stringWithFormat:@"PATH=%@/bin:%@/usr/bin:/usr/bin:/bin", root, root];
+    NSString *path = [NSString stringWithFormat:@"PATH=%@/bin:%@/usr/bin:%@/usr/sbin:/usr/bin:/bin", root, root, root];
     NSString *homeEnv = [@"HOME=" stringByAppendingString:home];
     NSString *tmpEnv = [@"TMPDIR=" stringByAppendingString:NSTemporaryDirectory()];
+    NSString *termInfo = [@"TERMINFO=" stringByAppendingString:[root stringByAppendingPathComponent:@"share/terminfo"]];
     char *args[] = {(char *)fish.fileSystemRepresentation, "-i", "-C", "cd \"$HOME\"", NULL};
-    char *env[] = {(char *)path.UTF8String, (char *)homeEnv.UTF8String, (char *)tmpEnv.UTF8String,
+    char *env[] = {(char *)path.UTF8String, (char *)homeEnv.UTF8String, (char *)tmpEnv.UTF8String, (char *)termInfo.UTF8String,
                    "TERM=xterm-256color", "LANG=en_US.UTF-8", NULL};
     pid_t child = -1;
     if (!rc) rc = posix_spawn(&child, fish.fileSystemRepresentation, &actions, &attr, args, env);

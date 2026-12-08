@@ -7,6 +7,13 @@ xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -fobjc-arc -O
 codesign --force --sign - --entitlements "$here/reader.plist" "$reader"
 test -x "$reader"
 codesign --verify "$reader"
+# Optional user-owned build input. CI without this input keeps local import.
+if [[ -n "${CONTEXTPORT_FISH_SOURCE_IPA:-}" ]]; then
+    python3 "$here/prepare_fish_runtime.py" "$CONTEXTPORT_FISH_SOURCE_IPA" "$app/NativeFish"
+    test -x "$app/NativeFish/bin/fish"
+else
+    echo "Fish runtime not supplied at packaging; verified local import remains available."
+fi
 mode=${2:-privileged}
 case "$mode" in
   unsigned)
