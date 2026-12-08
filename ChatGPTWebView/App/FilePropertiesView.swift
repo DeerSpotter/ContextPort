@@ -180,6 +180,9 @@ struct FilePropertiesView: View {
                     LabeledContent("Filesystem flags", value: String(format: "0x%08X", metadata.flags))
                     LabeledContent("Effective UID / GID", value: "\(geteuid()) / \(getegid())")
                     NavigationLink("Extended attributes") { ExtendedAttributesView(path: path, expected: metadata) }
+                    if metadata.kind == mode_t(S_IFDIR), path != "/" {
+                        NavigationLink("Batch permissions & ownership") { BatchFilePermissionsView(path: path, expected: metadata) }
+                    }
                     LabeledContent("Owner", value: ownerName.isEmpty ? String(metadata.uid) : "\(ownerName) (\(metadata.uid))")
                     LabeledContent("Group", value: groupName.isEmpty ? String(metadata.gid) : "\(groupName) (\(metadata.gid))")
                     LabeledContent("Permissions", value: metadata.octal + " · " + metadata.symbolic)
@@ -213,7 +216,7 @@ struct FilePropertiesView: View {
                 Section("Ownership") {
                     TextField("Owner UID", text: $owner).keyboardType(.numberPad)
                     TextField("Group GID", text: $group).keyboardType(.numberPad)
-                    Text("Changes use the application's actual OS permissions. Changing ownership or special bits may be rejected. No recursive changes or elevated helper are used.").font(.caption)
+                    Text("Changes use the application's actual OS permissions. Changing ownership or special bits may be rejected. Single-item changes are local. Use Batch permissions & ownership for reviewed directory operations.").font(.caption)
                 }.disabled(!enabled)
                 Section {
                     Button("Review and apply attributes") {
@@ -305,6 +308,7 @@ private struct ExtendedAttributesView: View {
     @State private var value = ""
     @State private var original: Data?
     @State private var loaded = false
+    @State private var loadedName = ""
     @State private var removing = false
     @State private var reviewing = false
     @State private var status = ""
@@ -333,7 +337,9 @@ private struct ExtendedAttributesView: View {
             Section("Inspect or edit") {
                 TextField("Attribute name", text: $name)
                     .autocorrectionDisabled().textInputAutocapitalization(.never)
-                    .onChange(of: name) { _ in loaded = false; original = nil }
+                    .onChange(of: name) { next in
+                        if next != loadedName { loaded = false; original = nil }
+                    }
                 Button("Read attribute") { readValue() }
                 TextEditor(text: $value).font(.system(.footnote, design: .monospaced))
                     .frame(minHeight: 100).disabled(!loaded || !editableName || !enabled)
@@ -403,6 +409,7 @@ private struct ExtendedAttributesView: View {
             original = result.0
             baseline = result.1
             value = result.0?.base64EncodedString() ?? ""
+            loadedName = name
             loaded = true
             status = result.0 == nil ? "Attribute absent; a user-defined value may be created." : "Value loaded."
         } catch { status = error.localizedDescription }
@@ -437,5 +444,218 @@ private struct ExtendedAttributesView: View {
             readValue()
             status = "Verified attribute change."
         } catch { status = error.localizedDescription }
+    }
+}
+
+private struct BatchFilePermissionsView: View {
+    let path: String
+    let expected: FileMetadata
+    @AppStorage("device.editAttributes") private var enabled = true
+    @State private var changeMode = true
+    @State private var fileMode = "0644"
+    @State private var directoryMode = "0755"
+    @State private var changeOwner = false
+    @State private var owner = ""
+    @State private var changeGroup = false
+    @State private var group = ""
+    @State private var busy = false
+    @State private var confirming = false
+    @State private var plan: Plan?
+    @State private var status = ""
+    @State private var results: [String] = []
+
+    private struct Options: Equatable {
+        let fileMode: UInt16?
+        let directoryMode: UInt16?
+        let owner: uid_t?
+        let group: gid_t?
+    }
+    private struct Item: Identifiable {
+        let path: String
+        let change: FilePermissionChange
+        var id: String { path }
+    }
+    private struct Plan {
+        let options: Options
+        let items: [Item]
+        let skipped: [String]
+    }
+    private static func parseMode(_ text: String) -> UInt16? {
+        // Do not apply setuid/setgid/sticky bits across a directory tree.
+        guard (3...4).contains(text.count), text.allSatisfy({ "01234567".contains($0) }),
+              let mode = UInt16(text, radix: 8), mode <= 0o777 else { return nil }
+        return mode
+    }
+    private var options: Options? {
+        guard changeMode || changeOwner || changeGroup else { return nil }
+        let f = changeMode ? Self.parseMode(fileMode) : nil
+        let d = changeMode ? Self.parseMode(directoryMode) : nil
+        let u = changeOwner ? uid_t(owner) : nil
+        let g = changeGroup ? gid_t(group) : nil
+        guard !changeMode || (f != nil && d != nil),
+              !changeOwner || (u != nil && u != uid_t.max),
+              !changeGroup || (g != nil && g != gid_t.max) else { return nil }
+        return Options(fileMode: f, directoryMode: d, owner: u, group: g)
+    }
+
+    var body: some View {
+        Form {
+            Section("Selected directory") {
+                Text(path).textSelection(.enabled)
+                Text("Review one bounded tree of accessible files. No links are followed; no filesystem boundaries are crossed. Existing special mode bits and filesystem flags are preserved. Maximum 200 visited items per plan.").font(.caption)
+            }
+            Section("Requested attributes") {
+                Toggle("Change ordinary permissions", isOn: $changeMode)
+                if changeMode {
+                    TextField("Regular files", text: $fileMode).keyboardType(.numberPad)
+                    TextField("Directories", text: $directoryMode).keyboardType(.numberPad)
+                }
+                Toggle("Change owner UID", isOn: $changeOwner)
+                if changeOwner { TextField("UID", text: $owner).keyboardType(.numberPad) }
+                Toggle("Change group GID", isOn: $changeGroup)
+                if changeGroup { TextField("GID", text: $group).keyboardType(.numberPad) }
+                Button("Prepare exact change list") { prepare() }
+                    .disabled(!enabled || options == nil || busy)
+            }.disabled(busy)
+            if let plan {
+                Section("Review: \(plan.items.count) changes") {
+                    ForEach(plan.items) { item in
+                        VStack(alignment: .leading) {
+                            Text(item.path).font(.caption).textSelection(.enabled)
+                            Text(item.change.before.octal + " → " + String(format: "%04o", UInt32(item.change.mode)) +
+                                 " · UID \(item.change.before.uid) → \(item.change.uid)" +
+                                 " · GID \(item.change.before.gid) → \(item.change.gid)").font(.caption2)
+                        }
+                    }
+                    if plan.items.isEmpty { Text("No attribute changes needed.") }
+                    Button("Review and apply listed items") { confirming = true }
+                        .disabled(busy || !enabled || plan.items.isEmpty || plan.options != options)
+                }
+                if !plan.skipped.isEmpty {
+                    Section("Excluded items (\(plan.skipped.count))") {
+                        ForEach(Array(plan.skipped.enumerated()), id: \.offset) { item in
+                            Text(item.element).font(.caption).textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+            if busy { ProgressView() }
+            if !status.isEmpty { Text(status).textSelection(.enabled) }
+            if !results.isEmpty {
+                Section("Actual results") {
+                    ForEach(Array(results.enumerated()), id: \.offset) { item in
+                        Text(item.element).font(.caption).textSelection(.enabled)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Batch Permissions")
+        .onAppear {
+            if owner.isEmpty { owner = String(expected.uid) }
+            if group.isEmpty { group = String(expected.gid) }
+        }
+        .confirmationDialog("Apply the reviewed list of \(plan?.items.count ?? 0) changes?", isPresented: $confirming, titleVisibility: .visible) {
+            Button("Apply exact list") { apply() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Changes are not atomic across a directory tree. Any denied, changed or failed item will be reported. The local permissions toggle and OS enforcement remain in effect.")
+        }
+    }
+
+    private func prepare() {
+        guard enabled, !busy, let options else { return }
+        busy = true
+        plan = nil
+        results = []
+        status = "Inspecting selected directory…"
+        let root = path, original = expected
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let result = try await Task.detached(priority: .utility) {
+                    try Self.buildPlan(root: root, expected: original, options: options)
+                }.value
+                plan = result
+                status = "Plan ready; no changes applied."
+            } catch { status = error.localizedDescription }
+        }
+    }
+
+    private static func buildPlan(root: String, expected: FileMetadata, options: Options) throws -> Plan {
+        let rootInfo = try FileMetadata.load(root)
+        guard root != "/", rootInfo == expected, rootInfo.kind == mode_t(S_IFDIR) else {
+            throw NativeFileError("The selected directory changed. Reopen properties.")
+        }
+        var items: [Item] = []
+        var skipped: [String] = []
+        var visited = 0
+        var enumerationError: String?
+        let url = URL(fileURLWithPath: root, isDirectory: true)
+        guard let enumerator = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil,
+                options: [], errorHandler: { child, error in
+                    enumerationError = child.path + ": " + error.localizedDescription
+                    return false
+                }) else { throw NativeFileError("Cannot enumerate directory.") }
+        func inspect(_ child: String, _ info: FileMetadata) throws {
+            visited += 1
+            guard visited <= 200 else {
+                throw NativeFileError("Directory exceeds 200 items. Choose a smaller subfolder.")
+            }
+            if info.device != rootInfo.device || !info.editable {
+                skipped.append(child + ": link, special item or different filesystem")
+                enumerator.skipDescendants()
+                return
+            }
+            if info.kind == mode_t(S_IFREG), info.links > 1 {
+                skipped.append(child + ": hard-linked file; inspect and edit individually")
+                return
+            }
+            let ordinary = info.kind == mode_t(S_IFDIR) ? options.directoryMode : options.fileMode
+            let mode = ordinary.map { (info.mode & 0o7000) | $0 } ?? info.mode
+            let uid = options.owner ?? info.uid, gid = options.group ?? info.gid
+            if mode != info.mode || uid != info.uid || gid != info.gid {
+                items.append(Item(path: child, change: FilePermissionChange(before: info, mode: mode, uid: uid, gid: gid, flags: info.flags)))
+            }
+        }
+        try inspect(root, rootInfo)
+        for case let child as URL in enumerator {
+            let info = try FileMetadata.load(child.path)
+            try inspect(child.path, info)
+        }
+        if let enumerationError { throw NativeFileError(enumerationError) }
+        // Change descendants first, so a directory's new mode does not block
+        // access to the already-reviewed items inside it.
+        items.sort {
+            let left = $0.path.split(separator: "/").count
+            let right = $1.path.split(separator: "/").count
+            return left == right ? $0.path < $1.path : left > right
+        }
+        return Plan(options: options, items: items, skipped: skipped)
+    }
+
+    private func apply() {
+        guard enabled, !busy, let plan, plan.options == options, !plan.items.isEmpty else { return }
+        busy = true
+        results = []
+        status = "Applying reviewed attributes…"
+        self.plan = nil
+        Task { @MainActor in
+            let entries = plan.items
+            let output = await Task.detached(priority: .utility) { () -> ([String], Int) in
+                var lines: [String] = []
+                var verified = 0
+                for item in entries {
+                    do {
+                        let message = try item.change.apply(path: item.path)
+                        lines.append(item.path + ": " + message)
+                        verified += 1
+                    } catch { lines.append(item.path + ": FAILED — " + error.localizedDescription) }
+                }
+                return (lines, verified)
+            }.value
+            results = output.0
+            status = "\(output.1) of \(entries.count) items verified. \(entries.count - output.1) failed or changed."
+            busy = false
+        }
     }
 }
