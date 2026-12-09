@@ -92,6 +92,7 @@ struct DeviceRecoveryCenter: View {
                 NavigationLink("Command receipts") { CommandReceiptRecoveryView() }
                 NavigationLink("Live UI recovery") { LiveUIRecoveryView() }
                 NavigationLink("Local Updates & Tools") { LocalToolsView() }
+                NavigationLink("Offline Perl recovery package") { PerlRecoveryPackageView() }
                 NavigationLink("Independent extension recovery") { ExtensionRecoveryView() }
                 Button("Restart MCP and WebDAV") {
                     busy = true
