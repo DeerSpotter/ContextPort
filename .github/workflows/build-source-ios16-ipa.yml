@@ -134,9 +134,11 @@ jobs:
       (github.event.label.name == 'build-ios' &&
        github.event.pull_request.head.repo.full_name == github.repository)
     concurrency:
-      group: contextport-ios-ipa-${{ github.event.pull_request.head.ref || github.ref }}
+      # Pin the runner image and use a fresh queue group after the hosted
+      # runner cancellations. Retain cancellation of superseded builds.
+      group: contextport-ios-ipa-macos15-v2-${{ github.event.pull_request.head.ref || github.ref }}
       cancel-in-progress: true
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 30
 
     steps:
@@ -386,7 +388,7 @@ jobs:
     name: Report missing build diagnostics
     needs: [portable-preflight, build-ipa]
     if: >-
-      always() && !cancelled() && github.event_name == 'pull_request' &&
+      always() && github.event_name == 'pull_request' &&
       github.event.label.name == 'build-ios' &&
       (needs.build-ipa.result == 'cancelled' || needs.build-ipa.result == 'failure' ||
        needs.portable-preflight.result == 'failure')
