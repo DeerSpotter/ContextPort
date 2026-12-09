@@ -5,6 +5,15 @@ on:
     types: [labeled]
   workflow_dispatch:
     inputs:
+      macos_runner:
+        description: Hosted macOS runner image for native iOS compilation
+        required: true
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-26
       signing_mode:
         description: Privileged includes the configured filesystem entitlements. Unsigned preserves the archived app executable for troubleshooting.
         required: true
@@ -134,11 +143,13 @@ jobs:
       (github.event.label.name == 'build-ios' &&
        github.event.pull_request.head.repo.full_name == github.repository)
     concurrency:
-      # Pin the runner image and use a fresh queue group after the hosted
-      # runner cancellations. Retain cancellation of superseded builds.
+      # Keep the same concurrency group so a replacement supersedes the
+      # queued ARM-host build instead of creating duplicate native builds.
       group: contextport-ios-ipa-macos15-v2-${{ github.event.pull_request.head.ref || github.ref }}
       cancel-in-progress: true
-    runs-on: macos-15
+    # Intel hosts still cross-compile for the iphoneos ARM64 device SDK.
+    # Manual runs may choose another supported hosted image.
+    runs-on: ${{ inputs.macos_runner || 'macos-15-intel' }}
     timeout-minutes: 30
 
     steps:
@@ -191,9 +202,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/Library/Developer/Xcode/DerivedData
-          key: contextport-derived-data-${{ runner.os }}-${{ steps.xcode.outputs.cache_key }}-${{ inputs.configuration || 'Release' }}-ios${{ inputs.deployment_target || '16.0' }}-${{ hashFiles('project.yml', 'ChatGPTWebView/**/*.swift', 'ChatGPTWebView/**/*.m', 'ChatGPTWebView/**/*.h', 'ChatGPTWebView/**/*.xcassets/**', 'ChatGPTWebView/Resources/**', 'AppMemory/**/*.swift') }}
+          key: contextport-derived-data-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.cache_key }}-${{ inputs.configuration || 'Release' }}-ios${{ inputs.deployment_target || '16.0' }}-${{ hashFiles('project.yml', 'ChatGPTWebView/**/*.swift', 'ChatGPTWebView/**/*.m', 'ChatGPTWebView/**/*.h', 'ChatGPTWebView/**/*.xcassets/**', 'ChatGPTWebView/Resources/**', 'AppMemory/**/*.swift') }}
           restore-keys: |
-            contextport-derived-data-${{ runner.os }}-${{ steps.xcode.outputs.cache_key }}-${{ inputs.configuration || 'Release' }}-ios${{ inputs.deployment_target || '16.0' }}-
+            contextport-derived-data-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.cache_key }}-${{ inputs.configuration || 'Release' }}-ios${{ inputs.deployment_target || '16.0' }}-
 
       - name: Install XcodeGen
         if: steps.ipa_cache.outputs.cache-hit != 'true'
@@ -314,6 +325,7 @@ jobs:
           {
             echo "## ContextPort iOS IPA"
             echo
+            echo "- Runner: ${{ inputs.macos_runner || 'macos-15-intel' }} (${{ runner.arch }})"
             echo "- Configuration: \`$BUILD_CONFIGURATION\`"
             echo "- Minimum iOS version: \`$DEPLOYMENT_TARGET\`"
             echo "- Commit: \`$SOURCE_SHA\`"
