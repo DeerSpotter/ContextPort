@@ -38,6 +38,11 @@ struct WatcherDrawer: View {
     let typing: Bool
     let maxDetailHeight: CGFloat
     let onWorkspace: () -> Void
+    let onSendReport: (String) -> Void
+    let reportBusy: Bool
+    let reportStatus: String
+    let onCopyReport: () -> Void
+    let hasCopyReport: Bool
 
     @ObservedObject private var activity = WatcherActivity.shared
     @ObservedObject private var companion = CompanionSession.shared
@@ -113,6 +118,15 @@ struct WatcherDrawer: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(detailHeight > 0 ? "Collapse watcher" : "Expand watcher")
                     .accessibilityIdentifier("contextPortWatcherExpand")
+                    Button {
+                        onSendReport(reportSnapshot())
+                    } label: {
+                        Image(systemName: "paperplane").frame(width: 36, height: 38)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!active || scope == nil || reportBusy || scanning)
+                    .accessibilityLabel("Send watcher report to chat")
+                    .accessibilityIdentifier("contextPortSendWatcherReport")
                     Button(action: onWorkspace) {
                         Image(systemName: "square.grid.2x2").frame(width: 44, height: 38)
                     }
@@ -152,6 +166,7 @@ struct WatcherDrawer: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         overview
+                        reportActions
                         if let latest { currentCommand(latest) }
                         if !receipts.isEmpty { commandHistory }
                         if !scopedAgents.isEmpty { agentHistory }
@@ -232,9 +247,57 @@ struct WatcherDrawer: View {
             } ?? "Not observed", icon: "bubble.left.and.bubble.right")
             statusRow("Local command", scanning ? "In progress" : "Not executing", icon: "terminal")
             statusRow("MCP / WebDAV", companion.sampleVerified ? "Verified" : "Not verified", icon: "server.rack")
-            Text(subtitle).font(.caption).textSelection(.enabled)
+            Text(subtitle).font(.caption).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
         }
     }
+    private var reportActions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                onSendReport(reportSnapshot())
+            } label: {
+                Label("Send watcher report to chat", systemImage: "paperplane")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!active || scope == nil || reportBusy || scanning)
+            if reportBusy { ProgressView("Preparing / sending report") }
+            if !reportStatus.isEmpty {
+                Text(reportStatus).font(.caption).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+            if hasCopyReport {
+                Button("Copy last report", action: onCopyReport).font(.caption)
+            }
+            Text("Sends only local status, command metadata and chat structure. No screenshots, file contents, retained results, prompts or credentials.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    private func reportSnapshot() -> String {
+        var lines: [String] = [
+            "Watcher: " + subtitle,
+            "Observation: " + (observation?.reason ?? "Unavailable"),
+            "Streaming: " + (observation?.streaming.map { $0 ? "true" : "false" } ?? "unknown"),
+            "Local execution: " + (scanning ? "active" : "idle"),
+            "MCP / WebDAV: " + (companion.sampleVerified ? "verified" : "not verified"),
+            "Automatic requests: " + (automaticEnabled ? "enabled" : "disabled")
+        ]
+        if !receiptError.isEmpty { lines.append(receiptError) }
+        for item in receipts {
+            let id = item.key.split(separator: "|").last.map(String.init) ?? "unknown"
+            let time = ISO8601DateFormatter().string(from: item.updated ?? item.timestamp)
+            let result = outcome(item) ?? "outcome unknown"
+            lines.append("Receipt: " + [id, item.operation, item.phase.rawValue, result, time].joined(separator: " | "))
+        }
+        for task in scopedAgents {
+            let provider = agents.agents.first { $0.id == task.agentID }?.provider.rawValue ?? "Agent"
+            lines.append("Agent: " + provider + " | " + task.phase.rawValue)
+        }
+        for watch in scopedWatches {
+            let state = watch.remote?.state ?? "unknown"
+            lines.append("Cloud watch: " + state + " | " + (watch.remote?.result.conclusion ?? "no conclusion"))
+        }
+        return lines.joined(separator: "\n")
+    }
+
     private func statusRow(_ title: String, _ value: String, icon: String) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: icon).foregroundStyle(.secondary).frame(width: 20)

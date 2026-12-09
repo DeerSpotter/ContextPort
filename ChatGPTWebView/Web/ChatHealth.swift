@@ -236,6 +236,65 @@ enum ChatHealth {
         return "CONTEXTPORT_DEVICE_REPORT\nid=" + requestID + "\nresult_json:\n" + String(decoding: data, as: UTF8.self)
     }
 
+    // Explicit user action, independent of the command recognition result.
+    // Share only the bounded watcher metadata, never retained command bodies.
+    static func sendWatcherReport(_ report: String, in web: WKWebView, profile: String,
+                                  expectedURL: URL, canPresent: @escaping () -> Bool) async -> String {
+        guard report.hasPrefix("CONTEXTPORT_WATCHER_REPORT\n"),
+              report.utf8.count <= 65536, expectedURL.host == "chatgpt.com",
+              let scope = thread(web, profile), web.url == expectedURL,
+              canPresent(), !web.isLoading, web.window != nil else {
+            return "Report not sent: open the original saved ChatGPT conversation."
+        }
+        guard !scanning else { return "Report not sent: a local command is in progress. Copy report or retry when idle." }
+        scanning = true
+        defer { scanning = false }
+        func valid() -> Bool {
+            !Task.isCancelled && canPresent() && web.url == expectedURL &&
+                thread(web, profile) == scope && web.window != nil && !web.isLoading
+        }
+        var attemptedSend = false
+        var attemptedInsert = false
+        do {
+            let rules = try ProviderRuleStore.load().active
+            let args: [String: Any] = ["report": report, "expectedURL": expectedURL.absoluteString,
+                                       "providerRules": rules.javascriptArguments]
+            guard valid() else { return "Report not sent: conversation changed." }
+            attemptedInsert = true
+            let inserted = try await boundedRead(web, script: watcherReportInsert, arguments: args, world: .page) as? Bool == true
+            guard inserted else {
+                return "Report not inserted: GPT is busy, composer unavailable, or a draft or attachment is present. Nothing was overwritten."
+            }
+            for _ in 0..<20 {
+                guard valid() else { return "Report inserted; conversation changed before Send. Review the existing draft." }
+                let ready = try await boundedRead(web, script: watcherReportReady, arguments: args, world: .page) as? Bool == true
+                if ready {
+                    guard valid() else { return "Report inserted; Send cancelled because the conversation changed." }
+                    attemptedSend = true
+                    let clicked = try await boundedRead(web, script: watcherReportSubmit, arguments: args, world: .page) as? Bool == true
+                    guard clicked else { return "Report inserted; Send blocked. Review the existing draft." }
+                    if valid() { web.endEditing(true) }
+                    // The report is never automatically retried after a click.
+                    // Verify exact visible content in the original conversation.
+                    for _ in 0..<12 {
+                        try await Task.sleep(nanoseconds: 500_000_000)
+                        guard valid() else { break }
+                        let confirmed = try await boundedRead(web, script: confirmRecent,
+                            arguments: ["path": expectedURL.path, "report": report, "providerRules": rules.javascriptArguments]) as? Bool == true
+                        if confirmed { return "Watcher report delivered to this chat." }
+                    }
+                    return "Watcher report submitted; delivery unverified. Check chat before retrying."
+                }
+                try await Task.sleep(nanoseconds: 250_000_000)
+            }
+            return "Report inserted; automatic Send not ready. Review and tap Send in chat."
+        } catch {
+            let prefix = attemptedSend ? "Submission uncertain; check chat before retrying: " :
+                attemptedInsert ? "Report insertion or readiness unverified; check composer: " : "Report not sent: "
+            return prefix + error.localizedDescription
+        }
+    }
+
     enum ManualDelivery {
         case delivered
         case submittedUnverified
@@ -1516,6 +1575,35 @@ enum ChatHealth {
     if (!buttonReady(button)) return false;
     button.click();
     dismissSentComposer(editor,report);
+    return true;
+    """
+    // Manual watcher reporting remains available when turn recognition is
+    // ambiguous. It only needs the current idle page and an empty composer.
+    static let watcherReportChecks = turnRecognition + composerHelpers + #"""
+    function watcherReportEditor() {
+      if (location.origin !== 'https://chatgpt.com' || location.href !== expectedURL ||
+          document.visibilityState !== 'visible' || responseStreaming()) return null;
+      const editor = findEditor();
+      return editor && !hasComposerAttachments(editor) ? editor : null;
+    }
+    function watcherReportCanSend() {
+      const editor = watcherReportEditor();
+      return !!editor && editorText(editor) === report.trim() && buttonReady(findSendButton(editor));
+    }
+    """#
+    static let watcherReportInsert = watcherReportChecks + """
+    const editor = watcherReportEditor();
+    return !!editor && !editorText(editor) && insertReport(editor, report);
+    """
+    static let watcherReportReady = watcherReportChecks + """
+    return watcherReportCanSend();
+    """
+    static let watcherReportSubmit = watcherReportChecks + """
+    if (!watcherReportCanSend()) return false;
+    const editor = watcherReportEditor(), button = findSendButton(editor);
+    if (!buttonReady(button)) return false;
+    button.click();
+    dismissSentComposer(editor, report);
     return true;
     """
     static let manualInsert = composerHelpers + """

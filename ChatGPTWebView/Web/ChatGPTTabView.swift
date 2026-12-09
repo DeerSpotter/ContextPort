@@ -16,6 +16,11 @@ struct AIChatTabView: View {
     let isChatActive: Bool
     let onOpenWorkspace: () -> Void
     @State private var manualScanTask: Task<Void, Never>?
+    @State private var watcherReportTask: Task<Void, Never>?
+    @State private var watcherReportStatus = ""
+    @State private var watcherLastReport = ""
+    @State private var watcherReportScope = ""
+    @State private var watcherReportToken = UUID()
     @StateObject private var commandPresentation = ChatPresentationGate()
     @ObservedObject private var fileReview = PendingWriteReview.shared
     @ObservedObject private var customReview = CustomToolRegistry.shared
@@ -83,6 +88,7 @@ struct AIChatTabView: View {
                 syncRibbonReadiness()
             }
             .onChange(of: activeSessionID) { _ in
+                resetWatcherReport()
                 manualScanTask?.cancel()
                 ChatHealth.clearActiveConversation()
                 let previousProviderID = lastProviderID
@@ -94,6 +100,7 @@ struct AIChatTabView: View {
                     previousProfileID: previousProfileID
                 )
             }
+            .onChange(of: healthThread) { _ in resetWatcherReport() }
             .onChange(of: appModel.openChatGPTTabRequestID) { _ in
                 handlePendingMemoryStart()
             }
@@ -105,6 +112,7 @@ struct AIChatTabView: View {
             }
             .onDisappear {
                 commandPresentation.visible = false
+                resetWatcherReport()
                 manualScanTask?.cancel()
             }
             .onChange(of: appModel.toolDraft) { _ in
@@ -152,7 +160,16 @@ struct AIChatTabView: View {
                             automaticEnabled: automaticCompanion && automaticRequests,
                             typing: isKeyboardVisible,
                             maxDetailHeight: min(460, max(0, geometry.size.height - WatcherDrawer.headerHeight - 48)),
-                            onWorkspace: onOpenWorkspace
+                            onWorkspace: onOpenWorkspace,
+                            onSendReport: sendWatcherSnapshot,
+                            reportBusy: watcherReportTask != nil,
+                            reportStatus: watcherReportScope == healthThread ? watcherReportStatus : "",
+                            onCopyReport: {
+                                guard watcherReportScope == healthThread else { return }
+                                UIPasteboard.general.string = watcherLastReport
+                                watcherReportStatus = "Copied watcher report."
+                            },
+                            hasCopyReport: watcherReportScope == healthThread && !watcherLastReport.isEmpty
                         )
                         .id(activeSessionID + "|" + healthThread)
                         .frame(maxWidth: .infinity, alignment: .top)
@@ -268,6 +285,58 @@ struct AIChatTabView: View {
         guard sourceMemorySessionID == activeSessionID else { return [] }
         return sourceMemoryIDs.compactMap { id in
             appModel.localMemoryEntries.first(where: { $0.id == id })
+        }
+    }
+
+    private func resetWatcherReport() {
+        watcherReportToken = UUID()
+        watcherReportTask?.cancel()
+        watcherReportTask = nil
+        watcherReportStatus = ""
+        watcherLastReport = ""
+        watcherReportScope = ""
+    }
+
+    private func sendWatcherSnapshot(_ snapshot: String) {
+        guard watcherReportTask == nil, canPresentCommand, provider.id == .chatGPT else { return }
+        let web = webViewStore.webView
+        let session = activeSessionID
+        guard let url = web.url, let scope = ChatHealth.thread(web, session), scope == healthThread else { return }
+        let gate = commandPresentation
+        let token = UUID()
+        watcherReportToken = token
+        watcherReportScope = scope
+        watcherReportStatus = "Collecting current watcher and composer state…"
+        watcherReportTask = Task { @MainActor in
+            defer { if watcherReportToken == token { watcherReportTask = nil } }
+            var lines = [
+                "CONTEXTPORT_WATCHER_REPORT",
+                "id=" + token.uuidString,
+                "build=" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"),
+                "commit=" + (Bundle.main.object(forInfoDictionaryKey: "ContextPortSourceCommit") as? String ?? "unknown"),
+                snapshot
+            ]
+            // Use the existing allowlisted structural probe even when command
+            // recognition fails. No message bodies or arbitrary attribute values.
+            do {
+                let data = try await LiveUIInspection.capture(web, profile: session, expectedURL: url)
+                if data.count <= 49152 {
+                    lines.append("ui_structure_json:")
+                    lines.append(String(decoding: data, as: UTF8.self))
+                } else { lines.append("UI structure exceeds report limit.") }
+            } catch {
+                lines.append("UI structure unavailable: " + error.localizedDescription)
+            }
+            guard !Task.isCancelled, watcherReportToken == token, gate.visible,
+                  web.url == url, ChatHealth.thread(web, session) == scope else { return }
+            let report = lines.joined(separator: "\n")
+            watcherLastReport = report
+            watcherReportStatus = "Sending watcher report to this chat…"
+            let result = await ChatHealth.sendWatcherReport(report, in: web, profile: session,
+                expectedURL: url, canPresent: { gate.visible })
+            guard watcherReportToken == token, ChatHealth.thread(web, session) == scope else { return }
+            watcherReportStatus = result
+            appModel.statusMessage = result
         }
     }
 
