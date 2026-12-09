@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       signing_mode:
-        description: Privileged embeds TrollStore filesystem entitlements. Unsigned preserves the archived app executable for troubleshooting.
+        description: Privileged includes the configured filesystem entitlements. Unsigned preserves the archived app executable for troubleshooting.
         required: true
         type: choice
         default: privileged
@@ -128,7 +128,7 @@ jobs:
 
   build-ipa:
     needs: portable-preflight
-    name: Build ContextPort TrollStore IPA
+    name: Build ContextPort iOS IPA
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.label.name == 'build-ios' &&
@@ -225,7 +225,7 @@ jobs:
           xcodebuild -list -json -project "$PROJECT_PATH" > "$RUNNER_TEMP/contextport-schemes.json"
           python3 Tests/verify_xcode_schemes.py "$RUNNER_TEMP/contextport-schemes.json"
 
-      - name: Build the ContextPort TrollStore app
+      - name: Build the ContextPort iOS app
         if: steps.ipa_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
@@ -321,7 +321,7 @@ jobs:
             echo "- App signing mode: $SIGNING_MODE. Embedded frameworks are unchanged."
             echo "- Fish 3.5.1 runtime and terminal resources: prepackaged and verified."
             echo
-            echo "Download the IPA from the workflow run's Artifacts section. Install the privileged IPA with TrollStore. The unsigned fallback leaves app signing to the installer."
+            echo "Download the IPA from the workflow run's Artifacts section. Install the privileged IPA using your compatible installer. The unsigned fallback leaves app signing to the installer."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Update PR build diagnostics
@@ -423,7 +423,7 @@ jobs:
             const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
               ...context.repo, run_id: context.runId, filter: 'latest'
             });
-            const build = jobs.find(job => job.name === 'Build ContextPort TrollStore IPA');
+            const build = jobs.find(job => job.name === 'Build ContextPort iOS IPA');
             const preflight = jobs.find(job => job.name === 'Portable preflight (Linux)');
             const failed = [build, preflight].filter(Boolean).flatMap(job =>
               (job.steps || []).filter(step => step.conclusion === 'failure' || step.conclusion === 'cancelled')
