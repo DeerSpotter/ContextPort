@@ -99,7 +99,7 @@ jobs:
               // Prioritize actual diagnostics, not giant compiler invocations or archive summaries.
               // Preserve the first actionable error and nearby source/caret/note lines.
               const clean = line => line.replace(/\x1b\[[0-9;]*m/g, '').trimEnd();
-              const primary = /(?:^|\s)(?:fatal error|error):\s|^Traceback \(most recent call last\):|^\w+(?:Error|Exception):|^ld:|^Undefined symbols|^clang: error:|no app bundle was found/i;
+              const primary = /(?:^|\s)(?:fatal error|error):\s|^Traceback \(most recent call last\):|^(?:\w+\.)*\w*(?:Error|Exception):|^ld:|^Undefined symbols|^clang: error:|no app bundle was found/i;
               const secondary = /(?:^|\s)(?:fatal:|failed:|permission denied|command not found|no such file or directory)|\*\* ARCHIVE FAILED \*\*/i;
               const selected = new Set();
               const diagnostics = [];
@@ -362,7 +362,7 @@ jobs:
               // Prioritize actual diagnostics, not giant compiler invocations or archive summaries.
               // Preserve the first actionable error and nearby source/caret/note lines.
               const clean = line => line.replace(/\x1b\[[0-9;]*m/g, '').trimEnd();
-              const primary = /(?:^|\s)(?:fatal error|error):\s|^Traceback \(most recent call last\):|^\w+(?:Error|Exception):|^ld:|^Undefined symbols|^clang: error:|no app bundle was found/i;
+              const primary = /(?:^|\s)(?:fatal error|error):\s|^Traceback \(most recent call last\):|^(?:\w+\.)*\w*(?:Error|Exception):|^ld:|^Undefined symbols|^clang: error:|no app bundle was found/i;
               const secondary = /(?:^|\s)(?:fatal:|failed:|permission denied|command not found|no such file or directory)|\*\* ARCHIVE FAILED \*\*/i;
               const selected = new Set();
               const diagnostics = [];

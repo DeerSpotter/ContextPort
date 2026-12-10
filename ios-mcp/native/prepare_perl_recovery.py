@@ -6,7 +6,8 @@ import lzma
 from pathlib import Path
 import re
 import sys
-import urllib.request
+import subprocess
+import tempfile
 import zipfile
 
 BASE = "https://apt.procurs.us/"
@@ -14,18 +15,27 @@ INDEX = BASE + "dists/1900/main/binary-iphoneos-arm64/Packages.xz"
 RELATIVE = "pool/main/iphoneos-arm64-rootless/1900/perl/perl_5.32.1_iphoneos-arm64.deb"
 NAME = "perl_5.32.1_iphoneos-arm64.deb"
 SIZE = 8340854
+SHA256 = "0bbbdf573dc818baa3ce21bb34a3544e319f073df070f90b76183afe4928418a"
 
 def fail(message):
     raise SystemExit("error: Perl recovery: " + message)
 
 def get(url, limit):
-    with urllib.request.urlopen(url, timeout=60) as response:
-        if not response.geturl().startswith(BASE):
-            fail("unexpected repository redirect: " + response.geturl())
-        data = response.read(limit + 1)
-    if len(data) > limit:
-        fail("repository response exceeds size limit: " + url)
-    return data
+    # Procursus rejects the default urllib client with HTTP 403.
+    # Do not follow redirects outside the pinned repository.
+    with tempfile.TemporaryDirectory() as folder:
+        target = Path(folder) / "download"
+        result = subprocess.run([
+            "curl", "--disable", "--fail", "--silent", "--show-error",
+            "--proto", "=https", "--connect-timeout", "15", "--max-time", "120",
+            "--retry", "2", "--max-filesize", str(limit), "--output", str(target),
+            "--write-out", "%{http_code}", url
+        ], capture_output=True, text=True)
+        if result.returncode or result.stdout != "200":
+            fail(f"GET {url} HTTP {result.stdout} (curl {result.returncode}) {result.stderr.strip()}")
+        if target.stat().st_size > limit:
+            fail("repository response exceeds size limit: " + url)
+        return target.read_bytes()
 
 def verify(data, manifest):
     if (manifest.get("package"), manifest.get("version"), manifest.get("architecture")) != ("perl", "5.32.1", "iphoneos-arm64"):
@@ -36,7 +46,7 @@ def verify(data, manifest):
         fail("incorrect DEB size")
     if not data.startswith(b"!<arch>\n"):
         fail("invalid DEB archive")
-    if hashlib.sha256(data).hexdigest() != manifest.get("sha256"):
+    if manifest.get("sha256") != SHA256 or hashlib.sha256(data).hexdigest() != SHA256:
         fail("DEB SHA-256 mismatch")
 
 def build(destination):
@@ -59,6 +69,8 @@ def build(destination):
     digest = entry.get("SHA256", "").lower()
     if not re.fullmatch(r"[0-9a-f]{64}", digest):
         fail("upstream index has no valid SHA-256")
+    if digest != SHA256:
+        fail("upstream digest differs from the pinned Perl package")
     manifest = {"package": "perl", "version": "5.32.1", "architecture": "iphoneos-arm64",
                 "size": SIZE, "sha256": digest, "source": BASE + RELATIVE, "index": INDEX,
                 "depends": entry.get("Depends", ""), "source_project": "https://github.com/ProcursusTeam/Procursus",
