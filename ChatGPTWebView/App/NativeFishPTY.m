@@ -3,6 +3,7 @@
 #import <fcntl.h>
 #import <unistd.h>
 #import <spawn.h>
+#import <signal.h>
 #import <sys/ioctl.h>
 #import <termios.h>
 #import <errno.h>
@@ -21,7 +22,7 @@ int CPResizeFishTerminal(int fd, int cols, int rows) {
 
 NSDictionary<NSString *, id> *CPStartFishTerminal(NSString *root, NSString *home, int cols, int rows) {
     NSString *fish = [root stringByAppendingPathComponent:@"bin/fish"];
-    if (access(fish.fileSystemRepresentation, X_OK) != 0) return CPPTYError(@"Fish executable access", errno);
+    NSString *launcher = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"helpers/ContextPortTerminal"];
     int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
     if (master < 0) return CPPTYError(@"posix_openpt", errno);
     if (grantpt(master) < 0 || unlockpt(master) < 0) {
@@ -46,32 +47,37 @@ NSDictionary<NSString *, id> *CPStartFishTerminal(NSString *root, NSString *home
         posix_spawn_file_actions_destroy(&actions); close(slave); close(master);
         return CPPTYError(@"spawn attributes", rc);
     }
-    // Ordinary process launch, with an independent session when supported.
-    // No persona attributes, private entitlements, fork, or privileged service.
-#ifdef POSIX_SPAWN_SETSID
-    rc = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
-#else
-    rc = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
-    if (!rc) rc = posix_spawnattr_setpgroup(&attr, 0);
+    // The launcher must not already lead a process group when it calls setsid.
+    sigset_t empty, defaults;
+    sigemptyset(&empty);
+    sigfillset(&defaults);
+    sigdelset(&defaults, SIGKILL);
+    sigdelset(&defaults, SIGSTOP);
+    rc = posix_spawnattr_setsigmask(&attr, &empty);
+    if (!rc) rc = posix_spawnattr_setsigdefault(&attr, &defaults);
+    short flags = POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF;
+#ifdef POSIX_SPAWN_CLOEXEC_DEFAULT
+    flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
 #endif
-    if (!rc) rc = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, slavePath.fileSystemRepresentation, O_RDWR, 0);
-    if (!rc) rc = posix_spawn_file_actions_adddup2(&actions, STDIN_FILENO, STDOUT_FILENO);
-    if (!rc) rc = posix_spawn_file_actions_adddup2(&actions, STDIN_FILENO, STDERR_FILENO);
-    if (!rc) rc = posix_spawn_file_actions_addclose(&actions, master);
-    if (!rc) rc = posix_spawn_file_actions_addclose(&actions, slave);
+    if (!rc) rc = posix_spawnattr_setflags(&attr, flags);
+    for (int fd = 0; !rc && fd <= STDERR_FILENO; ++fd)
+        rc = posix_spawn_file_actions_adddup2(&actions, slave, fd);
+    if (!rc && slave > STDERR_FILENO) rc = posix_spawn_file_actions_addclose(&actions, slave);
+    if (!rc && master > STDERR_FILENO) rc = posix_spawn_file_actions_addclose(&actions, master);
 
-    NSString *path = [NSString stringWithFormat:@"PATH=%@/bin:%@/usr/bin:%@/usr/sbin:/usr/bin:/bin", root, root, root];
+    NSString *path = [NSString stringWithFormat:@"PATH=%@/bin:%@/usr/bin:%@/usr/sbin:/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin", root, root, root];
     NSString *homeEnv = [@"HOME=" stringByAppendingString:home];
     NSString *tmpEnv = [@"TMPDIR=" stringByAppendingString:NSTemporaryDirectory()];
     NSString *termInfo = [@"TERMINFO=" stringByAppendingString:[root stringByAppendingPathComponent:@"share/terminfo"]];
-    char *args[] = {(char *)fish.fileSystemRepresentation, "-i", "-C", "cd \"$HOME\"", NULL};
+    char *args[] = {(char *)launcher.fileSystemRepresentation, (char *)home.fileSystemRepresentation,
+                    (char *)fish.fileSystemRepresentation, NULL};
     char *env[] = {(char *)path.UTF8String, (char *)homeEnv.UTF8String, (char *)tmpEnv.UTF8String, (char *)termInfo.UTF8String,
                    "TERM=xterm-256color", "LANG=en_US.UTF-8", NULL};
     pid_t child = -1;
-    if (!rc) rc = posix_spawn(&child, fish.fileSystemRepresentation, &actions, &attr, args, env);
+    if (!rc) rc = posix_spawn(&child, launcher.fileSystemRepresentation, &actions, &attr, args, env);
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attr);
     close(slave);
-    if (rc) { close(master); return CPPTYError(@"Fish posix_spawn", rc); }
+    if (rc) { close(master); return CPPTYError(@"Spawn helpers/ContextPortTerminal", rc); }
     return @{@"fd": @(master), @"pid": @(child)};
 }

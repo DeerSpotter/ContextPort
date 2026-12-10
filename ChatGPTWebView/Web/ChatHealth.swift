@@ -41,7 +41,7 @@ enum ChatHealth {
 
     For future requests, send one block at the very end of each reply. Use a new ID of 1–96 letters, digits, dots, underscores or hyphens each time. Wait for the matching result before continuing. Never send GF_COMPLETE yourself or repeat a completed request.
 
-    If ai_terminal_tools includes terminal_propose, a user-requested local device command can be proposed with {"path":"/","text":"id"}. The native popup displays the exact command and working directory; it must be approved locally before execution. Output returns to the original chat. This uses ordinary app permissions, not the protected helper. Never request credentials or unrelated private data. Use a new ID for each command and do not retry uncertain execution automatically.
+    For requested terminal work, prefer terminal_propose with {"tool":"fish","path":"/","text":"id"} when enabled. Fish uses the verified bundled or imported runtime and utilities. Use tool "sh" for POSIX syntax or "zsh" for rootless ZSH. Omitting tool retains legacy sh. Never retry a command that may have run. The native popup displays the exact command and working directory; it must be approved locally before execution. Output returns to the original chat. This uses ordinary app permissions, not the protected helper. Never request credentials or unrelated private data. Use a new ID for each command and do not retry uncertain execution automatically.
 
     If ai_process_tools includes process_list, use {"offset":0,"limit":200} to request an OS-visible process snapshot (maximum 500). Approval covers sending process metadata to this chat. The snapshot may change between pages. It does not inspect arguments or process memory. Missing fields and errors are explicit.
 
@@ -948,6 +948,11 @@ enum ChatHealth {
                                 "expires": ISO8601DateFormatter().string(from: access.expires)]
                     }
                 }
+                if authorized && AIFilePermissions.allows("terminal_propose") {
+                    diagnostics["terminal_interpreters"] = ["fish", "sh", "zsh"]
+                    do { diagnostics["fish_runtime"] = try NativeFishRuntime.sourceDescription() }
+                    catch { diagnostics["fish_runtime_error"] = error.localizedDescription }
+                }
                 diagnostics["source_commit"] = Bundle.main.object(forInfoDictionaryKey: "ContextPortSourceCommit") as? String ?? "unknown"
                 diagnostics["process_uid"] = Int(getuid())
                 diagnostics["process_euid"] = Int(geteuid())
@@ -1072,8 +1077,12 @@ enum ChatHealth {
                               command.utf8.count <= 4096, !command.utf8.contains(0) else {
                             throw NativeFileError("Expected an absolute working directory and command up to 4 KiB.")
                         }
+                        let interpreter = request.params.tool ?? "sh"
+                        guard ["sh", "zsh", "fish"].contains(interpreter) else {
+                            throw NativeFileError("Expected terminal tool fish, sh or zsh.")
+                        }
                         // Show encoded exact text, including invisible control characters.
-                        let review = try JSONSerialization.data(withJSONObject: ["working_directory": directory, "command": command], options: [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes])
+                        let review = try JSONSerialization.data(withJSONObject: ["interpreter": interpreter, "working_directory": directory, "command": command], options: [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes])
                         let reviewText = String(decoding: review, as: UTF8.self)
                         let center = ApprovalRequestCenter.shared
                         try ledger.advance(requestKey, to: .awaitingApproval)
@@ -1090,7 +1099,8 @@ enum ChatHealth {
                         status("Running approved local shell command.")
                         monitorStatus("Running approved local shell command.")
                         let result = try await Task.detached { () throws -> (Data, Bool) in
-                            let value = CPLocalShell(command, directory)
+                            let runtime = interpreter == "fish" ? try NativeFishRuntime.verifiedLocation().path : ""
+                            let value = CPLocalShell(command, directory, interpreter, runtime)
                             let success = value["error"] == nil && (value["exit_code"] as? Int) == 0 && (value["timed_out"] as? Bool) != true
                             return (try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), success)
                         }.value

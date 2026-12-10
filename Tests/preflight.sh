@@ -7,7 +7,7 @@ case "$mode" in
     *) echo "error: Unknown preflight mode $mode" >&2; exit 2 ;;
 esac
 if [[ "$mode" == all || "$mode" == portable ]]; then
-    for test in test_device_claim test_embedded_share test_device_dav; do
+    for test in test_terminal_launcher test_device_claim test_embedded_share test_device_dav; do
         echo "=== $test ==="
         python3 "Tests/$test.py"
     done

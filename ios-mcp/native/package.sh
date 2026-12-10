@@ -7,6 +7,11 @@ xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -fobjc-arc -O
 codesign --force --sign - --entitlements "$here/reader.plist" "$reader"
 test -x "$reader"
 codesign --verify "$reader"
+launcher="$app/helpers/ContextPortTerminal"
+xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -O2 -Wall -Wextra "$here/TerminalLauncher.c" -o "$launcher"
+codesign --force --sign - "$launcher"
+test -x "$launcher"
+codesign --verify "$launcher"
 # Optional user-owned build input. CI without this input keeps local import.
 if [[ -n "${CONTEXTPORT_FISH_SOURCE_IPA:-}" ]]; then
     python3 "$here/prepare_fish_runtime.py" "$CONTEXTPORT_FISH_SOURCE_IPA" "$app/NativeFish"

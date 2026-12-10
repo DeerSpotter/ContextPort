@@ -8,7 +8,7 @@ struct DeviceTerminalView: View {
     @State private var input = ""
     @State private var directory = "/"
     @State private var output = ""
-    @State private var mode = "Shell"
+    @State private var mode = "fish"
     @State private var busy = false
     @State private var confirm = false
     @State private var reviewedInput = ""
@@ -23,12 +23,14 @@ struct DeviceTerminalView: View {
                 Toggle("Enable local terminal", isOn: $enabled).disabled(busy)
                 Toggle("Allow chat-proposed shell commands", isOn: $chatProposals).disabled(busy)
                 Text("Chat proposals appear in the native approval popup. You approve the exact command and its output returning to that chat.").font(.caption)
-                Text("Commands run with ContextPort’s existing app permissions (UID \(geteuid())). Shell launch may be blocked by iOS. Python uses the bundled interpreter. Neither mode uses the privileged reader. Commands can change files; only enter code you trust.").font(.caption)
+                Text("Commands run with ContextPort’s existing app permissions (UID \(geteuid())). Shell launch may be blocked by iOS. Python uses the bundled interpreter. All modes use ordinary app permissions. Commands can change files; only enter code you trust.").font(.caption)
                 Picker("Interpreter", selection: $mode) {
-                    Text("Shell").tag("Shell")
+                    Text("Fish").tag("fish")
+                    Text("sh").tag("sh")
+                    Text("zsh").tag("zsh")
                     Text("Python").tag("Python")
                 }.pickerStyle(.segmented).disabled(busy)
-                if mode == "Shell" {
+                if mode != "Python" {
                     TextField("Working directory", text: $directory).autocorrectionDisabled().textInputAutocapitalization(.never).disabled(busy)
                     Text("Non-interactive command runner; stdin is closed. Up to 20 seconds per shell command.").font(.caption)
                 } else {
@@ -67,7 +69,7 @@ struct DeviceTerminalView: View {
             Button("Run command") { run() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(verbatim: reviewedMode + "\n" + reviewedInput)
+            Text(verbatim: reviewedMode + "\n" + (reviewedMode == "Python" ? "" : reviewedDirectory + "\n") + reviewedInput)
         }
     }
 
@@ -75,7 +77,7 @@ struct DeviceTerminalView: View {
         guard enabled, !busy, reviewedInput == input, reviewedMode == mode,
               reviewedDirectory == directory, !reviewedInput.utf8.contains(0) else { return }
         let command = reviewedInput, cwd = reviewedDirectory, interpreter = reviewedMode
-        guard interpreter != "Shell" || (cwd.hasPrefix("/") && !cwd.utf8.contains(0)) else {
+        guard interpreter == "Python" || (cwd.hasPrefix("/") && !cwd.utf8.contains(0)) else {
             append("Invalid absolute working directory."); return
         }
         if interpreter == "Python" && !ExtensionSafety.permitsPython { append("Python is disabled or extension safe mode is active."); return }
@@ -83,10 +85,16 @@ struct DeviceTerminalView: View {
         append("> " + command)
         Task { @MainActor in
             defer { busy = false }
-            if interpreter == "Shell" {
+            if interpreter != "Python" {
                 let result = await Task.detached { () -> String in
-                    let value = CPLocalShell(command, cwd)
+                    let value: [String: Any]
+                    do {
+                        let runtime = interpreter == "fish" ? try NativeFishRuntime.verifiedLocation().path : ""
+                        value = CPLocalShell(command, cwd, interpreter, runtime)
+                    } catch { return error.localizedDescription }
                     var lines = [value["output"] as? String ?? ""]
+                    if let path = value["executable"] as? String { lines.insert(path, at: 0) }
+                    if let attempts = value["launch_errors"] as? [String] { lines.append(contentsOf: attempts) }
                     if let err = value["error"] as? String { lines.append(err) }
                     if let status = value["exit_code"] { lines.append("Exit status: " + String(describing: status)) }
                     if let signal = value["signal"] { lines.append("Signal: " + String(describing: signal)) }

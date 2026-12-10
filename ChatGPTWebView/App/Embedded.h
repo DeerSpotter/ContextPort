@@ -20,7 +20,7 @@ void CPInstallConversationScrollGuard(WKWebView * _Nonnull webView);
 NSDictionary<NSString *, id> * _Nonnull CPProcessSnapshot(void);
 
 // Locally approved terminal commands; normal app identity, not the protected helper.
-NSDictionary<NSString *, id> * _Nonnull CPLocalShell(NSString * _Nonnull command, NSString * _Nonnull directory);
+NSDictionary<NSString *, id> * _Nonnull CPLocalShell(NSString * _Nonnull command, NSString * _Nonnull directory, NSString * _Nonnull interpreter, NSString * _Nonnull runtime);
 
 // User-started local Fish PTY; no remote endpoint or elevated helper.
 NSDictionary<NSString *, id> * _Nonnull CPStartFishTerminal(NSString * _Nonnull root, NSString * _Nonnull home, int cols, int rows);
