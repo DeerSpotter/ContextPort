@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 import CryptoKit
 
 enum AIFilePermissions {
-    static let operations = ["list_files", "read_file", "request_write", "request_delete"]
+    static let operations = ["request_folder", "list_files", "read_file", "request_write", "request_delete"]
     static let customOperations = ["list_tools", "request_tool", "tool_result"]
     static let inspectionOperations = ["inspect_ui"]
     static let cloudOperations = ["cloud_watch_status"]
@@ -21,6 +21,7 @@ enum AIFilePermissions {
         }
         guard enabled("device.ai.enabled", true) else { return false }
         switch operation {
+        case "request_folder": return enabled("device.ai.approvalPopup", true) && (enabled("device.ai.list", true) || enabled("device.ai.read", true) || enabled("device.ai.write", false))
         case "request_approval": return enabled("device.ai.approvalPopup", true)
         case "storage_scan": return enabled("device.ai.storageScan", true) && enabled("device.ai.approvalPopup", true)
         case "process_list": return enabled("device.ai.processList", true) && enabled("device.ai.approvalPopup", true)
@@ -40,6 +41,7 @@ enum AIFilePermissions {
 }
 
 struct AIFilePermissionControls: View {
+    @ObservedObject private var folders = ChatFolderAccess.shared
     @AppStorage("device.ai.enabled") private var enabled = true
     @AppStorage("device.ai.list") private var list = true
     @AppStorage("device.ai.read") private var read = true
@@ -98,6 +100,17 @@ struct AIFilePermissionControls: View {
             Text("Chat reads return file contents to the provider. Each change needs approval below. Protected changes require the separate helper switch. Replacement and deletion also require their individual device switches. Local WebDAV and MCP token holders retain read access until you revoke the folder or stop the service.")
             NavigationLink("Review pending file change") { PendingWriteView() }
             NavigationLink("Review custom tool request") { CustomToolReviewView() }
+            ForEach(folders.active.keys.sorted(), id: \.self) { ticket in
+                if let access = folders.active[ticket], access.grant.conversation == thread {
+                    VStack(alignment: .leading) {
+                        Text(verbatim: access.grant.name)
+                        Text(access.expires, style: .time).font(.caption)
+                        Button("Revoke temporary read access", role: .destructive) { folders.revoke(ticket) }
+                    }
+                }
+            }
+            .onChange(of: enabled) { if !$0 { folders.clear() } }
+            .onChange(of: approvalPopup) { if !$0 { folders.clear() } }
             NavigationLink("Choose device folder") { BundledFolderPicker() }
             if !grant.isEmpty {
                 Button("Return to AI Files", role: .destructive) { grant = Data() }

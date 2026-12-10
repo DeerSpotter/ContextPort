@@ -76,6 +76,7 @@ struct ApprovalPopupHost: View {
             case .tool(_, let result): return result ? "Review tool result" : "Custom tool approval"
             case .agent(let task): return task.phase == .completed ? "Review agent result" : "Agent delegation approval"
             case .question(let request):
+                if request.operation == "request_folder" { return "Review folder access" }
                 if request.operation == "storage_scan" { return "Approve storage scan and return result" }
                 if request.operation == "process_list" { return "Approve process snapshot and return result" }
                 if request.operation == "terminal_propose" { return "Review proposed shell command" }
@@ -174,6 +175,8 @@ struct ApprovalPopupHost: View {
                 Text(verbatim: request.text).textSelection(.enabled)
                 if request.operation == "terminal_propose" {
                     Text("This is a real shell command. It may read or modify files accessible to ContextPort. Approve only the exact command you intend to run and whose output you want returned to this chat. No privileged helper is used.").font(.caption)
+                } else if request.operation == "request_folder" {
+                    Text("Only approve the folder and access shown above. Reject leaves your current settings unchanged.").font(.caption)
                 } else {
                 Text(["storage_scan", "process_list"].contains(request.operation) ? "Approval runs this read-only request and automatically returns its metadata to this originating chat provider. No file contents or changes." : "Your decision is returned to this chat only. It does not run a tool, release data or change device permissions.").font(.caption)
                 }

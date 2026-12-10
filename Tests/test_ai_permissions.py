@@ -11,6 +11,10 @@ let prefs = UserDefaults(suiteName: suite)!
 defer { prefs.removePersistentDomain(forName: suite) }
 func allowed(_ op: String) -> Bool { AIFilePermissions.allows(op, defaults: prefs) }
 precondition(allowed("list_files") && allowed("read_file"))
+precondition(allowed("request_folder"))
+prefs.set(false, forKey: "device.ai.approvalPopup")
+precondition(!allowed("request_folder"))
+prefs.set(true, forKey: "device.ai.approvalPopup")
 precondition(allowed("inspect_ui") && allowed("cloud_watch_status"))
 prefs.set(false, forKey: "device.ai.cloudWatch")
 precondition(!allowed("cloud_watch_status"))

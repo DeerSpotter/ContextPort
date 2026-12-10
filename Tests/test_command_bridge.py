@@ -11,7 +11,7 @@ health = (ROOT / "ChatGPTWebView/Web/ChatHealth.swift").read_text()
 js = capture.split('private static let captureScript = #"""', 1)[1].split('"""#', 1)[0]
 turn = capture.split("struct ChatGPTLatestTurn:", 1)[1].split("struct ChatGPTLatestCapture:", 1)[0]
 parser = health.split("    private static func mapCommand(", 1)[1].split("    // One executor", 1)[0]
-prompt = health.split('static let toolInstructions = """', 1)[1].split('"""', 1)[0]
+prompt = health.split('private static let instructions = """', 1)[1].split('"""', 1)[0]
 starter = "[[CP_REQUEST]]" + prompt.split("[[CP_REQUEST]]", 1)[1].split("[[/CP_REQUEST]]", 1)[0] + "[[/CP_REQUEST]]"
 assert json.loads(starter.splitlines()[1])["operation"] == "diagnostics"
 with tempfile.TemporaryDirectory() as folder:

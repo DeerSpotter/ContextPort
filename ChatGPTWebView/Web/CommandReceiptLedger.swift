@@ -62,13 +62,14 @@ struct CommandReceiptLedger {
         return true
     }
 
-    func advance(_ key: String, to phase: Phase) throws {
+    func advance(_ key: String, to phase: Phase, approvedScope: String? = nil) throws {
         var entries = try read()
         guard var receipt = entries[key] else {
             throw NSError(domain: "ContextPort.CommandLedger", code: 1,
                 userInfo: [NSLocalizedDescriptionKey: "Missing durable command receipt."])
         }
         if receipt.phase == .delivered { return }
+        if let approvedScope { receipt.scope = approvedScope }
         receipt.phase = phase
         receipt.updated = Date()
         if phase == .delivered { receipt.report = nil }

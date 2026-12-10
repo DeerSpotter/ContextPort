@@ -4,6 +4,8 @@ func turn(_ content: String, role: String = "assistant", complete: Bool = true, 
     ChatGPTLatestTurn(id: id, role: role, content: content, complete: complete)
 }
 let cases: [(String, ChatGPTLatestTurn, Bool)] = [
+    ("folder approval", turn(#"[[CP_REQUEST]]{"id":"folder1","workspace":"contextport","operation":"request_folder","params":{"path":"/var/jb/usr/lib","text":"read"}}[[/CP_REQUEST]]"#), true),
+    ("temporary listing", turn(#"[[CP_REQUEST]]{"id":"list1","workspace":"contextport","operation":"list_files","params":{"path":".","request_id":"folder1"}}[[/CP_REQUEST]]"#), true),
     ("valid command", turn(command), true),
     ("reviewed text write", turn(#"[[CP_REQUEST]]{"id":"w1","workspace":"contextport","operation":"request_write","params":{"path":"a.txt","text":"new"}}[[/CP_REQUEST]]"#), true),
     ("reviewed deletion", turn(#"[[CP_REQUEST]]{"id":"d1","workspace":"contextport","operation":"request_delete","params":{"path":"a.txt"}}[[/CP_REQUEST]]"#), true),
