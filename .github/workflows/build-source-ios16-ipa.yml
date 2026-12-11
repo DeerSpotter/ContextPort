@@ -9,7 +9,7 @@ on:
         description: Hosted macOS runner image for native iOS compilation
         required: true
         type: choice
-        default: macos-15-intel
+        default: macos-15
         options:
           - macos-15-intel
           - macos-15
@@ -45,6 +45,7 @@ permissions:
   contents: read
   pull-requests: write
   actions: read
+  checks: read
 
 env:
   SIGNING_MODE: ${{ inputs.signing_mode || 'privileged' }}
@@ -77,7 +78,7 @@ jobs:
           bash Tests/preflight.sh portable 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
 
       - name: Update PR build diagnostics
-        if: failure() && github.event_name == 'pull_request' && !cancelled()
+        if: always() && github.event_name == 'pull_request' && !cancelled()
         uses: actions/github-script@v7
         env:
           BUILD_STATUS: ${{ job.status }}
@@ -92,7 +93,7 @@ jobs:
               comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker));
             const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             const logFile = path.join(process.env.RUNNER_TEMP, 'contextport-build.log');
-            let body = `${marker}\n**iOS build passed.** [Download the IPA from this run](${run}).`;
+            let body = `${marker}\n**Portable preflight passed. macOS build pending.** [Follow this run](${run}).`;
             if (process.env.BUILD_STATUS === 'failure') {
               const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
               const lines = log.split(/\r?\n/);
@@ -147,9 +148,9 @@ jobs:
       # queued ARM-host build instead of creating duplicate native builds.
       group: contextport-ios-ipa-macos15-v2-${{ github.event.pull_request.head.ref || github.ref }}
       cancel-in-progress: true
-    # Intel hosts still cross-compile for the iphoneos ARM64 device SDK.
+    # Use the ARM pool for PR builds.
     # Manual runs may choose another supported hosted image.
-    runs-on: ${{ inputs.macos_runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     timeout-minutes: 30
 
     steps:
@@ -327,7 +328,7 @@ jobs:
           {
             echo "## ContextPort iOS IPA"
             echo
-            echo "- Runner: ${{ inputs.macos_runner || 'macos-15-intel' }} (${{ runner.arch }})"
+            echo "- Runner: ${{ inputs.macos_runner || 'macos-15' }} (${{ runner.arch }})"
             echo "- Configuration: \`$BUILD_CONFIGURATION\`"
             echo "- Minimum iOS version: \`$DEPLOYMENT_TARGET\`"
             echo "- Commit: \`$SOURCE_SHA\`"
@@ -430,7 +431,7 @@ jobs:
               comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker));
             if (existing) {
               const previousRun = existing.body.match(/\/actions\/runs\/(\d+)/);
-              if (previousRun && Number(previousRun[1]) >= context.runId) {
+              if (previousRun && (Number(previousRun[1]) > context.runId || (Number(previousRun[1]) === context.runId && !existing.body.includes('macOS build pending.')))) {
                 core.info('Current or newer build diagnostics are already present.');
                 return;
               }
@@ -443,7 +444,18 @@ jobs:
             const failed = [build, preflight].filter(Boolean).flatMap(job =>
               (job.steps || []).filter(step => step.conclusion === 'failure' || step.conclusion === 'cancelled')
                 .map(step => job.name + ': ' + step.name + ' — ' + step.conclusion));
+            let annotations = [];
+            if (build) {
+              try {
+                annotations = await github.paginate(github.rest.checks.listAnnotations, {
+                  ...context.repo, check_run_id: build.id
+                });
+              } catch (error) {
+                core.warning('Could not retrieve runner annotations: ' + error.message);
+              }
+            }
             const details = [
+              ...annotations.filter(item => item.annotation_level === 'failure').map(item => item.message),
               'Portable preflight: ' + process.env.PREFLIGHT_RESULT,
               'macOS build: ' + process.env.BUILD_RESULT,
               build && (!build.steps || !build.steps.length)
