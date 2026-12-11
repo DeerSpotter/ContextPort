@@ -989,8 +989,13 @@ enum ChatHealth {
                 diagnostics["ai_file_tools"] = authorized ? AIFilePermissions.operations.filter { AIFilePermissions.allows($0) } : []
                 diagnostics["ai_custom_tools"] = authorized ? AIFilePermissions.customOperations.filter { AIFilePermissions.allows($0) } : []
                 diagnostics["ai_ui_tools"] = authorized ? AIFilePermissions.inspectionOperations.filter { AIFilePermissions.allows($0) } : []
-                if authorized && AIFilePermissions.allows("inspect_ui") {
-                    diagnostics["performance_profile"] = PerformanceProfiler.shared.report()
+                if authorized && AIFilePermissions.allows("inspect_ui"), stillAllowed() {
+                    let scroll = await PerformanceProfiler.scrollWorkReport(web)
+                    if stillAllowed(), AIFilePermissions.allows("inspect_ui") {
+                        var performance = PerformanceProfiler.shared.report()
+                        performance["current_document_scroll_work"] = scroll
+                        diagnostics["performance_profile"] = performance
+                    }
                 }
                 diagnostics["ai_cloud_tools"] = authorized ? AIFilePermissions.cloudOperations.filter { AIFilePermissions.allows($0) } : []
                 diagnostics["ai_agent_tools"] = authorized ? AIFilePermissions.agentOperations.filter { AIFilePermissions.allows($0) } : []
