@@ -45,6 +45,7 @@ struct WatcherDrawer: View {
     let hasCopyReport: Bool
 
     @ObservedObject private var activity = WatcherActivity.shared
+    @ObservedObject private var scrollPause = WatcherScrollPause.shared
     @ObservedObject private var companion = CompanionSession.shared
     @ObservedObject private var agents = AgentOrchestrator.shared
     @ObservedObject private var cloud = CloudWatchCenter.shared
@@ -93,6 +94,7 @@ struct WatcherDrawer: View {
         if scope == nil { return "Open a saved ChatGPT conversation to watch its activity." }
         if !automaticEnabled { return "Automatic requests disabled" }
         if !active { return "Watcher presentation paused" }
+        if scrollPause.isPaused { return scrollPause.status }
         guard observation != nil || scanning else { return "Waiting for rendered chat observation" }
         return monitorStatus.isEmpty ? (observation?.reason ?? "Waiting for rendered chat observation") : monitorStatus
     }
@@ -101,7 +103,10 @@ struct WatcherDrawer: View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
-                    if working { ProgressView().controlSize(.small).accessibilityLabel("Activity in progress") }
+                    if scrollPause.isPaused && active && automaticEnabled {
+                        Image(systemName: "pause.circle.fill").foregroundStyle(.secondary)
+                            .accessibilityLabel("Watcher paused while scrolling")
+                    } else if working { ProgressView().controlSize(.small).accessibilityLabel("Activity in progress") }
                     else {
                         Image(systemName: companion.sampleVerified ? "checkmark.circle.fill" : "exclamationmark.circle")
                             .foregroundStyle(companion.sampleVerified ? Color.green : Color.secondary)
@@ -176,6 +181,7 @@ struct WatcherDrawer: View {
                         }
                         Toggle("Expand automatically while GPT works", isOn: $autoExpand)
                             .font(.caption)
+                        WatcherScrollPauseControls()
                         Text("Live, on-device status. No inferred progress percentage or access to GPT's private reasoning. Sliding this panel does not pause the watcher.")
                             .font(.caption2).foregroundStyle(.secondary)
                     }
@@ -205,11 +211,13 @@ struct WatcherDrawer: View {
                 do { try await Task.sleep(nanoseconds: 2_500_000_000) }
                 catch { return }
                 guard !Task.isCancelled else { return }
+                if scrollPause.isPaused { return }
                 if automaticOpening { collapseAutomatic() }
                 userAdjustedDuringWork = false
                 inWorkCycle = false
             }
         }
+        .onChange(of: scrollPause.isPaused) { _ in reconcileAutoOpen() }
         .onChange(of: typing) { _ in reconcileAutoOpen() }
         .onChange(of: autoExpand) { _ in reconcileAutoOpen() }
         .onChange(of: maxDetailHeight) { _ in reconcileAutoOpen() }
@@ -230,6 +238,7 @@ struct WatcherDrawer: View {
         withAnimation(.easeOut(duration: 0.18)) { expandedHeight = 0 }
     }
     private func reconcileAutoOpen() {
+        guard !scrollPause.isPaused else { return }
         guard autoExpand, working, !typing, maxDetailHeight >= 70 else {
             if automaticOpening { collapseAutomatic() }
             return
