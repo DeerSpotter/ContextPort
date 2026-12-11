@@ -36,7 +36,6 @@ permissions:
   contents: read
   pull-requests: write
   actions: read
-  checks: read
 
 env:
   SIGNING_MODE: ${{ inputs.signing_mode || 'privileged' }}
@@ -48,87 +47,7 @@ env:
   DEPLOYMENT_TARGET: ${{ inputs.deployment_target || '16.0' }}
 
 jobs:
-  portable-preflight:
-    name: Portable preflight (Linux)
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.label.name == 'build-ios' &&
-       github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Test local service and composer before starting macOS
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash Tests/preflight.sh portable 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
-
-      - name: Update PR build diagnostics
-        if: always() && github.event_name == 'pull_request' && !cancelled()
-        uses: actions/github-script@v7
-        env:
-          BUILD_STATUS: ${{ job.status }}
-        with:
-          script: |
-            const fs = require('node:fs');
-            const path = require('node:path');
-            const marker = '<!-- contextport-ios-build -->';
-            const issue = { ...context.repo, issue_number: context.issue.number };
-            const comments = await github.paginate(github.rest.issues.listComments, issue);
-            const existing = comments.find(comment =>
-              comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker));
-            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            const logFile = path.join(process.env.RUNNER_TEMP, 'contextport-build.log');
-            let body = `${marker}\n**Portable preflight passed. macOS build pending.** [Follow this run](${run}).`;
-            if (process.env.BUILD_STATUS === 'failure') {
-              const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
-              const lines = log.split(/\r?\n/);
-              // Prioritize actual diagnostics, not giant compiler invocations or archive summaries.
-              // Preserve the first actionable error and nearby source/caret/note lines.
-              const clean = line => line.replace(/\x1b\[[0-9;]*m/g, '').trimEnd();
-              const primary = /(?:^|\s)(?:fatal error|error):\s|^Traceback \(most recent call last\):|^(?:\w+\.)*\w*(?:Error|Exception):|^ld:|^Undefined symbols|^clang: error:|no app bundle was found/i;
-              const secondary = /(?:^|\s)(?:fatal:|failed:|permission denied|command not found|no such file or directory)|\*\* ARCHIVE FAILED \*\*/i;
-              const selected = new Set();
-              const diagnostics = [];
-              const add = (line) => {
-                const value = clean(line);
-                if (!value.trim() || selected.has(value)) return;
-                selected.add(value);
-                diagnostics.push(value.length > 1000 ? value.slice(0, 1000) + ' … [line truncated]' : value);
-              };
-              for (let i = 0; i < lines.length; i++) {
-                const line = clean(lines[i]);
-                if (line.length > 2500 || !primary.test(line)) continue;
-                add(line);
-                for (let j = i + 1; j <= Math.min(i + 4, lines.length - 1); j++) {
-                  const next = clean(lines[j]);
-                  if (next.length <= 500 && /(?:note:|^\s*\d+\s*\||^\s*\||^\s*[\^~]|^\s*File ")/.test(next)) add(next);
-                }
-              }
-              for (const line of lines) {
-                if (line.length <= 1500 && secondary.test(clean(line))) add(line);
-              }
-              if (!diagnostics.length) {
-                for (const line of lines.filter(line => line.trim() && line.length <= 1000).slice(-20)) add(line);
-              }
-              const details = diagnostics.join('\n').slice(0, 9000);
-              body = `${marker}\n**iOS portable preflight failed. macOS build not started.** [Open the run](${run}).\n\n` +
-                (details.trim() ? details.split('\n').map(line => '    ' + line).join('\n') :
-                  'The portable preflight did not produce a diagnostic log. Check the failed step in the run.');
-            }
-            if (existing) {
-              await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
-            } else {
-              await github.rest.issues.createComment({ ...issue, body });
-            }
-
   build-ipa:
-    needs: portable-preflight
     name: Build ContextPort iOS IPA
     if: >-
       github.event_name == 'workflow_dispatch' ||
@@ -136,7 +55,7 @@ jobs:
        github.event.pull_request.head.repo.full_name == github.repository)
     concurrency:
       group: contextport-ios-ipa-${{ github.event.pull_request.head.ref || github.ref }}
-      cancel-in-progress: true
+      cancel-in-progress: false
     runs-on: macos-15-intel
     timeout-minutes: 30
 
@@ -150,11 +69,11 @@ jobs:
       - name: Record source commit
         run: echo "SOURCE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
-      - name: Run command bridge regression fixtures
+      - name: Run preflight checks
         shell: bash
         run: |
           set -euo pipefail
-          bash Tests/preflight.sh native 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+          bash Tests/preflight.sh all 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
 
       - name: Restore an IPA already built for this commit
         id: ipa_cache
@@ -380,78 +299,6 @@ jobs:
                 (details.trim() ? details.split('\n').map(line => '    ' + line).join('\n') :
                   'The build did not produce a compiler or packaging log. Check the failed step in the run.');
             }
-            if (existing) {
-              await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
-            } else {
-              await github.rest.issues.createComment({ ...issue, body });
-            }
-
-  # A runner that never starts cannot publish its in-job diagnostics.
-  report-unstarted-build:
-    name: Report missing build diagnostics
-    needs: [portable-preflight, build-ipa]
-    if: >-
-      always() && github.event_name == 'pull_request' &&
-      github.event.label.name == 'build-ios' &&
-      (needs.build-ipa.result == 'cancelled' || needs.build-ipa.result == 'failure' ||
-       needs.portable-preflight.result == 'failure')
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Update existing PR diagnostic if the build reporter could not run
-        uses: actions/github-script@v7
-        env:
-          PREFLIGHT_RESULT: ${{ needs.portable-preflight.result }}
-          BUILD_RESULT: ${{ needs.build-ipa.result }}
-        with:
-          script: |
-            const marker = '<!-- contextport-ios-build -->';
-            const issue = { ...context.repo, issue_number: context.issue.number };
-            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            const pull = await github.rest.pulls.get({ ...context.repo, pull_number: context.issue.number });
-            if (pull.data.head.sha !== context.payload.pull_request.head.sha) {
-              core.info('A newer source commit superseded this diagnostic.');
-              return;
-            }
-            const comments = await github.paginate(github.rest.issues.listComments, issue);
-            const existing = comments.find(comment =>
-              comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker));
-            if (existing) {
-              const previousRun = existing.body.match(/\/actions\/runs\/(\d+)/);
-              if (previousRun && (Number(previousRun[1]) > context.runId || (Number(previousRun[1]) === context.runId && !existing.body.includes('macOS build pending.')))) {
-                core.info('Current or newer build diagnostics are already present.');
-                return;
-              }
-            }
-            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
-              ...context.repo, run_id: context.runId, filter: 'latest'
-            });
-            const build = jobs.find(job => job.name === 'Build ContextPort iOS IPA');
-            const preflight = jobs.find(job => job.name === 'Portable preflight (Linux)');
-            const failed = [build, preflight].filter(Boolean).flatMap(job =>
-              (job.steps || []).filter(step => step.conclusion === 'failure' || step.conclusion === 'cancelled')
-                .map(step => job.name + ': ' + step.name + ' — ' + step.conclusion));
-            let annotations = [];
-            if (build) {
-              try {
-                annotations = await github.paginate(github.rest.checks.listAnnotations, {
-                  ...context.repo, check_run_id: build.id
-                });
-              } catch (error) {
-                core.warning('Could not retrieve runner annotations: ' + error.message);
-              }
-            }
-            const details = [
-              ...annotations.filter(item => item.annotation_level === 'failure').map(item => item.message),
-              'Portable preflight: ' + process.env.PREFLIGHT_RESULT,
-              'macOS build: ' + process.env.BUILD_RESULT,
-              build && (!build.steps || !build.steps.length)
-                ? 'No macOS job steps were recorded; no compiler or packaging diagnostic is available.'
-                : 'The in-job diagnostic reporter did not publish a result for this run.',
-              ...failed
-            ].join('\n');
-            const body = marker + '\n**iOS build did not complete.** [Open the run](' + run + ').\n\n' +
-              details.split('\n').map(line => '    ' + line).join('\n');
             if (existing) {
               await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
             } else {
