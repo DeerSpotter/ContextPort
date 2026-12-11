@@ -47,9 +47,7 @@ final class PerformanceCounters: @unchecked Sendable {
         guard milliseconds.isFinite, milliseconds >= 0 else { return }
         lock.lock(); defer { lock.unlock() }
         guard collecting else { return }
-        var metric = metrics[name] ?? Metric()
-        metric.add(milliseconds, failed: failed, bytes: bytes, slow: slow)
-        metrics[name] = metric
+        metrics[name, default: Metric()].add(milliseconds, failed: failed, bytes: bytes, slow: slow)
     }
     func report() -> [String: Any] {
         lock.lock(); defer { lock.unlock() }
@@ -76,8 +74,19 @@ final class PerformanceProfiler: NSObject {
     private var peakFootprint: UInt64 = 0
     private var sampleCount = 0
     private var capturing = false
+    private var samplingID = UUID()
 
-    func start() {
+    func beginSampling() -> UUID {
+        samplingID = UUID()
+        start()
+        return samplingID
+    }
+    func endSampling(_ id: UUID) {
+        guard id == samplingID else { return }
+        stop()
+    }
+
+    private func start() {
         guard !capturing else { return }
         capturing = true
         previousFrame = nil; previousCPU = nil; previousSampleTime = nil
@@ -88,7 +97,7 @@ final class PerformanceProfiler: NSObject {
         link = display
         sampleProcess()
     }
-    func stop() {
+    private func stop() {
         link?.invalidate(); link = nil
         capturing = false
         previousFrame = nil; previousCPU = nil; previousSampleTime = nil
