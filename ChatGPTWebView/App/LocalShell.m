@@ -15,7 +15,7 @@ static NSDictionary *CPShellError(NSString *stage, int code) {
 }
 
 // No persona override, privileged helper or network endpoint. sudo is a distinct OS-authenticated path.
-// mode: 0 = ordinary command; 1 = sudo validation only; 2 = already authenticated sudo command.
+// mode: 0 = ordinary command; 1 = sudo validation only; 2 = already authenticated sudo command; 3 = invalidate sudo validation cache.
 static NSDictionary<NSString *, id> *CPRunShell(NSString *command, NSString *directory, NSString *interpreter, NSString *runtime, int mode, NSString *password) {
     BOOL fish = [interpreter isEqualToString:@"fish"];
     NSArray<NSString *> *paths;
@@ -103,8 +103,9 @@ static NSDictionary<NSString *, id> *CPRunShell(NSString *command, NSString *dir
             char *shell = (char *)path.fileSystemRepresentation;
             char *args[] = {shell, "-c", (char *)script.UTF8String, NULL};
             char *validateArgs[] = {shell, "-S", "-v", NULL};
+            char *invalidateArgs[] = {shell, "-k", NULL};
             char *sudoArgs[] = {shell, "-n", "-u", "root", "--", "/var/jb/usr/bin/zsh", "-f", "-c", (char *)script.UTF8String, "contextport", (char *)directory.UTF8String, NULL};
-            rc = posix_spawn(&pid, shell, &actions, &attr, mode == 1 ? validateArgs : mode == 2 ? sudoArgs : args, env);
+            rc = posix_spawn(&pid, shell, &actions, &attr, mode == 1 ? validateArgs : mode == 2 ? sudoArgs : mode == 3 ? invalidateArgs : args, env);
             if (!rc) { selected = path; break; }
             [failures addObject:[NSString stringWithFormat:@"posix_spawn %@: %s (errno %d)",path,strerror(rc),rc]];
             if (rc != ENOENT && rc != EACCES && rc != EPERM && rc != ENOTDIR) break;
@@ -174,7 +175,10 @@ static NSDictionary<NSString *, id> *CPRunShell(NSString *command, NSString *dir
     if (readError || waitError) report[@"error"] = [NSString stringWithFormat:@"Output/wait error: %s (errno %d)", strerror(readError ?: waitError), readError ?: waitError];
     if (terminationError) report[@"termination_error"] = [NSString stringWithFormat:@"Signal failed: %s (errno %d)", strerror(terminationError), terminationError];
     if (!exited && !waitError) { report[@"execution_uncertain"] = @YES; report[@"error"] = @"Process exit unconfirmed; do not retry automatically."; }
-    if (mode == 1) report[@"authentication_output_private"] = @YES;
+    if (mode == 1) {
+        report[@"authentication_output_private"] = @YES;
+        if (!report[@"error"] && (!exited || !WIFEXITED(status) || WEXITSTATUS(status) != 0)) report[@"error"] = @"OS sudo validation did not succeed; the approved command was not started.";
+    }
     if (mode == 2) report[@"requested_identity"] = @"root";
     return report;
 }
@@ -189,4 +193,8 @@ NSDictionary<NSString *, id> *CPSudoValidate(NSString *password) {
 
 NSDictionary<NSString *, id> *CPSudoRunReviewed(NSString *command, NSString *directory) {
     return CPRunShell(command, directory, @"sudo-zsh", @"", 2, nil);
+}
+
+NSDictionary<NSString *, id> *CPSudoInvalidate(void) {
+    return CPRunShell(@"invalidate", @"/", @"sudo-invalidate", @"", 3, nil);
 }
