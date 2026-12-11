@@ -533,7 +533,7 @@ enum ChatHealth {
             } else if !canPresent() {
                 WatcherActivity.shared.clear(profile: profile)
                 previousStreaming = "unknown"
-                monitorStatus("Native panel open. Automatic scan will resume when you return to chat.")
+                monitorStatus(WatcherScrollPause.shared.permits(web) ? "Native panel open. Automatic scan will resume when you return to chat." : WatcherScrollPause.shared.status)
             } else if web.window == nil {
                 WatcherActivity.shared.clear(profile: profile)
                 previousStreaming = "unknown"
@@ -892,10 +892,11 @@ enum ChatHealth {
             // Keep this one in-flight operation alive; never replay a claimed operation.
             func waitForPresentation() async throws -> Bool {
                 if !canPresent() {
-                    status("Paused for native panel. Return to chat to continue.")
-                    monitorStatus("Paused for native panel. Return to chat to continue.")
-                    onProgress?("Paused for native panel. Return to chat to continue.")
-                    trace("presentation_paused", "Waiting for the authorized chat to become visible.")
+                    let reason = WatcherScrollPause.shared.permits(web) ? "Paused for native panel. Return to chat to continue." : "Paused while scrolling; waiting for idle countdown."
+                    status(reason)
+                    monitorStatus(reason)
+                    onProgress?(reason)
+                    trace("presentation_paused", reason)
                 }
                 while !canPresent() && stillAllowed() {
                     try await Task.sleep(nanoseconds: 250_000_000)
