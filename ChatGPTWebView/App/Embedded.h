@@ -22,6 +22,10 @@ NSDictionary<NSString *, id> * _Nonnull CPProcessSnapshot(void);
 // Locally approved terminal commands; normal app identity, not the protected helper.
 NSDictionary<NSString *, id> * _Nonnull CPLocalShell(NSString * _Nonnull command, NSString * _Nonnull directory, NSString * _Nonnull interpreter, NSString * _Nonnull runtime);
 
+// OS-authenticated sudo, used only by the locally reviewed native command bridge.
+NSDictionary<NSString *, id> * _Nonnull CPSudoValidate(NSString * _Nonnull password);
+NSDictionary<NSString *, id> * _Nonnull CPSudoRunReviewed(NSString * _Nonnull command, NSString * _Nonnull directory);
+
 // User-started local Fish PTY; no remote endpoint or elevated helper.
 NSDictionary<NSString *, id> * _Nonnull CPStartFishTerminal(NSString * _Nonnull root, NSString * _Nonnull home, int cols, int rows);
 // User-started local ZSH PTY, with ordinary app identity and manual authentication.
