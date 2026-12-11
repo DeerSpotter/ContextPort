@@ -10,6 +10,7 @@ struct ServerToolSections: View {
             NavigationLink("Storage Analyzer") { NativeStorageAnalyzerView() }
             NavigationLink("Process Explorer") { NativeProcessExplorerView() }
             NavigationLink("Terminal") { NativeFishTerminalView() }
+            NavigationLink("Sudo Credentials") { SudoCredentialView() }
             NavigationLink("Browse device filesystem") { DeviceDirectory(url: URL(fileURLWithPath: "/", isDirectory: true)) }
             NavigationLink("Cloud Watches") { CloudWatchView() }
             NavigationLink("Folder permissions and MCP settings") { DeviceMCPView() }
