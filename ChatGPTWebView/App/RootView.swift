@@ -60,6 +60,7 @@ struct RootView: View {
     @AppStorage("device.nativeFileGrant") private var sharedGrant = Data()
     @AppStorage("device.healthThread") private var sharedThread = ""
     @AppStorage("device.autoStart") private var autoStart = true
+    @AppStorage(PerformanceProfiler.enabledKey) private var performanceProfilerEnabled = true
     @State private var deviceRequest: ChatDeviceRequest?
     @State private var isShowingSettings = false
     @State private var isShowingDevicePanel = false
@@ -219,6 +220,17 @@ struct RootView: View {
         .onAppear { AgentOrchestrator.shared.attach(profiles: profileManager, providers: providerManager) }
         .onChange(of: DeviceMCPLauncher.scope(sharedGrant, thread: sharedThread)) { _ in
             Task { await CompanionSession.shared.updateShare() }
+        }
+        .task(id: performanceProfilerEnabled && companionPhase == .active) {
+            guard performanceProfilerEnabled && companionPhase == .active else { return }
+            let profiler = PerformanceProfiler.shared
+            let session = profiler.beginSampling()
+            defer { profiler.endSampling(session) }
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+                guard !Task.isCancelled else { return }
+                profiler.sampleProcess()
+            }
         }
         .task(id: autoStart && companionPhase == .active) {
             if autoStart && companionPhase == .active {
