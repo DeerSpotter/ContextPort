@@ -1112,13 +1112,30 @@ enum ChatHealth {
                             if !auth.1 {
                                 result = auth
                             } else {
-                                guard stillAllowed(), AIFilePermissions.allowsReviewedSudo(), try await waitForPresentation(),
-                                      stillAllowed(), AIFilePermissions.allowsReviewedSudo() else {
-                                    throw NativeFileError("Authorization changed after sudo validation; command not executed.")
+                                var blocked: String?
+                                do {
+                                    if !stillAllowed() || !AIFilePermissions.allowsReviewedSudo() {
+                                        blocked = "Authorization changed after sudo validation; command not executed."
+                                    } else if !(try await waitForPresentation()) {
+                                        blocked = "Presentation interrupted after sudo validation; command not executed."
+                                    } else if !stillAllowed() || !AIFilePermissions.allowsReviewedSudo() {
+                                        blocked = "Authorization changed after sudo validation; command not executed."
+                                    }
+                                } catch {
+                                    blocked = "Command not executed: " + error.localizedDescription
                                 }
-                                status("Running individually approved sudo command.")
+                                let reason = blocked
+                                status(reason ?? "Running individually approved sudo command.")
                                 result = try await Task.detached { () throws -> (Data, Bool) in
-                                    let value = CPSudoRunReviewed(command, directory)
+                                    var value: [String: Any]
+                                    if let reason { value = ["error": reason, "command_started": false] }
+                                    else { value = CPSudoRunReviewed(command, directory) }
+                                    let cleanup = CPSudoInvalidate()
+                                    value["sudo_cache_invalidation"] = cleanup
+                                    let cleaned = cleanup["error"] == nil && (cleanup["exit_code"] as? Int) == 0 && (cleanup["timed_out"] as? Bool) != true
+                                    if !cleaned && value["error"] == nil {
+                                        value["error"] = "Sudo cache invalidation failed; the approved command may have executed. Do not replay."
+                                    }
                                     let success = value["error"] == nil && (value["exit_code"] as? Int) == 0 && (value["timed_out"] as? Bool) != true
                                     return (try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), success)
                                 }.value
