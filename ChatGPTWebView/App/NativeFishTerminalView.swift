@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class NativeFishSession: NSObject, ObservableObject, TerminalViewDelegate {
     @Published private(set) var running = false
-    @Published private(set) var status = "Start Fish when ready."
+    @Published private(set) var status = "Select a shell and start when ready."
     let terminal = TerminalView(frame: CGRect(x: 0, y: 0, width: 340, height: 480), font: .monospacedSystemFont(ofSize: 13, weight: .regular))
     private var fd: Int32 = -1
     private var pid: pid_t = -1
@@ -22,14 +22,22 @@ final class NativeFishSession: NSObject, ObservableObject, TerminalViewDelegate 
         super.init()
         terminal.terminalDelegate = self
     }
-    func start() {
+    private var shellName = "Fish"
+    func start(zsh: Bool = false) {
         guard !running else { return }
         do {
-            let root = try NativeFishRuntime.verifiedLocation()
-            let home = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
-                                                   appropriateFor: nil, create: true)
             let geometry = terminal.getTerminal()
-            let result = CPStartFishTerminal(root.path, home.path, Int32(clamping: geometry.cols), Int32(clamping: geometry.rows))
+            let cols = Int32(clamping: geometry.cols), rows = Int32(clamping: geometry.rows)
+            let result: [String: Any]
+            shellName = zsh ? "ZSH" : "Fish"
+            if zsh {
+                result = CPStartRootlessZshTerminal(cols, rows)
+            } else {
+                let root = try NativeFishRuntime.verifiedLocation()
+                let home = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
+                                                       appropriateFor: nil, create: true)
+                result = CPStartFishTerminal(root.path, home.path, cols, rows)
+            }
             if let error = result["error"] as? String { throw NativeFileError(error) }
             guard let descriptor = result["fd"] as? NSNumber, let child = result["pid"] as? NSNumber else {
                 throw NativeFileError("Native PTY returned no process descriptor.")
@@ -37,8 +45,8 @@ final class NativeFishSession: NSObject, ObservableObject, TerminalViewDelegate 
             fd = descriptor.int32Value
             pid = child.int32Value
             running = true
-            status = "Fish started (PID \(pid)); normal app permissions."
-            terminal.feed(text: "\r\n[ContextPort: Fish 3.5.1 session started]\r\n")
+            status = "\(shellName) launcher started (PID \(pid)); shell readiness not yet verified."
+            terminal.feed(text: "\r\n[ContextPort: \(shellName) launcher started; wait for shell prompt]\r\n")
             let readSource = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
             readSource.setEventHandler { [weak self] in self?.drain() }
             let owned = fd
@@ -93,7 +101,7 @@ final class NativeFishSession: NSObject, ObservableObject, TerminalViewDelegate 
         let detail: String
         if result == pid {
             let signal = state & 0x7f
-            detail = signal == 0 ? "Fish exited with status \((state >> 8) & 0xff)." : "Fish terminated by signal \(signal)."
+            detail = signal == 0 ? "\(shellName) exited with status \((state >> 8) & 0xff)." : "\(shellName) terminated by signal \(signal)."
         } else {
             detail = "waitpid failed: " + String(cString: strerror(errno))
         }
@@ -113,7 +121,7 @@ final class NativeFishSession: NSObject, ObservableObject, TerminalViewDelegate 
         guard running, pid > 0, stopDeadline == nil else { return }
         if Darwin.kill(pid, SIGTERM) != 0 && errno != ESRCH {
             status = "Stop failed: " + String(cString: strerror(errno))
-        } else { status = "Stopping Fish…" }
+        } else { status = "Stopping \(shellName)…" }
         stopDeadline = Date().addingTimeInterval(2)
     }
     private func flushInput() {
@@ -163,6 +171,8 @@ final class NativeFishSession: NSObject, ObservableObject, TerminalViewDelegate 
 struct NativeFishTerminalView: View {
     @StateObject private var session = NativeFishSession()
     @AppStorage("device.localTerminal") private var enabled = false
+    @State private var zsh = false
+    @State private var confirmStart = false
     @State private var importing = false
     @State private var busy = false
     @State private var installed = false
@@ -171,18 +181,22 @@ struct NativeFishTerminalView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Toggle("Enable local terminal", isOn: $enabled).disabled(session.running || busy)
+            Picker("Shell", selection: $zsh) {
+                Text("Bundled Fish").tag(false)
+                Text("Device ZSH").tag(true)
+            }.pickerStyle(.segmented).disabled(session.running || busy || confirmStart)
             HStack {
                 Button(installed ? "Fish 3.5.1 ready" : "Import Filza IPA") { importing = true }
                     .disabled(busy || session.running || installed)
                 Spacer()
                 if busy { ProgressView() }
-                Button(session.running ? "Stop" : "Start Fish") {
-                    if session.running { session.stop() } else { session.start() }
+                Button(session.running ? "Stop" : (zsh ? "Start ZSH" : "Start Fish")) {
+                    if session.running { session.stop() } else { confirmStart = true }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!enabled || !installed || busy)
+                .disabled(!session.running && (!enabled || (!zsh && !installed) || busy))
             }
-            Text(runtimeSource + " · UID " + String(geteuid()) + " · GID " + String(getegid()))
+            Text((zsh ? "/var/jb/usr/bin/zsh" : runtimeSource) + " · App UID " + String(geteuid()) + " · GID " + String(getegid()))
                 .font(.caption).textSelection(.enabled)
             Text(importStatus.isEmpty ? session.status : importStatus)
                 .font(.caption).textSelection(.enabled)
@@ -199,12 +213,22 @@ struct NativeFishTerminalView: View {
                 NavigationLink("Command runner & Python") { DeviceTerminalView() }
                     .disabled(session.running)
             }.font(.footnote)
+            if zsh {
+                Text("After a shell prompt appears, enter sudo su yourself and authenticate in the terminal. Run id to verify your identity; exit returns to the previous shell. The app UID above is not the shell UID.")
+                    .font(.caption2)
+            }
             Text("Local interactive shell; output stays on this device. iOS may deny PTY or executable launch. No root access is implied.")
                 .font(.caption2).foregroundStyle(.secondary)
         }
         .padding()
         .navigationTitle("Native Terminal")
         .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Start a local interactive shell?", isPresented: $confirmStart, titleVisibility: .visible) {
+            Button("Start") { if enabled && !session.running { session.start(zsh: zsh) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Commands run locally with the permissions allowed by iOS. Authentication is handled by the shell and sudo, not the chat.")
+        }
         .onAppear { refreshRuntime() }
         .onDisappear { session.stop() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { result in
