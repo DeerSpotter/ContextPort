@@ -25,6 +25,7 @@ NSDictionary<NSString *, id> * _Nonnull CPLocalShell(NSString * _Nonnull command
 // OS-authenticated sudo, used only by the locally reviewed native command bridge.
 NSDictionary<NSString *, id> * _Nonnull CPSudoValidate(NSString * _Nonnull password);
 NSDictionary<NSString *, id> * _Nonnull CPSudoRunReviewed(NSString * _Nonnull command, NSString * _Nonnull directory);
+NSDictionary<NSString *, id> * _Nonnull CPSudoInvalidate(void);
 
 // User-started local Fish PTY; no remote endpoint or elevated helper.
 NSDictionary<NSString *, id> * _Nonnull CPStartFishTerminal(NSString * _Nonnull root, NSString * _Nonnull home, int cols, int rows);
