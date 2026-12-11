@@ -99,6 +99,9 @@ final class ChatGPTWebViewStore: ObservableObject {
         }
         #endif
 
+        if provider.id == .chatGPT {
+            WatcherScrollPause.shared.install(on: configuration.userContentController)
+        }
         if isPersistentProfile {
             configuration.userContentController.add(
                 coordinator,
