@@ -2,7 +2,7 @@ import Foundation
 import Security
 import SwiftUI
 
-// Local-only credential vault. No MCP, WebView, extension or shell-runner API.
+// Local-only credential vault. Only the reviewed native sudo validation path can use it.
 private enum SudoCredentialVault {
     private static let service = "com.deerspotter.ContextPort.sudo.v1"
     private static let account = "local-sudo"
@@ -71,6 +71,17 @@ private enum SudoCredentialVault {
     }
 }
 
+// Returns validation status only; the password never crosses into the chat bridge.
+enum ReviewedSudoAuthentication {
+    static func validate() throws -> (Data, Bool) {
+        let password = try SudoCredentialVault.read()
+        let result = CPSudoValidate(password)
+        let success = result["error"] == nil && (result["exit_code"] as? Int) == 0 &&
+            (result["timed_out"] as? Bool) != true
+        return (try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]), success)
+    }
+}
+
 struct SudoCredentialView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var password = ""
@@ -108,7 +119,7 @@ struct SudoCredentialView: View {
                     .font(.caption)
             }
             Section("Execution and security") {
-                Text("This stores a password for manual use only. It does not enable sudo, change sudoers, elevate the app, or supply credentials to chat commands. Jailbroken devices have a weaker security boundary; only use trusted extensions and packages.")
+                Text("Optional reviewed sudo commands use this password only for local OS authentication after exact-command approval. A device-passcode prompt is required. The password is never returned to chat or passed to the command itself. This does not change sudoers or bypass iOS launch permissions. Jailbroken devices have a weaker security boundary; only use trusted extensions and packages.")
                     .font(.caption)
                 if busy { ProgressView() }
                 if !status.isEmpty { Text(verbatim: status).font(.footnote) }
