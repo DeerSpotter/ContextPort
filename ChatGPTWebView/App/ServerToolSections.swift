@@ -7,6 +7,7 @@ struct ServerToolSections: View {
         Section("Orchestration & permissions") {
             NavigationLink("Agent Orchestrator") { AgentOrchestrationView() }
             NavigationLink("Device Permissions") { DevicePermissions() }
+            NavigationLink("Performance Profiler") { PerformanceProfilerView() }
             NavigationLink("Storage Analyzer") { NativeStorageAnalyzerView() }
             NavigationLink("Process Explorer") { NativeProcessExplorerView() }
             NavigationLink("Terminal") { NativeFishTerminalView() }
