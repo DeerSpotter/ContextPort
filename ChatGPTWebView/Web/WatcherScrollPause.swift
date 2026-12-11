@@ -7,7 +7,7 @@ import WebKit
 @MainActor
 final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandler {
     static let shared = WatcherScrollPause()
-    static let defaultsKey = "device.watcherScrollIdleSeconds"
+    nonisolated static let defaultsKey = "device.watcherScrollIdleSeconds"
     private static let handler = "contextPortWatcherScrollActivity"
     @Published private(set) var remainingSeconds = 0
     @Published private(set) var scrolling = false
@@ -39,6 +39,10 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
 
     func deactivate(_ web: WKWebView) {
         guard activeWeb === web else { return }
+        clearActive()
+    }
+
+    func clearActive() {
         reset()
         activeWeb = nil
     }
@@ -82,7 +86,7 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
         guard let lastActivity, Self.delay > 0 else { reset(); return }
         let elapsed = max(0, ProcessInfo.processInfo.systemUptime - lastActivity)
         let moving = elapsed < 0.25
-        let remaining = max(0, Int(ceil(Double(Self.delay) - elapsed)))
+        let remaining = max(0, Int(ceil(Double(Self.delay) - max(0, elapsed - 0.25))))
         if scrolling != moving { scrolling = moving }
         if remainingSeconds != remaining { remainingSeconds = remaining }
     }
