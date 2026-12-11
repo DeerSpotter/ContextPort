@@ -53,6 +53,7 @@ struct RootView: View {
     @Environment(\.openURL) private var openURL
     @AppStorage("developerModeEnabled") private var developerModeEnabled = false
     @StateObject private var chatActions = ChatActionBridge()
+    @ObservedObject private var scrollPause = WatcherScrollPause.shared
     @State private var selectedTab: AppTab = .assistant
     @State private var isShowingProfiles = false
     @Environment(\.scenePhase) private var companionPhase
@@ -208,7 +209,7 @@ struct RootView: View {
                 .zIndex(5)
             }
             ApprovalPopupHost(
-                active: companionPhase == .active && selectedTab == .assistant &&
+                active: !scrollPause.isPaused && companionPhase == .active && selectedTab == .assistant &&
                     !isShowingSettings && !isShowingWorkspace && !isShowingDevicePanel &&
                     !isShowingProfiles && deviceRequest == nil && providerManager.activeProviderID == .chatGPT,
                 conversation: sharedThread
@@ -717,6 +718,8 @@ private struct SettingsView: View {
                 } footer: {
                     Text("Access First lets already rendered chat content become scrollable while ChatGPT continues loading. Changes save automatically. For a clean comparison, fully close ContextPort from the app switcher and reopen the same Work chat.")
                 }
+
+                Section("Command Watcher") { WatcherScrollPauseControls() }
 
                 ExperimentalChatOptimizationSettingsView()
 
