@@ -24,4 +24,6 @@ NSDictionary<NSString *, id> * _Nonnull CPLocalShell(NSString * _Nonnull command
 
 // User-started local Fish PTY; no remote endpoint or elevated helper.
 NSDictionary<NSString *, id> * _Nonnull CPStartFishTerminal(NSString * _Nonnull root, NSString * _Nonnull home, int cols, int rows);
+// User-started local ZSH PTY, with ordinary app identity and manual authentication.
+NSDictionary<NSString *, id> * _Nonnull CPStartRootlessZshTerminal(int cols, int rows);
 int CPResizeFishTerminal(int fd, int cols, int rows);
