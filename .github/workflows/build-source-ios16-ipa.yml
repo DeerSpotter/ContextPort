@@ -9,7 +9,7 @@ on:
         description: Hosted macOS runner image for native iOS compilation
         required: true
         type: choice
-        default: macos-15
+        default: macos-26
         options:
           - macos-15-intel
           - macos-15
@@ -144,13 +144,12 @@ jobs:
       (github.event.label.name == 'build-ios' &&
        github.event.pull_request.head.repo.full_name == github.repository)
     concurrency:
-      # Keep the same concurrency group so a replacement supersedes the
-      # queued ARM-host build instead of creating duplicate native builds.
-      group: contextport-ios-ipa-macos15-v2-${{ github.event.pull_request.head.ref || github.ref }}
+      # Requests on another image can start while the original pool is busy.
+      group: contextport-ios-ipa-${{ inputs.macos_runner || 'macos-26' }}-${{ github.event.pull_request.head.ref || github.ref }}
       cancel-in-progress: true
     # Use the ARM pool for PR builds.
     # Manual runs may choose another supported hosted image.
-    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
+    runs-on: ${{ inputs.macos_runner || 'macos-26' }}
     timeout-minutes: 30
 
     steps:
@@ -328,7 +327,7 @@ jobs:
           {
             echo "## ContextPort iOS IPA"
             echo
-            echo "- Runner: ${{ inputs.macos_runner || 'macos-15' }} (${{ runner.arch }})"
+            echo "- Runner: ${{ inputs.macos_runner || 'macos-26' }} (${{ runner.arch }})"
             echo "- Configuration: \`$BUILD_CONFIGURATION\`"
             echo "- Minimum iOS version: \`$DEPLOYMENT_TARGET\`"
             echo "- Commit: \`$SOURCE_SHA\`"
