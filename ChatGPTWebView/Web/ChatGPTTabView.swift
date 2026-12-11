@@ -22,6 +22,7 @@ struct AIChatTabView: View {
     @State private var watcherReportScope = ""
     @State private var watcherReportToken = UUID()
     @StateObject private var commandPresentation = ChatPresentationGate()
+    @ObservedObject private var scrollPause = WatcherScrollPause.shared
     @ObservedObject private var fileReview = PendingWriteReview.shared
     @ObservedObject private var customReview = CustomToolRegistry.shared
     private var canPresentCommand: Bool { scenePhase == .active && isChatActive && !devicePanel }
@@ -74,11 +75,13 @@ struct AIChatTabView: View {
                 }
                 let gate = commandPresentation
                 gate.visible = canPresentCommand
-                await ChatHealth.monitor(webViewStore.webView, activeSessionID, canPresent: { gate.visible })
+                let web = webViewStore.webView
+                await ChatHealth.monitor(web, activeSessionID, canPresent: { gate.visible && WatcherScrollPause.shared.permits(web) })
             }
             .ignoresSafeArea(.container, edges: .bottom)
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .onAppear {
+                if provider.id == .chatGPT { scrollPause.activate(webViewStore.webView) }
                 commandPresentation.visible = canPresentCommand
                 lastProviderID = provider.id
                 lastProfileID = activeProfile.id
@@ -88,6 +91,8 @@ struct AIChatTabView: View {
                 syncRibbonReadiness()
             }
             .onChange(of: activeSessionID) { _ in
+                if provider.id == .chatGPT { scrollPause.activate(webViewStore.webView) }
+                else { scrollPause.clearActive() }
                 resetWatcherReport()
                 manualScanTask?.cancel()
                 ChatHealth.clearActiveConversation()
@@ -111,6 +116,7 @@ struct AIChatTabView: View {
                 commandPresentation.visible = visible
             }
             .onDisappear {
+                scrollPause.deactivate(webViewStore.webView)
                 commandPresentation.visible = false
                 resetWatcherReport()
                 manualScanTask?.cancel()
@@ -179,7 +185,7 @@ struct AIChatTabView: View {
             // Approval controls are outside the watcher overlay and keep
             // their existing visible presentation and execution gate.
             .safeAreaInset(edge: .top, spacing: 0) {
-                if canPresentCommand && automaticCompanion && automaticRequests && provider.id == .chatGPT &&
+                if canPresentCommand && !scrollPause.isPaused && automaticCompanion && automaticRequests && provider.id == .chatGPT &&
                    ChatHealth.thread(webViewStore.webView, activeSessionID) == healthThread && !healthThread.isEmpty {
                     if fileReview.expectedTicket != nil && fileReview.expectedConversation == healthThread && fileReview.outcome == nil {
                         PendingWriteControls(inline: true)
@@ -418,6 +424,10 @@ struct AIChatTabView: View {
     private var serverNavigation: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Server tools").font(.headline)
+            serverLink("Watcher Settings", symbol: "timer") {
+                Form { Section("Scroll protection") { WatcherScrollPauseControls() } }
+                    .navigationTitle("Watcher Settings")
+            }
             serverLink("Connection & Diagnostics", symbol: "stethoscope") {
                 serverDiagnostics
             }
