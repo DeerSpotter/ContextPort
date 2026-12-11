@@ -445,11 +445,15 @@ enum ChatHealth {
     // suspension. The late callback is ignored, not cancelled or executed again.
     static func boundedRead(_ web: WKWebView, script: String, arguments: [String: Any],
                             world: WKContentWorld = .defaultClient, seconds: Double = 8) async throws -> Any {
-        try await withCheckedThrowingContinuation { continuation in
+        let began = PerformanceCounters.now()
+        return try await withCheckedThrowingContinuation { continuation in
             var finished = false
             func finish(_ result: Result<Any, Error>) {
                 guard !finished else { return }
                 finished = true
+                let failed: Bool
+                if case .failure = result { failed = true } else { failed = false }
+                PerformanceCounters.record("webview_bounded_read", since: began, failed: failed)
                 continuation.resume(with: result)
             }
             web.callAsyncJavaScript(script, arguments: arguments, in: nil, in: world) { result in finish(result) }
@@ -471,6 +475,9 @@ enum ChatHealth {
         let turnID: String
         // Optional for compatibility with older read-only probe fixtures.
         var streaming: Bool? = nil
+        var snapshotCount: Int? = nil
+        var snapshotTotalMs: Double? = nil
+        var snapshotMaxMs: Double? = nil
         var signature: String { turnID + "|" + message }
     }
 
@@ -478,11 +485,15 @@ enum ChatHealth {
     private static func observeCommand(_ web: WKWebView, path: String, previous: String,
                                        waitMilliseconds: Int, watcherStreaming: String = "disabled") async throws -> DOMCommandProbe {
         let rules = try ProviderRuleStore.load().active
+        let began = PerformanceCounters.now()
         let raw: Any = try await withCheckedThrowingContinuation { continuation in
             var finished = false
             func finish(_ result: Result<Any, Error>) {
                 guard !finished else { return }
                 finished = true
+                let failed: Bool
+                if case .failure = result { failed = true } else { failed = false }
+                PerformanceCounters.record("command_observer_wait_including_idle", since: began, failed: failed)
                 continuation.resume(with: result)
             }
             web.callAsyncJavaScript(observeProbe, arguments: [
@@ -494,7 +505,11 @@ enum ChatHealth {
             }
         }
         guard let json = raw as? String else { throw NativeFileError("Rendered chat observer returned no result.") }
-        return try JSONDecoder().decode(DOMCommandProbe.self, from: Data(json.utf8))
+        let decoded = try JSONDecoder().decode(DOMCommandProbe.self, from: Data(json.utf8))
+        if let count = decoded.snapshotCount, count > 0, let total = decoded.snapshotTotalMs, let max = decoded.snapshotMaxMs {
+            PerformanceCounters.shared.recordDOMBatch(count: count, total: total, max: max)
+        }
+        return decoded
     }
 
     private static func readCommand(_ web: WKWebView, path: String) async throws -> DOMCommandProbe {
@@ -928,6 +943,7 @@ enum ChatHealth {
                 }
             }
             try ledger.advance(requestKey, to: .running)
+            let executionBegan = PerformanceCounters.now()
             trace("execution_started", "authorized=\(authorized); operation=\(request.operation)")
             status("Running latest command: " + request.operation)
             monitorStatus("Running latest command: " + request.operation)
@@ -973,6 +989,9 @@ enum ChatHealth {
                 diagnostics["ai_file_tools"] = authorized ? AIFilePermissions.operations.filter { AIFilePermissions.allows($0) } : []
                 diagnostics["ai_custom_tools"] = authorized ? AIFilePermissions.customOperations.filter { AIFilePermissions.allows($0) } : []
                 diagnostics["ai_ui_tools"] = authorized ? AIFilePermissions.inspectionOperations.filter { AIFilePermissions.allows($0) } : []
+                if authorized && AIFilePermissions.allows("inspect_ui") {
+                    diagnostics["performance_profile"] = PerformanceProfiler.shared.report()
+                }
                 diagnostics["ai_cloud_tools"] = authorized ? AIFilePermissions.cloudOperations.filter { AIFilePermissions.allows($0) } : []
                 diagnostics["ai_agent_tools"] = authorized ? AIFilePermissions.agentOperations.filter { AIFilePermissions.allows($0) } : []
                 diagnostics["ai_approval_tools"] = authorized ? AIFilePermissions.approvalOperations.filter { AIFilePermissions.allows($0) } : []
@@ -1335,6 +1354,7 @@ enum ChatHealth {
             }
             report = resultReport(request, passed: passed, data: data)
             try ledger.complete(requestKey, report: report, succeeded: passed)
+            PerformanceCounters.record("command_claim_to_result_including_approval", since: executionBegan, failed: !passed)
             trace("execution_finished", "success=\(passed); result_bytes=\(data.count); retained=true")
             status("Command completed; result retained for delivery.")
             monitorStatus("Command completed; result retained for delivery.")
@@ -1964,18 +1984,26 @@ enum ChatHealth {
     return await new Promise(resolve => {
       let closed = false, stabilityTimer = null, debounceTimer = null, timeout = null;
       let candidate = '', observer = null;
+      let snapshotCount = 0, snapshotTotalMs = 0, snapshotMaxMs = 0;
+      function measuredSnapshot() {
+        const start = performance.now();
+        const value = snapshot();
+        const elapsed = Math.max(0, performance.now() - start);
+        snapshotCount++; snapshotTotalMs += elapsed; snapshotMaxMs = Math.max(snapshotMaxMs, elapsed);
+        return value;
+      }
       const finish = value => {
         if (closed) return;
         closed = true;
         observer?.disconnect();
         clearTimeout(stabilityTimer); clearTimeout(debounceTimer); clearTimeout(timeout);
         document.removeEventListener('visibilitychange', schedule);
-        resolve(JSON.stringify(value));
+        resolve(JSON.stringify({...value, snapshotCount, snapshotTotalMs, snapshotMaxMs}));
       };
       const signature = value => value.turnID + '|' + value.message;
       function inspect() {
         if (closed) return;
-        const value = snapshot(), key = signature(value);
+        const value = measuredSnapshot(), key = signature(value);
         if (!value.message || key === previous) {
           candidate = ''; clearTimeout(stabilityTimer); stabilityTimer = null;
           if (value.reason === 'Conversation URL changed' || value.reason === 'Web document not visible') finish(value);
@@ -1992,7 +2020,7 @@ enum ChatHealth {
         candidate = key;
         stabilityTimer = setTimeout(() => {
           stabilityTimer = null;
-          const latest = snapshot();
+          const latest = measuredSnapshot();
           if (latest.message && signature(latest) === candidate) finish(latest);
           else { candidate = ''; inspect(); }
         }, 1000);
@@ -2006,7 +2034,7 @@ enum ChatHealth {
         attributes:true,attributeFilter:['aria-hidden','aria-label','inert','hidden','data-testid','data-message-author-role','data-message-id','data-turn-id','data-is-streaming','data-turn-key','data-markdown-text-style','data-user-message-bubble','data-turn-response','data-local-conversation-final-assistant','data-turn-finishing','data-virtualized-turn','data-d-streaming-reveal',...markerAttributes]});
       document.addEventListener('visibilitychange', schedule);
       timeout = setTimeout(() => {
-        const value = snapshot();
+        const value = measuredSnapshot();
         finish({message:'',turnID:value.turnID,streaming:value.streaming,reason:value.message ?
           (signature(value) === previous ? 'unchanged' : 'Waiting for stable final command') : value.reason});
       }, waitMilliseconds);
