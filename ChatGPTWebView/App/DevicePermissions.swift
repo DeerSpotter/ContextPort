@@ -14,6 +14,10 @@ enum AIFilePermissions {
     static let processOperations = ["process_list"]
     static let terminalOperations = ["terminal_propose"]
 
+    static func allowsReviewedSudo(defaults: UserDefaults = .standard) -> Bool {
+        allows("terminal_propose", defaults: defaults) && defaults.bool(forKey: "device.ai.sudoTerminal")
+    }
+
     static func allows(_ operation: String, defaults: UserDefaults = .standard) -> Bool {
         if operation == "diagnostics" { return true }
         func enabled(_ key: String, _ fallback: Bool) -> Bool {
@@ -54,6 +58,7 @@ struct AIFilePermissionControls: View {
     @AppStorage("device.ai.storageScan") private var storageScan = true
     @AppStorage("device.ai.processList") private var processList = true
     @AppStorage("device.ai.terminal") private var terminal = false
+    @AppStorage("device.ai.sudoTerminal") private var sudoTerminal = false
     @AppStorage("device.nativeFileGrant") private var grant = Data()
     @AppStorage("device.healthThread") private var thread = ""
     @AppStorage("device.automaticRequests") private var automaticRequests = true
@@ -73,8 +78,10 @@ struct AIFilePermissionControls: View {
                 Toggle("Allow reviewed device storage scans", isOn: $storageScan)
                 Toggle("Allow reviewed process snapshots", isOn: $processList)
                 Toggle("Allow chat to propose shell commands for local approval", isOn: $terminal)
+                Toggle("Allow individually approved sudo commands", isOn: $sudoTerminal).disabled(!terminal || !approvalPopup)
             }.disabled(!enabled)
-            Text("Terminal proposals never run without your exact-command approval. Commands have the app’s actual permissions and can read or change accessible files. Approved output returns to the originating chat.").font(.caption)
+            Text("Terminal proposals require exact-command approval. Ordinary commands use app permissions. Optional sudo commands require separate device authentication and OS sudo validation; they can change system files. Approved command output returns to the originating chat.").font(.caption)
+            NavigationLink("Sudo Credentials") { SudoCredentialView() }
             Text("Live UI inspection returns current app and ChatGPT control geometry, structural markers and composer state. It does not return message text, draft text, credentials, screenshots or other apps.").font(.caption)
             Text(thread.isEmpty ? "No active saved chat." : "Active authorized chat " + String(thread.split(separator: "|").last ?? ""))
             Toggle("Automatic authorization for all saved chats", isOn: Binding(
