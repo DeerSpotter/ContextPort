@@ -32,25 +32,35 @@ struct CommandReceiptLedger {
 
     func read() throws -> [String: Receipt] {
         guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
+        #if os(iOS)
         let began = PerformanceCounters.now()
         var bytes: Int64 = 0
         var succeeded = false
         defer { PerformanceCounters.record("receipt_ledger_read_decode", since: began, failed: !succeeded, bytes: bytes) }
+        #endif
         let data = try Data(contentsOf: url)
+        #if os(iOS)
         bytes = Int64(data.count)
+        #endif
         let decoded = try JSONDecoder().decode([String: Receipt].self, from: data)
+        #if os(iOS)
         succeeded = true
+        #endif
         return decoded
     }
 
     private func save(_ entries: [String: Receipt]) throws {
         // Atomic write; corrupted or inaccessible storage fails closed.
+        #if os(iOS)
         let began = PerformanceCounters.now()
         var bytes: Int64 = 0
         var succeeded = false
         defer { PerformanceCounters.record("receipt_ledger_encode_write", since: began, failed: !succeeded, bytes: bytes) }
+        #endif
         let data = try JSONEncoder().encode(entries)
+        #if os(iOS)
         bytes = Int64(data.count)
+        #endif
         #if os(iOS)
         try data.write(to: url, options: [.atomic, .completeFileProtection])
         #else
@@ -63,7 +73,9 @@ struct CommandReceiptLedger {
         values.isExcludedFromBackup = true
         try local.setResourceValues(values)
         #endif
+        #if os(iOS)
         succeeded = true
+        #endif
         NotificationCenter.default.post(name: Self.didChange, object: url)
     }
 
