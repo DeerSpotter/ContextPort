@@ -34,6 +34,9 @@ final class PerformanceCounters: @unchecked Sendable {
     private let lock = NSLock()
     private var metrics: [String: Metric] = [:]
     private var collecting = false
+    private var domCount = 0
+    private var domTotalMs = 0.0
+    private var domMaxMs = 0.0
 
     func setEnabled(_ enabled: Bool) {
         lock.lock(); defer { lock.unlock() }
@@ -42,6 +45,7 @@ final class PerformanceCounters: @unchecked Sendable {
     func reset() {
         lock.lock(); defer { lock.unlock() }
         metrics.removeAll(keepingCapacity: true)
+        domCount = 0; domTotalMs = 0; domMaxMs = 0
     }
     func record(_ name: String, milliseconds: Double, failed: Bool = false, bytes: Int64 = 0, slow: Bool = false) {
         guard milliseconds.isFinite, milliseconds >= 0 else { return }
@@ -49,9 +53,18 @@ final class PerformanceCounters: @unchecked Sendable {
         guard collecting else { return }
         metrics[name, default: Metric()].add(milliseconds, failed: failed, bytes: bytes, slow: slow)
     }
+    func recordDOMBatch(count: Int, total: Double, max: Double) {
+        guard count > 0, total.isFinite, max.isFinite, total >= 0, max >= 0 else { return }
+        lock.lock(); defer { lock.unlock() }
+        guard collecting else { return }
+        domCount += count; domTotalMs += total; domMaxMs = Swift.max(domMaxMs, max)
+    }
     func report() -> [String: Any] {
         lock.lock(); defer { lock.unlock() }
-        return metrics.mapValues { $0.report }
+        var result: [String: Any] = metrics.mapValues { $0.report as Any }
+        result["dom_snapshot_execution"] = ["count": domCount, "total_ms": domTotalMs,
+            "mean_ms": domCount > 0 ? domTotalMs / Double(domCount) : 0, "max_ms": domMaxMs]
+        return result
     }
     static func now() -> Double { ProcessInfo.processInfo.systemUptime }
     static func record(_ name: String, since start: Double, failed: Bool = false, bytes: Int64 = 0) {
@@ -73,6 +86,8 @@ final class PerformanceProfiler: NSObject {
     private var sessionStart = PerformanceCounters.now()
     private var peakFootprint: UInt64 = 0
     private var sampleCount = 0
+    private var foregroundStarted: Double?
+    private var foregroundSeconds = 0.0
     private var capturing = false
     private var samplingID = UUID()
 
@@ -89,6 +104,7 @@ final class PerformanceProfiler: NSObject {
     private func start() {
         guard !capturing else { return }
         capturing = true
+        foregroundStarted = PerformanceCounters.now()
         previousFrame = nil; previousCPU = nil; previousSampleTime = nil
         previousSampleDeadline = nil
         PerformanceCounters.shared.setEnabled(true)
@@ -99,6 +115,8 @@ final class PerformanceProfiler: NSObject {
     }
     private func stop() {
         link?.invalidate(); link = nil
+        if let start = foregroundStarted { foregroundSeconds += PerformanceCounters.now() - start }
+        foregroundStarted = nil
         capturing = false
         previousFrame = nil; previousCPU = nil; previousSampleTime = nil
         previousSampleDeadline = nil
@@ -107,6 +125,7 @@ final class PerformanceProfiler: NSObject {
     func reset() {
         PerformanceCounters.shared.reset()
         sessionStart = PerformanceCounters.now(); sampleCount = 0
+        foregroundSeconds = 0; foregroundStarted = capturing ? sessionStart : nil
         peakFootprint = 0
         previousCPU = nil; previousSampleTime = nil
         previousFrame = nil; previousSampleDeadline = nil
@@ -163,6 +182,7 @@ final class PerformanceProfiler: NSObject {
     func report() -> [String: Any] {
         ["schema_version": 1, "collecting": capturing,
          "elapsed_seconds_since_reset": PerformanceCounters.now() - sessionStart,
+         "foreground_collection_seconds": foregroundSeconds + (foregroundStarted.map { PerformanceCounters.now() - $0 } ?? 0),
          "process_sample_count": sampleCount, "process": sample,
          "peak_physical_footprint_bytes": peakFootprint,
          "metrics": PerformanceCounters.shared.report(),
