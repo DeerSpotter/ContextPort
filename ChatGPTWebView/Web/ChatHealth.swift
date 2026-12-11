@@ -41,7 +41,7 @@ enum ChatHealth {
 
     For future requests, send one block at the very end of each reply. Use a new ID of 1–96 letters, digits, dots, underscores or hyphens each time. Wait for the matching result before continuing. Never send GF_COMPLETE yourself or repeat a completed request.
 
-    For requested terminal work, prefer terminal_propose with {"tool":"fish","path":"/","text":"id"} when enabled. Fish uses the verified bundled or imported runtime and utilities. Use tool "sh" for POSIX syntax or "zsh" for rootless ZSH. Omitting tool retains legacy sh. Never retry a command that may have run. The native popup displays the exact command and working directory; it must be approved locally before execution. Output returns to the original chat. This uses ordinary app permissions, not the protected helper. Never request credentials or unrelated private data. Use a new ID for each command and do not retry uncertain execution automatically.
+    For requested terminal work, prefer terminal_propose with {"tool":"fish","path":"/","text":"id"} when enabled. Fish uses the verified bundled or imported runtime and utilities. Use tool "sh" for POSIX syntax or "zsh" for rootless ZSH. Omitting tool retains legacy sh. Never retry a command that may have run. The native popup displays the exact command and working directory; it must be approved locally before execution. Output returns to the original chat. Ordinary commands use app permissions, not the protected helper. When the diagnostic terminal_interpreters includes sudo-zsh, the user may request an individually reviewed root command using tool "sudo-zsh". It requires local exact-command approval, device authentication and OS sudo validation. Never request credentials or unrelated private data. Use a new ID for each command and do not retry uncertain execution automatically.
 
     If ai_process_tools includes process_list, use {"offset":0,"limit":200} to request an OS-visible process snapshot (maximum 500). Approval covers sending process metadata to this chat. The snapshot may change between pages. It does not inspect arguments or process memory. Missing fields and errors are explicit.
 
@@ -949,7 +949,8 @@ enum ChatHealth {
                     }
                 }
                 if authorized && AIFilePermissions.allows("terminal_propose") {
-                    diagnostics["terminal_interpreters"] = ["fish", "sh", "zsh"]
+                    diagnostics["terminal_interpreters"] = AIFilePermissions.allowsReviewedSudo() ? ["fish", "sh", "zsh", "sudo-zsh"] : ["fish", "sh", "zsh"]
+                    diagnostics["sudo_review_enabled"] = AIFilePermissions.allowsReviewedSudo()
                     do { diagnostics["fish_runtime"] = try NativeFishRuntime.sourceDescription() }
                     catch { diagnostics["fish_runtime_error"] = error.localizedDescription }
                 }
@@ -961,6 +962,7 @@ enum ChatHealth {
                 diagnostics["filesystem_backend"] = "in_process_app_permissions"
                 diagnostics["optional_protected_reader"] = DeviceReaderStatus.shared.message
                 diagnostics["native_executor"] = runtime.native_executor
+                diagnostics["native_executor_scope"] = "In-process file/runtime checks; not proof of external shell execution."
                 diagnostics["bundled_python"] = runtime.bundled_python
                 diagnostics["embedded_mcp"] = runtime.embedded_mcp
                 diagnostics["build"] = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
@@ -1078,32 +1080,57 @@ enum ChatHealth {
                             throw NativeFileError("Expected an absolute working directory and command up to 4 KiB.")
                         }
                         let interpreter = request.params.tool ?? "sh"
-                        guard ["sh", "zsh", "fish"].contains(interpreter) else {
-                            throw NativeFileError("Expected terminal tool fish, sh or zsh.")
+                        guard ["sh", "zsh", "fish", "sudo-zsh"].contains(interpreter) else {
+                            throw NativeFileError("Expected terminal tool fish, sh, zsh or sudo-zsh.")
+                        }
+                        let sudo = interpreter == "sudo-zsh"
+                        guard !sudo || AIFilePermissions.allowsReviewedSudo() else {
+                            throw NativeFileError("Reviewed sudo commands are disabled in Device Permissions.")
                         }
                         // Show encoded exact text, including invisible control characters.
-                        let review = try JSONSerialization.data(withJSONObject: ["interpreter": interpreter, "working_directory": directory, "command": command], options: [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes])
+                        let review = try JSONSerialization.data(withJSONObject: ["interpreter": interpreter, "working_directory": directory, "command": command, "requested_identity": sudo ? "root (OS sudo)" : "ordinary app permissions"], options: [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes])
                         let reviewText = String(decoding: review, as: UTF8.self)
                         let center = ApprovalRequestCenter.shared
                         try ledger.advance(requestKey, to: .awaitingApproval)
                         try center.begin(id: request.id, conversation: id, text: reviewText,
-                            operation: "terminal_propose", stage: "execute")
+                            operation: "terminal_propose", stage: sudo ? "sudo-execute" : "execute")
                         defer { center.end(id: request.id, conversation: id) }
                         status("Awaiting exact shell command approval.")
                         await awaitLocalReview(web, changes: center.objectWillChange.eraseToAnyPublisher(),
                             stillAllowed: stillAllowed, pending: { center.decision == nil })
-                        guard stillAllowed(), center.decision == true, try await waitForPresentation(), stillAllowed() else {
+                        guard stillAllowed(), center.decision == true, try await waitForPresentation(), stillAllowed(),
+                              !sudo || AIFilePermissions.allowsReviewedSudo() else {
                             throw NativeFileError("Shell command rejected or interrupted before execution.")
                         }
                         try ledger.advance(requestKey, to: .running)
                         status("Running approved local shell command.")
                         monitorStatus("Running approved local shell command.")
-                        let result = try await Task.detached { () throws -> (Data, Bool) in
-                            let runtime = interpreter == "fish" ? try NativeFishRuntime.verifiedLocation().path : ""
-                            let value = CPLocalShell(command, directory, interpreter, runtime)
-                            let success = value["error"] == nil && (value["exit_code"] as? Int) == 0 && (value["timed_out"] as? Bool) != true
-                            return (try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), success)
-                        }.value
+                        let result: (Data, Bool)
+                        if sudo {
+                            status("Authenticating locally with OS sudo.")
+                            let auth = try await Task.detached { try ReviewedSudoAuthentication.validate() }.value
+                            if !auth.1 {
+                                result = auth
+                            } else {
+                                guard stillAllowed(), AIFilePermissions.allowsReviewedSudo(), try await waitForPresentation(),
+                                      stillAllowed(), AIFilePermissions.allowsReviewedSudo() else {
+                                    throw NativeFileError("Authorization changed after sudo validation; command not executed.")
+                                }
+                                status("Running individually approved sudo command.")
+                                result = try await Task.detached { () throws -> (Data, Bool) in
+                                    let value = CPSudoRunReviewed(command, directory)
+                                    let success = value["error"] == nil && (value["exit_code"] as? Int) == 0 && (value["timed_out"] as? Bool) != true
+                                    return (try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), success)
+                                }.value
+                            }
+                        } else {
+                            result = try await Task.detached { () throws -> (Data, Bool) in
+                                let runtime = interpreter == "fish" ? try NativeFishRuntime.verifiedLocation().path : ""
+                                let value = CPLocalShell(command, directory, interpreter, runtime)
+                                let success = value["error"] == nil && (value["exit_code"] as? Int) == 0 && (value["timed_out"] as? Bool) != true
+                                return (try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), success)
+                            }.value
+                        }
                         guard stillAllowed() else { throw NativeFileError("Shell command may have executed; authorization changed. Do not replay automatically.") }
                         data = result.0
                         passed = result.1
