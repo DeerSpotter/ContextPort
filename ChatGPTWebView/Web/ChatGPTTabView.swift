@@ -424,6 +424,7 @@ struct AIChatTabView: View {
     private var serverNavigation: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Server tools").font(.headline)
+            serverLink("Performance Profiler", symbol: "gauge") { PerformanceProfilerView() }
             serverLink("Watcher Settings", symbol: "timer") {
                 Form { Section("Scroll protection") { WatcherScrollPauseControls() } }
                     .navigationTitle("Watcher Settings")
