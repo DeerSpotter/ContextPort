@@ -32,7 +32,8 @@ final class ApprovalRequestCenter: ObservableObject {
     func decide(_ request: Request, approved: Bool) {
         guard pending == request, decision == nil, ChatHealth.enabled,
               AIFilePermissions.allows("request_approval"), AIFilePermissions.allows(request.operation),
-              UserDefaults.standard.string(forKey: ChatHealth.key) == request.conversation else { return }
+              UserDefaults.standard.string(forKey: ChatHealth.key) == request.conversation,
+              (!approved || request.stage != "sudo-execute" || AIFilePermissions.allowsReviewedSudo()) else { return }
         decision = approved
     }
 
@@ -79,7 +80,7 @@ struct ApprovalPopupHost: View {
                 if request.operation == "request_folder" { return "Review folder access" }
                 if request.operation == "storage_scan" { return "Approve storage scan and return result" }
                 if request.operation == "process_list" { return "Approve process snapshot and return result" }
-                if request.operation == "terminal_propose" { return "Review proposed shell command" }
+                if request.operation == "terminal_propose" { return request.stage == "sudo-execute" ? "Review root command (sudo)" : "Review proposed shell command" }
                 return "Approval requested"
             }
         }
@@ -174,7 +175,10 @@ struct ApprovalPopupHost: View {
                 Text("Request " + request.id).font(.caption.monospaced())
                 Text(verbatim: request.text).textSelection(.enabled)
                 if request.operation == "terminal_propose" {
-                    Text("This is a real shell command. It may read or modify files accessible to ContextPort. Approve only the exact command you intend to run and whose output you want returned to this chat. No privileged helper is used.").font(.caption)
+                    Text(request.stage == "sudo-execute" ? "This exact command requests root privileges using OS sudo. It can change system files. Approval also authorizes returning command output to this chat. Authenticate locally when prompted; your saved password is never sent to the chat." : "This is a real shell command. It may read or modify files accessible to ContextPort. Approve only the exact command you intend to run and whose output you want returned to this chat. No privileged helper is used.").font(.caption)
+                    if request.stage == "sudo-execute" && !AIFilePermissions.allowsReviewedSudo() {
+                        Text("Reviewed sudo is disabled. Reject this request or enable it in Device Permissions.").font(.caption).foregroundColor(.red)
+                    }
                 } else if request.operation == "request_folder" {
                     Text("Only approve the folder and access shown above. Reject leaves your current settings unchanged.").font(.caption)
                 } else {
@@ -182,7 +186,8 @@ struct ApprovalPopupHost: View {
                 }
                 HStack {
                     approvalButton("Reject", destructive: true) { general.decide(request, approved: false) }
-                    approvalButton(request.operation == "terminal_propose" ? "Run exact command and return output" : "Approve", primary: true) { general.decide(request, approved: true) }
+                    approvalButton(request.stage == "sudo-execute" ? "Approve root command and authenticate" : request.operation == "terminal_propose" ? "Run exact command and return output" : "Approve", primary: true) { general.decide(request, approved: true) }
+                        .disabled(request.stage == "sudo-execute" && !AIFilePermissions.allowsReviewedSudo())
                 }
             }
         case .agent(let task):
