@@ -20,8 +20,8 @@ int CPResizeFishTerminal(int fd, int cols, int rows) {
     return ioctl(fd, TIOCSWINSZ, &size) == 0 ? 0 : errno;
 }
 
-NSDictionary<NSString *, id> *CPStartFishTerminal(NSString *root, NSString *home, int cols, int rows) {
-    NSString *fish = [root stringByAppendingPathComponent:@"bin/fish"];
+static NSDictionary<NSString *, id> *CPStartLocalPTY(NSString *root, NSString *home, NSString *shell, BOOL fish, int cols, int rows) {
+    if (access(shell.fileSystemRepresentation, X_OK) != 0) return CPPTYError([@"Shell access: " stringByAppendingString:shell], errno);
     NSString *launcher = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"helpers/ContextPortTerminal"];
     int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
     if (master < 0) return CPPTYError(@"posix_openpt", errno);
@@ -65,19 +65,33 @@ NSDictionary<NSString *, id> *CPStartFishTerminal(NSString *root, NSString *home
     if (!rc && slave > STDERR_FILENO) rc = posix_spawn_file_actions_addclose(&actions, slave);
     if (!rc && master > STDERR_FILENO) rc = posix_spawn_file_actions_addclose(&actions, master);
 
-    NSString *path = [NSString stringWithFormat:@"PATH=%@/bin:%@/usr/bin:%@/usr/sbin:/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin", root, root, root];
+    NSString *path = fish ? [NSString stringWithFormat:@"PATH=%@/bin:%@/usr/bin:%@/usr/sbin:/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin", root, root, root] : @"PATH=/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:/usr/bin:/bin:/usr/sbin:/sbin";
     NSString *homeEnv = [@"HOME=" stringByAppendingString:home];
     NSString *tmpEnv = [@"TMPDIR=" stringByAppendingString:NSTemporaryDirectory()];
     NSString *termInfo = [@"TERMINFO=" stringByAppendingString:[root stringByAppendingPathComponent:@"share/terminfo"]];
+    NSString *shellEnv = [@"SHELL=" stringByAppendingString:shell];
     char *args[] = {(char *)launcher.fileSystemRepresentation, (char *)home.fileSystemRepresentation,
-                    (char *)fish.fileSystemRepresentation, NULL};
-    char *env[] = {(char *)path.UTF8String, (char *)homeEnv.UTF8String, (char *)tmpEnv.UTF8String, (char *)termInfo.UTF8String,
-                   "TERM=xterm-256color", "LANG=en_US.UTF-8", NULL};
+                    (char *)shell.fileSystemRepresentation, NULL};
+    char *env[] = {(char *)path.UTF8String, (char *)homeEnv.UTF8String, (char *)tmpEnv.UTF8String, (char *)shellEnv.UTF8String,
+                   "TERM=xterm-256color", "LANG=en_US.UTF-8", fish ? (char *)termInfo.UTF8String : NULL, NULL};
     pid_t child = -1;
-    if (!rc) rc = posix_spawn(&child, launcher.fileSystemRepresentation, &actions, &attr, args, env);
+    NSString *stage = @"Configure PTY spawn attributes or file actions";
+    if (!rc) {
+        stage = [NSString stringWithFormat:@"Spawn %@ for %@", launcher, shell];
+        rc = posix_spawn(&child, launcher.fileSystemRepresentation, &actions, &attr, args, env);
+    }
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attr);
     close(slave);
-    if (rc) { close(master); return CPPTYError(@"Spawn helpers/ContextPortTerminal", rc); }
+    if (rc) { close(master); return CPPTYError(stage, rc); }
     return @{@"fd": @(master), @"pid": @(child)};
+}
+
+NSDictionary<NSString *, id> *CPStartFishTerminal(NSString *root, NSString *home, int cols, int rows) {
+    return CPStartLocalPTY(root, home, [root stringByAppendingPathComponent:@"bin/fish"], YES, cols, rows);
+}
+
+// A locally selected ordinary ZSH session; authentication remains in the terminal.
+NSDictionary<NSString *, id> *CPStartRootlessZshTerminal(int cols, int rows) {
+    return CPStartLocalPTY(@"/var/jb", @"/var/jb/var/mobile", @"/var/jb/usr/bin/zsh", NO, cols, rows);
 }
