@@ -13,6 +13,7 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
     @Published private(set) var scrolling = false
     private weak var activeWeb: WKWebView?
     private var lastActivity: TimeInterval?
+    private var dragging = false
     private var ticker: Task<Void, Never>?
     private var generation = UUID()
 
@@ -52,6 +53,7 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
         ticker?.cancel()
         ticker = nil
         lastActivity = nil
+        dragging = false
         scrolling = false
         remainingSeconds = 0
     }
@@ -66,8 +68,10 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
         guard message.name == Self.handler, message.frameInfo.isMainFrame,
               message.frameInfo.securityOrigin.host == "chatgpt.com",
               let web = message.webView, activeWeb === web, web.window != nil,
-              web.url?.host == "chatgpt.com", message.body as? String == "activity",
-              Self.delay > 0 else { return }
+              web.url?.host == "chatgpt.com", let event = message.body as? String,
+              ["activity", "drag", "release"].contains(event), Self.delay > 0 else { return }
+        if event == "drag" { dragging = true }
+        if event == "release" { dragging = false }
         lastActivity = ProcessInfo.processInfo.systemUptime
         update()
         guard ticker == nil else { return }
@@ -85,8 +89,11 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
     private func update() {
         guard let lastActivity, Self.delay > 0 else { reset(); return }
         let elapsed = max(0, ProcessInfo.processInfo.systemUptime - lastActivity)
-        let moving = elapsed < 0.25
-        let remaining = max(0, Int(ceil(Double(Self.delay) - max(0, elapsed - 0.25))))
+        // Avoid a permanently paused watcher if the document disappears without a release event.
+        if dragging && elapsed >= 30 { dragging = false; self.lastActivity = ProcessInfo.processInfo.systemUptime }
+        let idle = max(0, ProcessInfo.processInfo.systemUptime - (self.lastActivity ?? lastActivity))
+        let moving = dragging || idle < 0.25
+        let remaining = dragging ? Self.delay : max(0, Int(ceil(Double(Self.delay) - max(0, idle - 0.25))))
         if scrolling != moving { scrolling = moving }
         if remainingSeconds != remaining { remainingSeconds = remaining }
     }
@@ -98,25 +105,38 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
     (() => {
       if (location.hostname !== 'chatgpt.com' || globalThis.__cpWatcherScrollObserver) return;
       globalThis.__cpWatcherScrollObserver = true;
-      let lastUser = -Infinity, lastSent = -Infinity, start = null;
-      function activity(now) {
+      let lastUser = -Infinity, lastSent = -Infinity, start = null, dragging = false;
+      function activity(now, event = 'activity', immediate = false) {
         lastUser = now;
-        if (now - lastSent < 60) return;
+        if (!immediate && now - lastSent < 60) return;
         lastSent = now;
-        window.webkit.messageHandlers.contextPortWatcherScrollActivity.postMessage('activity');
+        window.webkit.messageHandlers.contextPortWatcherScrollActivity.postMessage(event);
+      }
+      function release() {
+        start = null;
+        if (!dragging) return;
+        dragging = false;
+        activity(performance.now(), 'release', true);
       }
       document.addEventListener('touchstart', e => {
-        if (!e.isTrusted || e.touches.length !== 1) { start = null; return; }
+        if (!e.isTrusted) return;
+        if (e.touches.length !== 1) { release(); return; }
         start = {x:e.touches[0].clientX,y:e.touches[0].clientY};
       }, {capture:true,passive:true});
       document.addEventListener('touchmove', e => {
         if (!e.isTrusted || !start || e.touches.length !== 1) return;
         const t = e.touches[0];
-        if (Math.hypot(t.clientX-start.x,t.clientY-start.y) >= 4) activity(performance.now());
+        if (Math.hypot(t.clientX-start.x,t.clientY-start.y) >= 4) {
+          const first = !dragging;
+          dragging = true;
+          activity(performance.now(), 'drag', first);
+        }
       }, {capture:true,passive:true});
       for (const type of ['touchend','touchcancel']) {
-        document.addEventListener(type, () => { start = null; }, {capture:true,passive:true});
+        document.addEventListener(type, e => { if (e.isTrusted) release(); }, {capture:true,passive:true});
       }
+      window.addEventListener('pagehide', release, {passive:true});
+      document.addEventListener('visibilitychange', () => { if (document.hidden) release(); });
       document.addEventListener('wheel', e => {
         if (e.isTrusted && (e.deltaX || e.deltaY)) activity(performance.now());
       }, {capture:true,passive:true});
