@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import UIKit
 import QuartzCore
+import WebKit
 
 // Bounded aggregate statistics, no per-event allocations or message/file content.
 final class PerformanceCounters: @unchecked Sendable {
@@ -189,6 +190,49 @@ final class PerformanceProfiler: NSObject {
          "scope": "ContextPort app process; WebKit child CPU and RAM are not included. Display-link gaps and sample lateness are responsiveness proxies, not compositor FPS or definitive main-thread stalls.",
          "histograms": "Timings in milliseconds except process_cpu_percent_one_core (percent of one CPU core). Histogram overflow is the last bucket. No content, credentials, paths, or URLs collected."]
     }
+    // Read only existing aggregate page-world counters on explicit diagnostics.
+    // Never enumerate content, use arbitrary script input, or report page strings.
+    static func scrollWorkReport(_ web: WKWebView) async -> [String: Any] {
+        let script = #"""
+        if (location.origin !== 'https://chatgpt.com') return null;
+        const recovery = window.__contextPortChatScrollRecoveryState;
+        const guardState = window.__contextPortConversationScrollGuard;
+        const read = m => m && [m.count,m.total_ms,m.max_ms].every(Number.isFinite)
+          ? {count:m.count,total_ms:m.total_ms,max_ms:m.max_ms} : null;
+        return JSON.stringify({
+          follow:read(recovery?.performanceCounters?.follow),
+          optimization:read(recovery?.performanceCounters?.optimization),
+          guard:read(guardState?.performanceCounters),
+          follow_timer_scheduled:!!recovery?.followTimer,
+          optimization_timer_scheduled:!!recovery?.domTimer,
+          guard_timer_scheduled:!!guardState?.timer
+        });
+        """#
+        do {
+            guard let raw = try await ChatHealth.boundedRead(web, script: script, arguments: [:], world: .page) as? String,
+                  raw.utf8.count <= 4096,
+                  let object = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] else {
+                return ["available": false, "reason": "Scroll metrics not available in this page."]
+            }
+            var report: [String: Any] = ["available": true, "scope": "Current document only; page-reported aggregate counters."]
+            for key in ["follow", "optimization", "guard"] {
+                guard let metric = object[key] as? [String: Any],
+                      let count = metric["count"] as? Double,
+                      let total = metric["total_ms"] as? Double,
+                      let max = metric["max_ms"] as? Double,
+                      count.isFinite, total.isFinite, max.isFinite,
+                      count >= 0, total >= 0, max >= 0, count <= 1e12, total <= 1e12, max <= 1e12 else { continue }
+                report[key] = ["count": count, "total_ms": total, "max_ms": max, "mean_ms": count > 0 ? total / count : 0]
+            }
+            for key in ["follow_timer_scheduled", "optimization_timer_scheduled", "guard_timer_scheduled"] {
+                if let scheduled = object[key] as? Bool { report[key] = scheduled }
+            }
+            return report
+        } catch {
+            return ["available": false, "reason": "Scroll metric read failed."]
+        }
+    }
+
     func json() -> String {
         do {
             let data = try JSONSerialization.data(withJSONObject: report(), options: [.prettyPrinted, .sortedKeys])
