@@ -32,3 +32,6 @@ NSDictionary<NSString *, id> * _Nonnull CPStartFishTerminal(NSString * _Nonnull 
 // User-started local ZSH PTY, with ordinary app identity and manual authentication.
 NSDictionary<NSString *, id> * _Nonnull CPStartRootlessZshTerminal(int cols, int rows);
 int CPResizeFishTerminal(int fd, int cols, int rows);
+
+// Read-only process measurements; app process only, not WebKit subprocesses.
+NSDictionary<NSString *, id> * _Nonnull CPPerformanceProcessSample(void);
