@@ -8,9 +8,11 @@ import WebKit
 final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandler {
     static let shared = WatcherScrollPause()
     nonisolated static let defaultsKey = "device.watcherScrollIdleSeconds"
+    nonisolated static let waitDefaultsKey = "device.watcherScrollPreCountdownSeconds"
     private static let handler = "contextPortWatcherScrollActivity"
     @Published private(set) var remainingSeconds = 0
     @Published private(set) var scrolling = false
+    @Published private(set) var waiting = false
     private weak var activeWeb: WKWebView?
     private var lastActivity: TimeInterval?
     private var dragging = false
@@ -23,9 +25,17 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
         return min(30, max(0, value))
     }
 
-    var isPaused: Bool { Self.delay > 0 && (scrolling || remainingSeconds > 0) }
+    static var preCountdownWait: Int {
+        let defaults = UserDefaults.standard
+        let value = defaults.object(forKey: waitDefaultsKey) == nil ? 15 : defaults.integer(forKey: waitDefaultsKey)
+        return min(120, max(0, value))
+    }
+
+    var isPaused: Bool { Self.delay > 0 && (scrolling || waiting || remainingSeconds > 0) }
     var status: String {
-        scrolling ? "Watcher paused — scrolling" : "Watcher resumes in \(remainingSeconds)s"
+        if scrolling { return "Watcher paused — scrolling" }
+        if waiting { return "Watcher paused — idle wait" }
+        return remainingSeconds > 0 ? "Watcher resumes in \(remainingSeconds)s" : "Watcher ready"
     }
 
     func permits(_ web: WKWebView) -> Bool {
@@ -55,6 +65,7 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
         lastActivity = nil
         dragging = false
         scrolling = false
+        waiting = false
         remainingSeconds = 0
     }
 
@@ -93,9 +104,17 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
         if dragging && elapsed >= 30 { dragging = false; self.lastActivity = ProcessInfo.processInfo.systemUptime }
         let idle = max(0, ProcessInfo.processInfo.systemUptime - (self.lastActivity ?? lastActivity))
         let moving = dragging || idle < 0.25
-        let remaining = dragging ? Self.delay : max(0, Int(ceil(Double(Self.delay) - max(0, idle - 0.25))))
-        if scrolling != moving { scrolling = moving }
+        let idleSeconds = max(0, idle - 0.25)
+        let wait = Double(Self.preCountdownWait)
+        let preCountdown = !moving && idleSeconds < wait
+        let remaining = moving || preCountdown ? 0 : max(0, Int(ceil(Double(Self.delay) - (idleSeconds - wait))))
+        // Publish the new active phase before clearing the old one. The
+        // shared presentation gate remains closed through both transitions.
+        if moving && !scrolling { scrolling = true }
+        if preCountdown && !waiting { waiting = true }
         if remainingSeconds != remaining { remainingSeconds = remaining }
+        if scrolling != moving { scrolling = moving }
+        if waiting != preCountdown { waiting = preCountdown }
     }
 
     // Observe trusted user movement without intercepting gestures or replacing
@@ -150,16 +169,26 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
 
 struct WatcherScrollPauseControls: View {
     @AppStorage(WatcherScrollPause.defaultsKey) private var seconds = 5
+    @AppStorage(WatcherScrollPause.waitDefaultsKey) private var waitSeconds = 15
     var body: some View {
+        Stepper(value: $waitSeconds, in: 0...120) {
+            HStack {
+                Text("Wait before countdown")
+                Spacer()
+                Text("\(waitSeconds)s").foregroundStyle(.secondary)
+            }
+        }
+        .disabled(seconds == 0)
+        .accessibilityIdentifier("contextPortWatcherPreCountdownWait")
         Stepper(value: $seconds, in: 0...30) {
             HStack {
-                Text("Watcher scroll-idle delay")
+                Text("Resume countdown")
                 Spacer()
                 Text(seconds == 0 ? "Off" : "\(seconds)s").foregroundStyle(.secondary)
             }
         }
         .accessibilityIdentifier("contextPortWatcherScrollDelay")
-        Text("Pause automatic commands and result delivery while scrolling; resume after the selected idle interval. Zero disables the pause.")
+        Text("After scrolling stops, wait for the selected idle interval before starting the resume countdown. Any new scroll restarts both stages. Set the wait to zero for an immediate countdown; set the countdown to zero to disable scroll pausing.")
             .font(.caption).foregroundStyle(.secondary)
     }
 }
