@@ -580,6 +580,24 @@ enum ChatHealth {
                     if changed { await CompanionSession.shared.updateShare() }
                     guard !Task.isCancelled, canPresent(), enabled, web.url == url,
                           defaults.string(forKey: key) == id else { continue }
+                    // While GPT is generating, only query the existing streaming
+                    // markers. Do not read the receipt ledger, inspect message text,
+                    // reconcile delivery, scan commands or refresh UI telemetry.
+                    let rules = try ProviderRuleStore.load().active
+                    let state = try await boundedRead(web, script: streamingGate,
+                        arguments: ["path": url.path, "providerRules": rules.javascriptArguments])
+                    guard !Task.isCancelled, canPresent(), enabled, web.url == url,
+                          defaults.string(forKey: key) == id else { continue }
+                    guard let streaming = state as? Bool else {
+                        throw NativeFileError("Streaming state unavailable.")
+                    }
+                    if streaming {
+                        previousStreaming = "true"
+                        WatcherActivity.shared.observe(scope: id, streaming: true, reason: "Assistant response still streaming")
+                        monitorStatus("Waiting for GPT to finish; command scanning paused.")
+                        try await Task.sleep(nanoseconds: 1_000_000_000)
+                        continue
+                    }
                     if Date() >= nextReconcile {
                         nextReconcile = Date().addingTimeInterval(5)
                         try await reconcileDelivery(web, conversation: id)
@@ -596,6 +614,11 @@ enum ChatHealth {
                           defaults.string(forKey: key) == id else { continue }
                     previousStreaming = observed.streaming.map { $0 ? "true" : "false" } ?? "unknown"
                     WatcherActivity.shared.observe(scope: id, streaming: observed.streaming, reason: observed.reason)
+                    if observed.streaming == true {
+                        monitorStatus("Waiting for GPT to finish; command scanning paused.")
+                        try await Task.sleep(nanoseconds: 1_000_000_000)
+                        continue
+                    }
                     if !observed.message.isEmpty && observed.signature != previous && !scanning &&
                         (observed.signature != retrySignature || Date() >= nextDeliveryRetry) {
                         let result = await scanOnce(web, profile, manual: false, canPresent: canPresent,
@@ -637,7 +660,8 @@ enum ChatHealth {
                         WatcherActivity.shared.observe(scope: id, streaming: nil, reason: "Rendered observation unavailable")
                     }
                     monitorStatus("Rendered chat observation failed: " + error.localizedDescription)
-                    await LiveUIInspection.refreshCacheIfDue(web, profile: profile, expectedURL: url)
+                    // On observation failure, do not initiate a separate expensive
+                    // inspection while the streaming state is unknown. Retry normally.
                 }
             } else {
                 previous = ""; previousRoute = nil; previousStreaming = "unknown"
@@ -2019,13 +2043,29 @@ enum ChatHealth {
       return id ? JSON.stringify({id,operation:'diagnostics',params:{}}) : '';
     }
     """
+    // Read-only streaming probe shares the existing provider-specific markers.
+    // It does not extract turn text or parse a command.
+    static let streamingGate = turnRecognition + """
+    if (location.origin !== 'https://chatgpt.com' || location.pathname !== path ||
+        document.visibilityState !== 'visible') return null;
+    return responseStreaming();
+    """
+
     static let probeHelpers = checks + """
 
     function snapshot() {
+      if (location.origin !== 'https://chatgpt.com' || location.pathname !== path)
+        return {message:'',reason:'Conversation URL changed',turnID:'',streaming:false};
+      if (document.visibilityState !== 'visible')
+        return {message:'',reason:'Web document not visible',turnID:'',streaming:false};
+      // Stop/finishing markers are sufficient while generating; no repeated
+      // traversal or innerText reads of the streaming assistant response.
+      if (responseStreaming())
+        return {message:'',reason:'Assistant response still streaming',turnID:'',streaming:true};
       const message = requestID();
       const last = latestRenderedTurn();
       const turnID = renderedTurnID(last);
-      const streaming = responseStreaming();
+      const streaming = false;
       let reason = 'command_detected';
       if (!message) {
         if (location.origin !== 'https://chatgpt.com' || location.pathname !== path) reason = 'Conversation URL changed';
@@ -2073,6 +2113,12 @@ enum ChatHealth {
       function inspect() {
         if (closed) return;
         const value = measuredSnapshot(), key = signature(value);
+        if (value.streaming) {
+          // Exit the full mutation-driven observer as soon as generation starts.
+          // The native monitor switches to its low-frequency streaming gate.
+          finish(value);
+          return;
+        }
         if (!value.message || key === previous) {
           candidate = ''; clearTimeout(stabilityTimer); stabilityTimer = null;
           if (value.reason === 'Conversation URL changed' || value.reason === 'Web document not visible') finish(value);
