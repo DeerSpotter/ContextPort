@@ -13,6 +13,8 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
     @Published private(set) var remainingSeconds = 0
     @Published private(set) var scrolling = false
     @Published private(set) var waiting = false
+    @Published private(set) var manuallyPaused = false
+    private var manualPauseStarted: TimeInterval?
     private weak var activeWeb: WKWebView?
     private var lastActivity: TimeInterval?
     private var dragging = false
@@ -31,15 +33,17 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
         return min(120, max(0, value))
     }
 
-    var isPaused: Bool { Self.delay > 0 && (scrolling || waiting || remainingSeconds > 0) }
+    private var automaticPauseActive: Bool { Self.delay > 0 && (scrolling || waiting || remainingSeconds > 0) }
+    var isPaused: Bool { manuallyPaused || automaticPauseActive }
     var status: String {
+        if manuallyPaused { return "Watcher manually paused — swipe up or tap play" }
         if scrolling { return "Watcher paused — scrolling" }
         if waiting { return "Watcher paused — idle wait" }
         return remainingSeconds > 0 ? "Watcher resumes in \(remainingSeconds)s" : "Watcher ready"
     }
 
     func permits(_ web: WKWebView) -> Bool {
-        activeWeb !== web || !isPaused
+        !manuallyPaused && (activeWeb !== web || !automaticPauseActive)
     }
 
     func activate(_ web: WKWebView) {
@@ -56,6 +60,32 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
     func clearActive() {
         reset()
         activeWeb = nil
+    }
+
+    // Manual override survives navigation within this app session. It is not
+    // a permission change and never releases an approval or replays a receipt.
+    func pauseManually() {
+        guard !manuallyPaused else { return }
+        manualPauseStarted = ProcessInfo.processInfo.systemUptime
+        manuallyPaused = true
+        generation = UUID()
+        ticker?.cancel()
+        ticker = nil
+    }
+
+    func resumeManually() {
+        guard manuallyPaused else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let started = manualPauseStarted, let lastActivity {
+            self.lastActivity = lastActivity + max(0, now - max(started, lastActivity))
+        }
+        manualPauseStarted = nil
+        // A drag may have ended while manually paused. Resume from idle, not
+        // from a stale held-touch flag. Later trusted movement resets the wait.
+        dragging = false
+        if lastActivity != nil { update() }
+        manuallyPaused = false
+        if automaticPauseActive { startTickerIfNeeded() }
     }
 
     private func reset() {
@@ -84,15 +114,28 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
         if event == "drag" { dragging = true }
         if event == "release" { dragging = false }
         lastActivity = ProcessInfo.processInfo.systemUptime
+        // While manually paused, track renewed scroll activity but never run
+        // the automatic timer. A new movement replaces the frozen idle period.
+        guard !manuallyPaused else {
+            manualPauseStarted = lastActivity
+            if !scrolling { scrolling = true }
+            if waiting { waiting = false }
+            if remainingSeconds != 0 { remainingSeconds = 0 }
+            return
+        }
         update()
-        guard ticker == nil else { return }
+        startTickerIfNeeded()
+    }
+
+    private func startTickerIfNeeded() {
+        guard ticker == nil, !manuallyPaused, automaticPauseActive else { return }
         let token = generation
         ticker = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
                 guard let self, self.generation == token else { return }
                 self.update()
-                if !self.isPaused { self.reset(); return }
+                if !self.automaticPauseActive { self.reset(); return }
             }
         }
     }
