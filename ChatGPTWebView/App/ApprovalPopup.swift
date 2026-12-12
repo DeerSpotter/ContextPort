@@ -77,6 +77,7 @@ struct ApprovalPopupHost: View {
             case .tool(_, let result): return result ? "Review tool result" : "Custom tool approval"
             case .agent(let task): return task.phase == .completed ? "Review agent result" : "Agent delegation approval"
             case .question(let request):
+                if ["endpoint_tools", "endpoint_call"].contains(request.operation) { return "Review external endpoint request" }
                 if request.operation == "request_folder" { return "Review folder access" }
                 if request.operation == "storage_scan" { return "Approve storage scan and return result" }
                 if request.operation == "process_list" { return "Approve process snapshot and return result" }
@@ -179,6 +180,8 @@ struct ApprovalPopupHost: View {
                     if request.stage == "sudo-execute" && !AIFilePermissions.allowsReviewedSudo() {
                         Text("Reviewed sudo is disabled. Reject this request or enable it in Device Permissions.").font(.caption).foregroundColor(.red)
                     }
+                } else if ["endpoint_tools", "endpoint_call"].contains(request.operation) {
+                    Text("Approval contacts the displayed endpoint using its saved authentication, performs the exact displayed request, and returns the result to this chat. Tools can have remote side effects. Approve only the endpoint and arguments you intend to send.").font(.caption)
                 } else if request.operation == "request_folder" {
                     Text("Only approve the folder and access shown above. Reject leaves your current settings unchanged.").font(.caption)
                 } else {
@@ -186,7 +189,7 @@ struct ApprovalPopupHost: View {
                 }
                 HStack {
                     approvalButton("Reject", destructive: true) { general.decide(request, approved: false) }
-                    approvalButton(request.stage == "sudo-execute" ? "Approve root command and authenticate" : request.operation == "terminal_propose" ? "Run exact command and return output" : "Approve", primary: true) { general.decide(request, approved: true) }
+                    approvalButton(request.stage == "sudo-execute" ? "Approve root command and authenticate" : request.operation == "terminal_propose" ? "Run exact command and return output" : ["endpoint_tools", "endpoint_call"].contains(request.operation) ? "Contact endpoint and return output" : "Approve", primary: true) { general.decide(request, approved: true) }
                         .disabled(request.stage == "sudo-execute" && !AIFilePermissions.allowsReviewedSudo())
                 }
             }
