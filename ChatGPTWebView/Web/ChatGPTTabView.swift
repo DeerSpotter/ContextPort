@@ -482,11 +482,8 @@ struct AIChatTabView: View {
                     Task { await testRuntime() }
                 }.disabled(deviceBusy)
                 Button("Run local checks") { Task { await testDevice() } }.disabled(deviceBusy)
-                Button("Authorize this saved chat for automatic requests") {
-                    ChatHealth.bind(webViewStore.webView, activeSessionID)
-                    deviceStage = UserDefaults.standard.string(forKey: "device.healthStatus") ?? ""
-                }.disabled(deviceBusy || provider.id != .chatGPT)
-                Text("Every saved ChatGPT conversation is authorized automatically when enabled. New conversations use Documents/AI Files until you choose a folder for that conversation. Temporary or unsaved pages use the manual diagnostic report below. The authorization button remains available for recovery.")
+                AutomaticChatAuthorizationControl()
+                Text("New saved conversations use Documents/AI Files until you choose a folder for that conversation. Temporary or unsaved pages use the manual diagnostic report below.")
             }
             Section("Automatic Send") {
                 NavigationLink("Calibrate Send button") {
