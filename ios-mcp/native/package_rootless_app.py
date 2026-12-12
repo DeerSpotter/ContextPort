@@ -46,7 +46,7 @@ fi
 """, 0o755),
     }
     buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz", format=tarfile.PAX_FORMAT) as tar:
+    with tarfile.open(fileobj=buffer, mode="w:gz", format=tarfile.GNU_FORMAT) as tar:
         for name, (data, mode) in files.items():
             info = tarfile.TarInfo("./" + name)
             info.mode = mode
@@ -59,11 +59,14 @@ def data_archive(app, output):
     def normalize(info):
         info.uid = info.gid = 0
         info.uname = info.gname = "root"
+        # dpkg's unpacker rejects PAX extended headers. GNU tar preserves
+        # long paths, and integer timestamps need no PAX mtime records.
+        info.mtime = int(info.mtime)
         # Ordinary app package only; never create setuid/setgid files.
         info.mode &= ~0o6000
         return info
 
-    with tarfile.open(output, mode="w:gz", format=tarfile.PAX_FORMAT, dereference=False) as tar:
+    with tarfile.open(output, mode="w:gz", format=tarfile.GNU_FORMAT, dereference=False) as tar:
         tar.add(app, arcname="." + APP_PATH, filter=normalize)
     with tarfile.open(output, mode="r:gz") as tar:
         members = tar.getmembers()
