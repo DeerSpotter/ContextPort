@@ -42,6 +42,14 @@ struct WorkspaceOAuthToken: Codable, Equatable {
 @MainActor
 private final class WorkspaceOAuthBrowser: NSObject, ASWebAuthenticationPresentationContextProviding {
     private var session: ASWebAuthenticationSession?
+    private var pending: CheckedContinuation<URL, Error>?
+
+    private func resolve(_ result: Result<URL, Error>) {
+        guard let continuation = pending else { return }
+        pending = nil
+        session = nil
+        continuation.resume(with: result)
+    }
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .filter { $0.activationState == .foregroundActive }
@@ -49,16 +57,18 @@ private final class WorkspaceOAuthBrowser: NSObject, ASWebAuthenticationPresenta
     }
     func authorize(_ url: URL) async throws -> URL {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
-            let auth = ASWebAuthenticationSession(url: url, callbackURLScheme: WorkspaceOAuthConfiguration.scheme) { callback, error in
-                if let callback { continuation.resume(returning: callback) }
-                else { continuation.resume(throwing: error ?? NativeFileError("OAuth login cancelled.")) }
+            pending = continuation
+            let auth = ASWebAuthenticationSession(url: url, callbackURLScheme: WorkspaceOAuthConfiguration.scheme) { [weak self] callback, error in
+                Task { @MainActor in
+                    if let callback { self?.resolve(.success(callback)) }
+                    else { self?.resolve(.failure(error ?? NativeFileError("OAuth login cancelled."))) }
+                }
             }
             auth.presentationContextProvider = self
             auth.prefersEphemeralWebBrowserSession = true
             session = auth
             if !auth.start() {
-                session = nil
-                continuation.resume(throwing: NativeFileError("Could not start the OAuth browser session."))
+                resolve(.failure(NativeFileError("Could not start the OAuth browser session.")))
             }
         }
     }
