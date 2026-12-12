@@ -340,7 +340,7 @@ jobs:
             echo "- Fish 3.5.1 runtime and terminal resources: prepackaged and verified."
             echo "- Perl 5.32.1 rootless DEB: included as an export-only recovery resource and verified."
             echo
-            echo "Download the IPA from the workflow run's Artifacts section. Install the privileged IPA using your compatible installer. The unsigned fallback leaves app signing to the installer."
+            echo "Download the normal ContextPort IPA or the separate ContextPort Rootless DEB from Artifacts. The DEB installs /var/jb/Applications/ContextPortRootless.app with its own bundle identity."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Update PR build diagnostics
@@ -359,7 +359,7 @@ jobs:
               comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker));
             const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             const logFile = path.join(process.env.RUNNER_TEMP, 'contextport-build.log');
-            let body = `${marker}\n**iOS build passed.** [Download the IPA from this run](${run}).`;
+            let body = `${marker}\n**iOS build passed.** [Download the IPA and separate rootless DEB from this run](${run}).`;
             if (process.env.BUILD_STATUS === 'failure') {
               const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
               const lines = log.split(/\r?\n/);
