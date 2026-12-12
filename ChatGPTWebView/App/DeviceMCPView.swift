@@ -159,16 +159,8 @@ struct DeviceMCPView: View {
                 if !grantStatus.isEmpty { Text(grantStatus) }
             }
             Section("Automatic ChatGPT reports") {
-                Toggle("Automatically authorize every saved chat", isOn: Binding(
-                    get: { automaticRequests },
-                    set: { value in
-                        if value { automaticRequests = true }
-                        else { ChatHealth.revokeAutomaticRequests() }
-                    }))
-                Text("Every loaded saved ChatGPT conversation is automatically authorized while enabled. A new chat starts in Documents/AI Files. File changes and tool execution still require local approval.")
-                Button("Authorize current chat") {
-                    NotificationCenter.default.post(name: ChatHealth.authorize, object: nil)
-                }.disabled(!autoStart)
+                AutomaticChatAuthorizationControl()
+                Text("A new saved chat starts in Documents/AI Files. File changes and tool execution still require local approval.")
                 if !healthThread.isEmpty {
                     Text("Active conversation " + String(healthThread.split(separator: "|").last ?? ""))
                 }
