@@ -907,7 +907,7 @@ enum ChatHealth {
             // Keep this one in-flight operation alive; never replay a claimed operation.
             func waitForPresentation() async throws -> Bool {
                 if !canPresent() {
-                    let reason = WatcherScrollPause.shared.permits(web) ? "Paused for native panel. Return to chat to continue." : "Paused while scrolling; waiting for idle countdown."
+                    let reason = WatcherScrollPause.shared.permits(web) ? "Paused for native panel. Return to chat to continue." : WatcherScrollPause.shared.status
                     status(reason)
                     monitorStatus(reason)
                     onProgress?(reason)
