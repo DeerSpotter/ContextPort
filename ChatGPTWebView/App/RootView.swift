@@ -386,8 +386,10 @@ private struct CompactBottomSwitcher: View {
     }
 }
 
+@MainActor
 private struct ChatActionRibbonControl: View {
     @ObservedObject var bridge: ChatActionBridge
+    @ObservedObject private var watcherPause = WatcherScrollPause.shared
     let onScan: () -> Void
     @State private var pulse = false
 
@@ -403,8 +405,14 @@ private struct ChatActionRibbonControl: View {
                 }
                 .accessibilityLabel(readyAccessibilityLabel)
                 .accessibilityHint("Runs the waiting chat handoff")
+                .contextMenu { watcherPauseAction }
+                .accessibilityAction(named: Text(watcherPause.manuallyPaused ? "Resume Watcher" : "Pause Watcher")) {
+                    toggleWatcherPause()
+                }
             } else {
                 Menu {
+                    watcherPauseAction
+                    Divider()
                     Button {
                         bridge.request(.saveContext)
                     } label: {
@@ -449,7 +457,7 @@ private struct ChatActionRibbonControl: View {
                 .menuOrder(.fixed)
                 .accessibilityLabel("Chat actions")
                 .accessibilityIdentifier("contextPortChatActions")
-                .accessibilityHint("Opens Save Context, Insert AI Starter Prompt, Scan Last Command, refresh, stop, and scroll actions")
+                .accessibilityHint("Opens Pause or Resume Watcher, Save Context, Insert AI Starter Prompt, Scan Last Command, refresh, stop, and scroll actions")
             }
         }
         .buttonStyle(.plain)
@@ -461,6 +469,19 @@ private struct ChatActionRibbonControl: View {
         .onChange(of: bridge.hasReadyHandoff) { isReady in
             updatePulse(isReady)
         }
+    }
+
+    private var watcherPauseAction: some View {
+        Button(action: toggleWatcherPause) {
+            Label(watcherPause.manuallyPaused ? "Resume Watcher" : "Pause Watcher",
+                  systemImage: watcherPause.manuallyPaused ? "play.circle" : "pause.circle")
+        }
+        .accessibilityIdentifier("contextPortRibbonWatcherPause")
+    }
+
+    private func toggleWatcherPause() {
+        if watcherPause.manuallyPaused { watcherPause.resumeManually() }
+        else { watcherPause.pauseManually() }
     }
 
     private var readyAccessibilityLabel: String {
