@@ -1146,7 +1146,8 @@ enum ChatHealth {
                             }
                             try ledger.advance(requestKey, to: .running)
                             status("Running approved endpoint request.")
-                            let result = try await WorkspaceEndpointClient.run(card, operation: request.operation, tool: tool, text: text)
+                            let result = try await WorkspaceEndpointClient.run(card, operation: request.operation, tool: tool, text: text,
+                                canProceed: { stillAllowed() && registry.enabled(endpointID) == card })
                             guard stillAllowed(), registry.enabled(endpointID) == card else {
                                 throw NativeFileError("Endpoint request may have completed; authorization changed. Do not replay automatically.")
                             }
