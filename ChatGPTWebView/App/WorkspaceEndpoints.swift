@@ -8,6 +8,12 @@ enum WorkspaceEndpointKind: String, Codable, CaseIterable, Identifiable {
     var title: String { self == .mcp ? "MCP server" : "HTTP server" }
 }
 
+enum WorkspaceMCPTransport: String, Codable, CaseIterable, Identifiable {
+    case streamableHTTP, legacySSE
+    var id: String { rawValue }
+    var title: String { self == .streamableHTTP ? "Streamable HTTP" : "Legacy HTTP + SSE" }
+}
+
 struct WorkspaceEndpoint: Codable, Identifiable, Equatable {
     var id = UUID()
     var name = ""
@@ -16,18 +22,48 @@ struct WorkspaceEndpoint: Codable, Identifiable, Equatable {
     var chatEnabled = false
     // Stored only in the device-only Keychain registry, never in layout JSON.
     var bearer = ""
+    var transport: WorkspaceMCPTransport?
+    var allowLocalHTTP: Bool?
+    var oauth: WorkspaceOAuthConfiguration?
+    var oauthToken: WorkspaceOAuthToken?
+
+    var usesLegacySSE: Bool { kind == .mcp && transport == .legacySSE }
+    var credentialDescription: String {
+        if oauth != nil { return "saved OAuth access token" }
+        return bearer.isEmpty ? "none" : "saved local bearer token"
+    }
+
+    func accessToken() throws -> String {
+        guard let oauth else { return bearer }
+        guard let token = oauthToken, token.configuration == oauth, token.resource == address,
+              token.expiresAt.map({ $0 > Date().addingTimeInterval(15) }) ?? true else {
+            throw NativeFileError("OAuth login required or expired. Open the endpoint card to sign in or refresh; no automatic retry.")
+        }
+        return token.accessToken
+    }
+
+    // Strict numeric loopback/RFC1918 IPv4 only; no DNS resolution or global ATS relaxation.
+    static func localHost(_ host: String) -> Bool {
+        let fields = host.split(separator: ".", omittingEmptySubsequences: false)
+        let octets = fields.compactMap { UInt8($0) }
+        guard fields.count == 4, octets.count == 4,
+              zip(fields, octets).allSatisfy({ String($0.0) == String($0.1) }) else { return false }
+        return octets[0] == 127 || octets[0] == 10 || (octets[0] == 172 && (16...31).contains(octets[1])) || (octets[0] == 192 && octets[1] == 168)
+    }
 
     func validatedURL() throws -> URL {
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               name.utf8.count <= 100, address.utf8.count <= 2048,
-              let parts = URLComponents(string: address), parts.scheme == "https",
+              let parts = URLComponents(string: address),
               let host = parts.host, !host.isEmpty, parts.user == nil,
               parts.password == nil, parts.fragment == nil, parts.query == nil,
               let url = parts.url,
+              parts.scheme == "https" || (parts.scheme == "http" && allowLocalHTTP == true && Self.localHost(host) && bearer.isEmpty && oauth == nil),
               bearer.utf8.count <= 4096,
               bearer.unicodeScalars.allSatisfy({ $0.value >= 33 && $0.value <= 126 }) else {
-            throw NativeFileError("Enter a name and HTTPS endpoint URL without embedded credentials, query or fragment. Optional bearer tokens must be printable ASCII without spaces.")
+            throw NativeFileError("Enter a name and HTTPS URL without credentials, query or fragment. HTTP requires explicit LAN opt-in, a private numeric IPv4 address, and no authentication. Bearer tokens must be printable ASCII without spaces.")
         }
+        if let oauth { try oauth.validate() }
         return url
     }
 }
@@ -103,7 +139,7 @@ final class WorkspaceEndpointRegistry: ObservableObject {
 
 // Reject redirects rather than sending credentials or approved arguments to a
 // different server. Default platform TLS trust is retained.
-private final class EndpointNoRedirect: NSObject, URLSessionTaskDelegate {
+final class EndpointNoRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,
@@ -127,6 +163,7 @@ enum WorkspaceEndpointClient {
     static func run(_ card: WorkspaceEndpoint, operation: String, tool: String?, text: String?,
                     canProceed: @MainActor () -> Bool) async throws -> (Data, Bool) {
         let url = try card.validatedURL()
+        let accessToken = try card.accessToken()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 15
         configuration.timeoutIntervalForResource = 30
@@ -136,13 +173,13 @@ enum WorkspaceEndpointClient {
         let session = URLSession(configuration: configuration, delegate: EndpointNoRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
 
-        func request(_ method: String, body: Data? = nil, version: String? = nil, sessionID: String? = nil) -> URLRequest {
-            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        func request(_ method: String, body: Data? = nil, version: String? = nil, sessionID: String? = nil, destination: URL? = nil) -> URLRequest {
+            var req = URLRequest(url: destination ?? url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
             req.httpMethod = method
             req.httpBody = body
             req.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
             if body != nil { req.setValue("application/json", forHTTPHeaderField: "Content-Type") }
-            if !card.bearer.isEmpty { req.setValue("Bearer " + card.bearer, forHTTPHeaderField: "Authorization") }
+            if !accessToken.isEmpty { req.setValue("Bearer " + accessToken, forHTTPHeaderField: "Authorization") }
             if let version { req.setValue(version, forHTTPHeaderField: "MCP-Protocol-Version") }
             if let sessionID { req.setValue(sessionID, forHTTPHeaderField: "Mcp-Session-Id") }
             return req
@@ -196,13 +233,13 @@ enum WorkspaceEndpointClient {
         // Redact exact configured bearer strings from returned text, including
         // nested strings and object keys. This is not a general DLP guarantee.
         func redact(_ value: Any) -> Any {
-            guard !card.bearer.isEmpty else { return value }
-            if let string = value as? String { return string.replacingOccurrences(of: card.bearer, with: "[redacted]") }
+            guard !accessToken.isEmpty else { return value }
+            if let string = value as? String { return string.replacingOccurrences(of: accessToken, with: "[redacted]") }
             if let array = value as? [Any] { return array.map(redact) }
             if let object = value as? [String: Any] {
                 var safe: [String: Any] = [:]
                 for (key, value) in object {
-                    safe[key.replacingOccurrences(of: card.bearer, with: "[redacted]")] = redact(value)
+                    safe[key.replacingOccurrences(of: accessToken, with: "[redacted]")] = redact(value)
                 }
                 return safe
             }
@@ -220,6 +257,12 @@ enum WorkspaceEndpointClient {
             let (data, http) = try await exchange(request("GET"))
             guard let body = String(data: data, encoding: .utf8), !body.contains("\0") else { throw NativeFileError("Server response is not UTF-8 text.") }
             return try result(["status": http.statusCode, "body": body])
+        }
+
+        if card.usesLegacySSE {
+            let legacy = try await LegacyWorkspaceMCP.run(url: url, token: accessToken, session: session,
+                operation: operation, tool: tool, text: text, canProceed: canProceed)
+            return try result(legacy.0, passed: legacy.1)
         }
 
         func rpc(_ method: String, params: [String: Any], version: String? = nil, sessionID: String? = nil) async throws -> ([String: Any], HTTPURLResponse) {
@@ -280,12 +323,27 @@ struct WorkspaceEndpointEditor: View {
                 }
                 TextField("https://server.example/mcp", text: $card.address)
                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                SecureField("Optional bearer token", text: $card.bearer)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                if card.kind == .mcp {
+                    Picker("Transport", selection: Binding(
+                        get: { card.transport ?? .streamableHTTP },
+                        set: { card.transport = $0 })) {
+                        ForEach(WorkspaceMCPTransport.allCases) { Text($0.title).tag($0) }
+                    }
+                }
+                Toggle("Allow unencrypted local HTTP", isOn: Binding(
+                    get: { card.allowLocalHTTP ?? false }, set: { card.allowLocalHTTP = $0 }))
+                if card.allowLocalHTTP == true {
+                    Text("Only numeric private IPv4 or loopback addresses, without authentication. Requests and responses are unencrypted. Use a trusted network.").font(.caption).foregroundStyle(.orange)
+                }
+                if card.oauth == nil {
+                    SecureField("Optional bearer token", text: $card.bearer)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                }
                 Toggle("Allow authorized chats to discover this card", isOn: $card.chatEnabled)
-                Text("Only the saved HTTPS URL is contacted. Tokens stay in the device Keychain. Every network request from chat requires local review of the endpoint and exact arguments. HTTP server cards support GET; MCP cards support tool discovery and invocation.")
+                Text("Tokens stay in the device Keychain. Every network request from chat requires local review of the endpoint and exact arguments. HTTP server cards support GET; MCP cards support tool discovery and invocation.")
                     .font(.caption)
             }
+            WorkspaceOAuthControls(card: $card)
             Button("Save endpoint card") {
                 do { try registry.save(card); dismiss() } catch { self.error = error.localizedDescription }
             }
