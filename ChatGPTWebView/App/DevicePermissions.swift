@@ -429,3 +429,41 @@ struct LocalFileEditor: View {
         }
     }
 }
+
+
+// One persistent preference for every authorization surface. The current
+// conversation ID is runtime scope, never a second user opt-in.
+struct AutomaticChatAuthorizationControl: View {
+    @AppStorage("device.automaticRequests") private var automaticRequests = true
+    @AppStorage("device.autoStart") private var autoStart = true
+    @AppStorage("device.healthThread") private var thread = ""
+
+    var body: some View {
+        Toggle("Automatically authorize saved chats", isOn: Binding(
+            get: { automaticRequests },
+            set: { enabled in
+                if enabled {
+                    automaticRequests = true
+                } else {
+                    ChatHealth.revokeAutomaticRequests()
+                }
+            }))
+            .accessibilityIdentifier("persistentAutomaticChatAuthorization")
+        if !automaticRequests {
+            Label("Automatic chat authorization is off", systemImage: "lock")
+                .font(.caption)
+        } else if !autoStart {
+            Label("Enable automatic startup to run automatic requests", systemImage: "exclamationmark.circle")
+                .font(.caption)
+        } else if thread.isEmpty {
+            Label("Ready — awaiting an eligible saved chat", systemImage: "checkmark.circle")
+                .font(.caption)
+        } else {
+            Label("Automatic authorization enabled", systemImage: "checkmark.circle")
+                .font(.caption)
+        }
+        Text("This setting persists across app restarts and saved ChatGPT conversations. Return to a loaded saved chat to activate its scope automatically. No per-chat authorization button is needed. Temporary chats and dedicated agent targets are not automatically authorized.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+}
