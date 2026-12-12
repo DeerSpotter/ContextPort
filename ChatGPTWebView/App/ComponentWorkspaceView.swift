@@ -9,6 +9,9 @@ struct ComponentWorkspaceView: View {
     @ObservedObject private var custom = CustomToolRegistry.shared
     @ObservedObject private var endpoints = WorkspaceEndpointRegistry.shared
     @State private var endpointDraft: WorkspaceEndpoint?
+    @AppStorage("device.ai.endpoints") private var allowEndpointRequests = false
+    @AppStorage("device.ai.approvalPopup") private var allowEndpointApprovals = true
+    @AppStorage("device.ai.enabled") private var deviceAIEnabled = true
     @AppStorage("device.commandMonitorStatus") private var monitor = "Monitor not started."
     @State private var store: WorkspaceConfigurationStore?
     @State private var draft = WorkspaceConfiguration()
@@ -99,6 +102,12 @@ struct ComponentWorkspaceView: View {
                 .accessibilityIdentifier("workspace-add-endpoint")
                 .disabled(!endpoints.failure.isEmpty)
             }
+            Toggle("Allow chat endpoint requests", isOn: $allowEndpointRequests)
+                .font(.caption)
+                .disabled(!allowEndpointApprovals || !deviceAIEnabled)
+            if !allowEndpointApprovals || !deviceAIEnabled {
+                Text("Enable device AI and approval requests in Device Permissions to use custom endpoints.").font(.caption2).foregroundStyle(.secondary)
+            }
             if !endpoints.failure.isEmpty {
                 Text(verbatim: endpoints.failure).font(.caption).foregroundStyle(.red)
                 Button("Reload endpoints") { endpoints.reload() }
@@ -109,7 +118,7 @@ struct ComponentWorkspaceView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Label(card.name, systemImage: card.kind == .mcp ? "point.3.connected.trianglepath.dotted" : "server.rack").font(.headline)
                             Text(card.kind.title).font(.caption)
-                            Text(card.chatEnabled ? "Chat enabled · reviewed calls" : "Chat access off").font(.caption2).foregroundStyle(.secondary)
+                            Text(card.chatEnabled && allowEndpointRequests && allowEndpointApprovals && deviceAIEnabled ? "Chat enabled · reviewed calls" : "Chat access off").font(.caption2).foregroundStyle(.secondary)
                         }
                         .frame(maxWidth: .infinity, minHeight: 80, alignment: .topLeading)
                         .padding(12)
