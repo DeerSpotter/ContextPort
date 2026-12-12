@@ -1,5 +1,16 @@
 # Rootless Applications package
 
-The source IPA workflow publishes the existing IPA plus a standard rootless DEB with package ID `com.deerspotter.contextport`, architecture `iphoneos-arm64`, and payload `/var/jb/Applications/ContextPort.app`. The packaging step reuses the built app bundle, preserves its existing executable signatures and ordinary permissions, and uses uicache for normal app registration/unregistration. It adds no entitlements, privileged helper, process-policy exception, setuid mode, or sudo policy change. The package does not itself guarantee subprocess execution or resolve EPERM. Install through the compatible rootless package manager. Back up ContextPort data before migration, and do not install two copies sharing the same bundle ID. Data-container/keychain continuity and app launch require device verification; migration is not automated. The IPA remains available. Packaging, registration and device execution have not yet been verified.
+The source workflow publishes the regular IPA plus a rootless DEB named ContextPort Rootless. Package ID `com.deerspotter.contextport` remains stable to upgrade the earlier experimental DEB. App identity is separate from the regular IPA:
 
-The device reported `unsupported PAX tar header type 'x'` from dpkg 1.22.6 during unpack of build 592. Use GNU tar format for both members, including GNU long-name records where needed; normalize filesystem mtimes to whole seconds. This replaces the incompatible archive encoding without changing bundled executable bytes or privileges.
+| Property | Regular IPA | Rootless DEB |
+| --- | --- | --- |
+| Display name | ContextPort | ContextPort Rootless |
+| Bundle ID | com.deerspotter.ChatGPTWebView | com.deerspotter.ChatGPTWebView.rootless |
+| Install path | Installer-managed | /var/jb/Applications/ContextPortRootless.app |
+| OAuth callback | com.deerspotter.contextport.oauth:/callback | com.deerspotter.contextport.rootless.oauth:/callback |
+
+The packaging step reuses the finished application and re-signs the outer bundle with the existing signing policy, remapping app identity values only. It does not change nested executable signatures, grant additional privileges, change sudo policy, or add a privileged daemon. App registration uses the normal package-manager uicache scripts. The original IPA is not changed by this step.
+
+Each edition has separate application preferences, data and identity-specific keychain groups. No existing session or credentials are copied. OAuth public-client registrations may need the new callback. Do not enable competing local server listeners on the same port in both apps. Existing data from the original app is not migrated. If the previous experimental DEB was installed with the original IPA's bundle ID, its stale app registration may require repair; this change does not automatically remove or modify the IPA.
+
+Build 592 failed unpacking on dpkg 1.22.6 with `unsupported PAX tar header type 'x'`. Both tar members now use GNU tar format, with whole-second timestamps, preserving long names. The corrected package installed but the application crashed at startup; the crash report is still required to diagnose that failure. Separate identity does not guarantee that startup or terminal execution will work. Side-by-side installation, actual launch and data isolation remain to be verified on device.
