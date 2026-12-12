@@ -1112,7 +1112,9 @@ enum ChatHealth {
                             let text = request.params.text
                             var review: [String: Any] = ["name": card.name, "endpoint": card.address,
                                 "operation": request.operation, "kind": card.kind.rawValue,
-                                "authentication": card.bearer.isEmpty ? "none" : "saved local bearer token",
+                                "authentication": card.credentialDescription,
+                                "transport": card.kind == .mcp ? (card.usesLegacySSE ? "legacy HTTP + SSE" : "Streamable HTTP") : "HTTP GET",
+                                "connection_security": card.address.hasPrefix("http://") ? "Unencrypted local HTTP — arguments and responses are visible to the network" : "HTTPS",
                                 "result_release": "Return endpoint output to the originating chat"]
                             if card.kind == .server {
                                 guard request.operation == "endpoint_call", tool == "get", text == nil || text == "{}" else {
@@ -1131,6 +1133,8 @@ enum ChatHealth {
                                 review["tool"] = tool
                                 review["arguments"] = try WorkspaceEndpointClient.arguments(text)
                             }
+                            _ = try card.validatedURL()
+                            _ = try card.accessToken()
                             let encoded = try JSONSerialization.data(withJSONObject: review, options: [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes])
                             let center = ApprovalRequestCenter.shared
                             try ledger.advance(requestKey, to: .awaitingApproval)
