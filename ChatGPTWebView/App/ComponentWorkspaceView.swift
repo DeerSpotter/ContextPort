@@ -7,6 +7,8 @@ import UIKit
 struct ComponentWorkspaceView: View {
     @ObservedObject private var companion = CompanionSession.shared
     @ObservedObject private var custom = CustomToolRegistry.shared
+    @ObservedObject private var endpoints = WorkspaceEndpointRegistry.shared
+    @State private var endpointDraft: WorkspaceEndpoint?
     @AppStorage("device.commandMonitorStatus") private var monitor = "Monitor not started."
     @State private var store: WorkspaceConfigurationStore?
     @State private var draft = WorkspaceConfiguration()
@@ -54,6 +56,7 @@ struct ComponentWorkspaceView: View {
                     Button("Reload configuration") { reload() }
                     Button("Back up and restore bundled workspace", role: .destructive) { recovering = true }
                 }
+                endpointCards
                 if !status.isEmpty {
                     Text(verbatim: status).font(.footnote).textSelection(.enabled)
                 }
@@ -67,7 +70,10 @@ struct ComponentWorkspaceView: View {
             .padding()
         }
         .navigationTitle(serverNavigation == nil ? "Component Workspace" : "ContextPort Workspace")
-        .onAppear { reload() }
+        .onAppear { reload(); endpoints.reload() }
+        .sheet(item: $endpointDraft) { card in
+            NavigationStack { WorkspaceEndpointEditor(card: card) }
+        }
         .sheet(isPresented: $editing) { editor }
         .confirmationDialog("Back up the unreadable store and restore the bundled workspace?",
                             isPresented: $recovering, titleVisibility: .visible) {
@@ -77,6 +83,44 @@ struct ComponentWorkspaceView: View {
                     reload()
                     status = backup.map { "Recovered. Backup: " + $0.lastPathComponent } ?? "Bundled workspace restored."
                 } catch { status = error.localizedDescription }
+            }
+        }
+    }
+
+    private var endpointCards: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Custom endpoints").font(.headline)
+                Spacer()
+                Button { endpointDraft = WorkspaceEndpoint() } label: {
+                    Image(systemName: "plus.circle").font(.title3)
+                }
+                .accessibilityLabel("Add server or MCP endpoint card")
+                .accessibilityIdentifier("workspace-add-endpoint")
+                .disabled(!endpoints.failure.isEmpty)
+            }
+            if !endpoints.failure.isEmpty {
+                Text(verbatim: endpoints.failure).font(.caption).foregroundStyle(.red)
+                Button("Reload endpoints") { endpoints.reload() }
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: CGFloat(store?.active.minimumCardWidth ?? 160)), spacing: 12)], spacing: 12) {
+                ForEach(endpoints.cards) { card in
+                    Button { endpointDraft = card } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label(card.name, systemImage: card.kind == .mcp ? "point.3.connected.trianglepath.dotted" : "server.rack").font(.headline)
+                            Text(card.kind.title).font(.caption)
+                            Text(card.chatEnabled ? "Chat enabled · reviewed calls" : "Chat access off").font(.caption2).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 80, alignment: .topLeading)
+                        .padding(12)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if endpoints.cards.isEmpty && endpoints.failure.isEmpty {
+                Text("Tap + to add a server or MCP endpoint.").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
