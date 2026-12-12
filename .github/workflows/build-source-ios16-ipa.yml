@@ -300,11 +300,27 @@ jobs:
             python3 ios-mcp/native/prepare_perl_recovery.py --verify-ipa "${packages[0]}"
           } 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
 
+      - name: Package rootless Applications installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            shopt -s nullglob
+            packages=(artifacts/*.ipa)
+            if [[ "${#packages[@]}" -ne 1 ]]; then
+              echo "error: Expected one IPA for rootless app packaging" >&2
+              exit 1
+            fi
+            python3 ios-mcp/native/package_rootless_app.py "${packages[0]}" "artifacts/ContextPort-${SOURCE_SHA::7}-Rootless.deb"
+          } 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: ContextPort-${{ inputs.configuration || 'Release' }}-${{ env.SOURCE_SHA }}
-          path: artifacts/*.ipa
+          path: |
+            artifacts/*.ipa
+            artifacts/*-Rootless.deb
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
