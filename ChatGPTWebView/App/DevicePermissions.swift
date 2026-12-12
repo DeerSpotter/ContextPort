@@ -84,22 +84,8 @@ struct AIFilePermissionControls: View {
             NavigationLink("Sudo Credentials") { SudoCredentialView() }
             Text("Live UI inspection returns current app and ChatGPT control geometry, structural markers and composer state. It does not return message text, draft text, credentials, screenshots or other apps.").font(.caption)
             Text(thread.isEmpty ? "No active saved chat." : "Active authorized chat " + String(thread.split(separator: "|").last ?? ""))
-            Toggle("Automatic authorization for all saved chats", isOn: Binding(
-                get: { automaticRequests },
-                set: { value in
-                    if value { automaticRequests = true }
-                    else { ChatHealth.revokeAutomaticRequests() }
-                }))
-            if thread.isEmpty {
-                Button("Authorize current saved chat") {
-                    NotificationCenter.default.post(name: ChatHealth.authorize, object: nil)
-                }
-            } else {
-                Button("Authorize the currently open chat") {
-                    NotificationCenter.default.post(name: ChatHealth.authorize, object: nil)
-                }
-            }
-            Text("Switching chats authorizes the new chat automatically and resets its shared folder to AI Files.")
+            AutomaticChatAuthorizationControl()
+            Text("Switching saved chats automatically selects the new conversation and resets its shared folder to AI Files. Individual operation approvals remain required.")
             Button("Revoke chat and reset shared folder", role: .destructive) {
                 ChatHealth.revokeAutomaticRequests()
             }.disabled(!automaticRequests)
