@@ -203,6 +203,13 @@ final class PerformanceProfiler: NSObject {
           follow:read(recovery?.performanceCounters?.follow),
           optimization:read(recovery?.performanceCounters?.optimization),
           guard:read(guardState?.performanceCounters),
+          guard_index:guardState?.performanceCounters ? {
+            rebuilds:guardState.performanceCounters.index_rebuilds,
+            hit_test_passes:guardState.performanceCounters.hit_test_passes,
+            mutation_batches:guardState.performanceCounters.mutation_batches,
+            mutation_callback_total_ms:guardState.performanceCounters.index_total_ms,
+            mutation_callback_max_ms:guardState.performanceCounters.index_max_ms
+          } : null,
           follow_timer_scheduled:!!recovery?.followTimer,
           optimization_timer_scheduled:!!recovery?.domTimer,
           guard_timer_scheduled:!!guardState?.timer
@@ -223,6 +230,15 @@ final class PerformanceProfiler: NSObject {
                       count.isFinite, total.isFinite, max.isFinite,
                       count >= 0, total >= 0, max >= 0, count <= 1e12, total <= 1e12, max <= 1e12 else { continue }
                 report[key] = ["count": count, "total_ms": total, "max_ms": max, "mean_ms": count > 0 ? total / count : 0]
+            }
+            if let rawIndex = object["guard_index"] as? [String: Any] {
+                var index: [String: Double] = [:]
+                for key in ["rebuilds", "hit_test_passes", "mutation_batches", "mutation_callback_total_ms", "mutation_callback_max_ms"] {
+                    if let value = rawIndex[key] as? Double, value.isFinite, value >= 0, value <= 1e12 {
+                        index[key] = value
+                    }
+                }
+                if !index.isEmpty { report["guard_index"] = index }
             }
             for key in ["follow_timer_scheduled", "optimization_timer_scheduled", "guard_timer_scheduled"] {
                 if let scheduled = object[key] as? Bool { report[key] = scheduled }
