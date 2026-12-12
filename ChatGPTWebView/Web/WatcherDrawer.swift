@@ -92,6 +92,7 @@ struct WatcherDrawer: View {
     }
     private var subtitle: String {
         if scope == nil { return "Open a saved ChatGPT conversation to watch its activity." }
+        if scrollPause.manuallyPaused { return scrollPause.status }
         if !automaticEnabled { return "Automatic requests disabled" }
         if !active { return "Watcher presentation paused" }
         if scrollPause.isPaused { return scrollPause.status }
@@ -103,19 +104,48 @@ struct WatcherDrawer: View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
-                    if scrollPause.isPaused && active && automaticEnabled {
-                        Image(systemName: "pause.circle.fill").foregroundStyle(.secondary)
-                            .accessibilityLabel("Watcher paused while scrolling")
-                    } else if working { ProgressView().controlSize(.small).accessibilityLabel("Activity in progress") }
-                    else {
-                        Image(systemName: companion.sampleVerified ? "checkmark.circle.fill" : "exclamationmark.circle")
-                            .foregroundStyle(companion.sampleVerified ? Color.green : Color.secondary)
+                    Button {
+                        if scrollPause.manuallyPaused { scrollPause.resumeManually() }
+                        else { scrollPause.pauseManually() }
+                    } label: {
+                        Group {
+                            if scrollPause.manuallyPaused {
+                                Image(systemName: "play.circle.fill").foregroundStyle(Color.orange)
+                            } else if scrollPause.isPaused && active && automaticEnabled {
+                                Image(systemName: "pause.circle.fill").foregroundStyle(.secondary)
+                            } else if working {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: companion.sampleVerified ? "checkmark.circle.fill" : "exclamationmark.circle")
+                                    .foregroundStyle(companion.sampleVerified ? Color.green : Color.secondary)
+                            }
+                        }
+                        .frame(minWidth: 28, minHeight: 38)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(scrollPause.manuallyPaused ? "Resume watcher" : "Manually pause watcher")
+                    .accessibilityIdentifier("contextPortWatcherManualPause")
                     VStack(alignment: .leading, spacing: 2) {
                         Text(headline).font(.caption.weight(.semibold)).lineLimit(1)
                         Text(subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     }
-                    Spacer(minLength: 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: 40)
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 16, coordinateSpace: .global)
+                        .onChanged { value in
+                            if value.translation.height >= 24 && value.translation.height > abs(value.translation.width) {
+                                scrollPause.pauseManually()
+                            }
+                        }
+                        .onEnded { value in
+                            if value.translation.height <= -24 && -value.translation.height > abs(value.translation.width) {
+                                scrollPause.resumeManually()
+                            }
+                        })
+                    .accessibilityAction(named: Text("Pause watcher")) { scrollPause.pauseManually() }
+                    .accessibilityAction(named: Text("Resume watcher")) { scrollPause.resumeManually() }
                     Button { setUserHeight(detailHeight > 0 ? 0 : suggestedHeight) } label: {
                         Image(systemName: detailHeight > 0 ? "chevron.up" : "chevron.down")
                             .frame(width: 36, height: 38)
@@ -182,7 +212,7 @@ struct WatcherDrawer: View {
                         Toggle("Expand automatically while GPT works", isOn: $autoExpand)
                             .font(.caption)
                         WatcherScrollPauseControls()
-                        Text("Live, on-device status. No inferred progress percentage or access to GPT's private reasoning. Sliding this panel does not pause the watcher.")
+                        Text("Swipe down on the watcher status text to pause the watcher and its timer; swipe up or tap the play icon to resume. The lower handle still adjusts panel height. Live on-device status only; no inferred progress percentage or private reasoning.")
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                     .padding(12)
