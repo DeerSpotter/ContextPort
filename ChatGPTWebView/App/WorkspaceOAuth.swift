@@ -11,8 +11,9 @@ struct WorkspaceOAuthConfiguration: Codable, Equatable {
     var clientID = ""
     var scope = ""
     var sendResource = true
-    static let callback = "com.deerspotter.contextport.oauth:/callback"
-    static let scheme = "com.deerspotter.contextport.oauth"
+    static let scheme = Bundle.main.bundleIdentifier == "com.deerspotter.ChatGPTWebView.rootless"
+        ? "com.deerspotter.contextport.rootless.oauth" : "com.deerspotter.contextport.oauth"
+    static let callback = scheme + ":/callback"
 
     static func secureURL(_ value: String) throws -> URL {
         guard value.utf8.count <= 2048, let parts = URLComponents(string: value),
