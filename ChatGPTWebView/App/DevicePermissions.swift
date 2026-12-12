@@ -13,6 +13,7 @@ enum AIFilePermissions {
     static let storageOperations = ["storage_scan"]
     static let processOperations = ["process_list"]
     static let terminalOperations = ["terminal_propose"]
+    static let endpointOperations = ["endpoint_list", "endpoint_tools", "endpoint_call"]
 
     static func allowsReviewedSudo(defaults: UserDefaults = .standard) -> Bool {
         allows("terminal_propose", defaults: defaults) && defaults.bool(forKey: "device.ai.sudoTerminal")
@@ -30,6 +31,7 @@ enum AIFilePermissions {
         case "storage_scan": return enabled("device.ai.storageScan", true) && enabled("device.ai.approvalPopup", true)
         case "process_list": return enabled("device.ai.processList", true) && enabled("device.ai.approvalPopup", true)
         case "terminal_propose": return enabled("device.ai.terminal", false) && enabled("device.ai.approvalPopup", true) && !defaults.bool(forKey: "device.extensionSafeMode")
+        case "endpoint_list", "endpoint_tools", "endpoint_call": return enabled("device.ai.endpoints", false) && enabled("device.ai.approvalPopup", true)
         case "inspect_ui": return enabled("device.ai.inspectUI", true)
         case "cloud_watch_status": return enabled("device.ai.cloudWatch", true)
         case "agent_list", "agent_delegate", "agent_status": return enabled("device.ai.agents", false)
@@ -57,6 +59,7 @@ struct AIFilePermissionControls: View {
     @AppStorage("device.ai.approvalPopup") private var approvalPopup = true
     @AppStorage("device.ai.storageScan") private var storageScan = true
     @AppStorage("device.ai.processList") private var processList = true
+    @AppStorage("device.ai.endpoints") private var endpoints = false
     @AppStorage("device.ai.terminal") private var terminal = false
     @AppStorage("device.ai.sudoTerminal") private var sudoTerminal = false
     @AppStorage("device.nativeFileGrant") private var grant = Data()
@@ -72,6 +75,7 @@ struct AIFilePermissionControls: View {
                 Toggle("Request text creation or replacement", isOn: $write)
                 Toggle("Request single-file deletion", isOn: $delete)
                 Toggle("Allow reviewed custom tool requests", isOn: $custom)
+                Toggle("Allow reviewed custom endpoint requests", isOn: $endpoints).disabled(!approvalPopup)
                 Toggle("Allow live UI structure inspection", isOn: $inspectUI)
                 Toggle("Allow chat-bound cloud watch results", isOn: $cloudWatch)
                 Toggle("Allow general approval requests", isOn: $approvalPopup)
