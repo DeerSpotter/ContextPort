@@ -10,6 +10,17 @@
 #import <poll.h>
 #import <stdlib.h>
 
+// Volatile stores preserve the stack-buffer wipe in optimized builds without
+// depending on explicit_bzero, which is unavailable in the target iOS SDK.
+// This clears this temporary buffer, not other NSString or OS-owned copies.
+static void CPWipeTemporaryBytes(void *buffer, size_t length) {
+    volatile unsigned char *bytes = (volatile unsigned char *)buffer;
+    while (length > 0) {
+        *bytes++ = 0;
+        --length;
+    }
+}
+
 static NSDictionary *CPShellError(NSString *stage, int code) {
     return @{@"error": [NSString stringWithFormat:@"%@: %s (errno %d)", stage, strerror(code), code]};
 }
@@ -44,7 +55,7 @@ static NSDictionary<NSString *, id> *CPRunShell(NSString *command, NSString *dir
         // The password enters only the validation process, never the command subprocess.
         char bytes[1026] = {0};
         if (![password getCString:bytes maxLength:sizeof(bytes)-1 encoding:NSUTF8StringEncoding]) {
-            explicit_bzero(bytes, sizeof(bytes)); close(input[0]); close(input[1]); close(out[0]); close(out[1]); return CPShellError(@"encode sudo credential", EINVAL);
+            CPWipeTemporaryBytes(bytes, sizeof(bytes)); close(input[0]); close(input[1]); close(out[0]); close(out[1]); return CPShellError(@"encode sudo credential", EINVAL);
         }
         size_t length = strlen(bytes); bytes[length++] = '\n';
         size_t sent = 0; int writeError = 0;
@@ -54,7 +65,7 @@ static NSDictionary<NSString *, id> *CPRunShell(NSString *command, NSString *dir
             if (n < 0 && errno == EINTR) continue;
             writeError = n < 0 ? errno : EIO; break;
         }
-        explicit_bzero(bytes, sizeof(bytes));
+        CPWipeTemporaryBytes(bytes, sizeof(bytes));
         close(input[1]); input[1] = -1;
         if (writeError) { close(input[0]); close(out[0]); close(out[1]); return CPShellError(@"write sudo authentication input", writeError); }
     }
