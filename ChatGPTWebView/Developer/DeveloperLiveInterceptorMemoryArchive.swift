@@ -40,6 +40,7 @@ private struct DeveloperLiveArchiveSummary: Codable {
     let sessions: [String]
     let eventKinds: [String: Int]
     let eventsWithBodyPreviews: Int
+    let nativeEventCount: Int
     let captureFingerprint: String
 }
 
@@ -263,13 +264,14 @@ final class DeveloperLiveInterceptorMemoryArchiveBuilder {
         }.count
 
         let captureSummary = DeveloperLiveArchiveSummary(
-            formatVersion: 1,
+            formatVersion: 2,
             generatedAt: generatedAt,
             retainedEventCount: events.count,
             droppedEventCount: droppedEventCount,
             sessions: sessions,
             eventKinds: eventKinds,
             eventsWithBodyPreviews: eventsWithBodyPreviews,
+            nativeEventCount: events.filter { $0.kind == "native" }.count,
             captureFingerprint: fingerprint
         )
         try writer.add(
@@ -278,7 +280,7 @@ final class DeveloperLiveInterceptorMemoryArchiveBuilder {
         )
 
         let manifest = DeveloperLiveArchiveManifest(
-            formatVersion: 1,
+            formatVersion: 2,
             generatedAt: generatedAt,
             retainedEventCount: events.count,
             droppedEventCount: droppedEventCount,
@@ -306,6 +308,8 @@ final class DeveloperLiveInterceptorMemoryArchiveBuilder {
         page URL, event URL, transport type, phase, status, timing, size, and JSON file path.
 
         Events contains every live event retained by ContextPort at the moment Save was pressed.
+        Native events use kind=native and carry component.phase, request correlation ID and bounded
+        diagnostic detail. Native file contents, credentials and folder paths are not collected.
         Request and response body previews appear only when bounded previews were enabled and the
         payload was eligible for capture. Cookies, authorization headers, and unrestricted streaming
         bodies are not collected by the Live Interceptor.
@@ -378,13 +382,14 @@ final class DeveloperLiveInterceptorMemoryArchiveBuilder {
 
         Generated: \(ISO8601DateFormatter().string(from: generatedAt))
 
-        This Memory contains one ZIP attachment with every live WKWebView event retained when Save was pressed.
+        This Memory contains one ZIP attachment with every live WKWebView and native ContextPort event retained when Save was pressed.
 
         ## Capture Summary
 
         - Retained events: \(events.count)
         - Dropped older events: \(droppedEventCount)
         - Provider/profile sessions: \(sessions.count)
+        - Native app events: \(events.filter { $0.kind == "native" }.count)
         - Events with bounded body previews: \(previewCount)
         - Capture fingerprint: \(fingerprint)
 

@@ -1,0 +1,130 @@
+import XCTest
+
+final class NativeControlsTests: XCTestCase {
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+    }
+
+    private func launchApp() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments += ["-device.autoStart", "NO",
+                                "-CheckForUpdatesOnStart", "NO",
+                                "-restoreLastChatEnabled", "NO",
+                                "-developerModeEnabled", "NO"]
+        app.launch()
+        return app
+    }
+
+    func testSettingsOpensAndClosesRepeatedly() {
+        let app = launchApp()
+        let settings = app.buttons["contextPortSettings"]
+        for _ in 0..<2 {
+            XCTAssertTrue(settings.waitForExistence(timeout: 20), "Settings ribbon control missing")
+            settings.tap()
+            let done = app.buttons["contextPortSettingsDone"]
+            XCTAssertTrue(done.waitForExistence(timeout: 10), "Native Settings route did not open")
+            XCTAssertTrue(app.navigationBars["Settings"].exists, "Settings navigation bar missing")
+            done.tap()
+            XCTAssertTrue(settings.waitForExistence(timeout: 10), "Ribbon not restored after Settings")
+        }
+    }
+
+    func testSharedFolderPickerDoesNotRequireProtectedReader() {
+        let app = launchApp()
+        let settings = app.buttons["contextPortSettings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 20))
+        settings.tap()
+        let permissions = app.buttons["Device Permissions"]
+        XCTAssertTrue(permissions.waitForExistence(timeout: 10))
+        permissions.tap()
+        let choose = app.buttons["Choose device folder"]
+        if !choose.isHittable { app.swipeUp() }
+        XCTAssertTrue(choose.waitForExistence(timeout: 10))
+        choose.tap()
+        XCTAssertTrue(app.staticTexts["sharedFolderName"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["chooseNativeSharedFolder"].exists)
+    }
+
+    func testDevicePanelOpensClosesAndReopens() {
+        let app = launchApp()
+        let connect = app.buttons["contextPortConnectTest"]
+        for _ in 0..<2 {
+            XCTAssertTrue(connect.waitForExistence(timeout: 20), "Device ribbon control missing")
+            connect.tap()
+            let done = app.buttons["contextPortConnectDone"]
+            XCTAssertTrue(done.waitForExistence(timeout: 10), "Device panel did not open")
+            XCTAssertTrue(app.navigationBars["ContextPort Workspace"].exists, "Workspace is not the server landing page")
+            XCTAssertTrue(app.staticTexts["commandMonitorState"].waitForExistence(timeout: 10),
+                          "Monitor status unavailable")
+            done.tap()
+            XCTAssertTrue(connect.waitForExistence(timeout: 10), "Ribbon not restored")
+        }
+    }
+
+    func testBundledRuntimeExecutesCommandsWithoutExternalDependencies() {
+        let app = launchApp()
+        let connect = app.buttons["contextPortConnectTest"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 20), "Connect & Test ribbon missing")
+        connect.tap()
+        let diagnostics = app.buttons["contextPortConnectionDiagnostics"]
+        for _ in 0..<8 {
+            if diagnostics.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(diagnostics.isHittable, "Connection & Diagnostics navigation missing")
+        diagnostics.tap()
+        let result = app.staticTexts["runtimeCheckResult"]
+        XCTAssertTrue(result.waitForExistence(timeout: 90), "Bundled runtime check did not complete")
+        let diagnostic = result.label
+        XCTAssertTrue(diagnostic.contains("Native executor: passed"), diagnostic)
+        XCTAssertTrue(diagnostic.contains("Bundled Python: passed"), diagnostic)
+        XCTAssertTrue(diagnostic.contains("Embedded MCP: passed"), diagnostic)
+    }
+
+    func testExternalWebLinksOpenAndReturnToChat() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-ContextPortLinkRegressionFixture", "-device.autoStart", "NO",
+                                "-CheckForUpdatesOnStart", "NO", "-developerModeEnabled", "NO"]
+        app.launch()
+        let ordinary = app.links["Ordinary external link"]
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 25), "Offline link fixture did not load")
+        ordinary.tap()
+        let done = app.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 20), "Ordinary link did not open an in-app browser")
+        done.tap()
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 10), "Ordinary link replaced the chat")
+        let popup = app.links["New window link"]
+        XCTAssertTrue(popup.waitForExistence(timeout: 10), "New-window fixture missing")
+        popup.tap()
+        let confirmation = app.alerts["Open external link?"]
+        if confirmation.waitForExistence(timeout: 3) {
+            confirmation.buttons["Open Link"].tap()
+        }
+        XCTAssertTrue(done.waitForExistence(timeout: 20), "New-window link did not open a browser")
+        done.tap()
+        let scripted = app.buttons["Scripted external link"]
+        XCTAssertTrue(scripted.waitForExistence(timeout: 10), "Chat was not retained after popup")
+        scripted.tap()
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 15), "Scripted link was silently discarded or launched without approval")
+        confirmation.buttons["Cancel"].tap()
+        XCTAssertTrue(scripted.waitForExistence(timeout: 10), "Cancellation did not preserve chat")
+    }
+
+    func testScanActionDisplaysStatusAndSettingsStillOpens() {
+        let app = launchApp()
+        let actions = app.buttons["contextPortChatActions"]
+        XCTAssertTrue(actions.waitForExistence(timeout: 20), "Chat action menu missing")
+        actions.tap()
+        let scan = app.buttons["Scan Last Command"]
+        XCTAssertTrue(scan.waitForExistence(timeout: 8), "Scan Last Command menu item missing")
+        scan.tap()
+        let status = app.staticTexts["commandScanStatus"]
+        XCTAssertTrue(status.waitForExistence(timeout: 20), "Scan tap did not produce visible progress or result")
+        XCTAssertFalse(status.label.isEmpty, "Scan returned an empty status")
+        let settings = app.buttons["contextPortSettings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10), "Settings unavailable during scan")
+        settings.tap()
+        XCTAssertTrue(app.buttons["contextPortSettingsDone"].waitForExistence(timeout: 10),
+                      "Settings could not open during or after a manual scan")
+    }
+}

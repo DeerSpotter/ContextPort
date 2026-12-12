@@ -1,4 +1,6 @@
 import Foundation
+import QuickLook
+import SafariServices
 import UIKit
 import WebKit
 
@@ -30,6 +32,11 @@ final class ChatGPTWebViewStore: ObservableObject {
     private var navigationGeneration = 0
     private var logoutNavigationGeneration: Int?
     private var delayedCaptureTask: Task<Void, Never>?
+
+    var agentSessionAvailable: Bool {
+        didPrepareInitialLoad && !explicitLogoutDetected && profile.kind != .guest &&
+            !webView.isLoading && provider.isAuthenticatedContentURL(webView.url)
+    }
 
     init(
         provider: AIProvider = AIProviderID.chatGPT.provider,
@@ -81,10 +88,20 @@ final class ChatGPTWebViewStore: ObservableObject {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = profile.kind == .primary ? .default() : .nonPersistent()
         configuration.allowsInlineMediaPlayback = true
-        if provider.id == .claude || provider.id == .grok || provider.id == .deepSeek {
+        if provider.id == .chatGPT || provider.id == .claude || provider.id == .grok || provider.id == .deepSeek {
+            // ChatGPT can dispatch links through window.open after an asynchronous UI action.
+            // Script-driven external destinations still require native confirmation.
             configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
         }
+        #if DEBUG && targetEnvironment(simulator)
+        if Self.isLinkRegressionFixture {
+            configuration.websiteDataStore = .nonPersistent()
+        }
+        #endif
 
+        if provider.id == .chatGPT {
+            WatcherScrollPause.shared.install(on: configuration.userContentController)
+        }
         if isPersistentProfile {
             configuration.userContentController.add(
                 coordinator,
@@ -124,6 +141,10 @@ final class ChatGPTWebViewStore: ObservableObject {
         webView.scrollView.keyboardDismissMode = .interactive
         webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1"
         self.webView = webView
+        if provider.id == .chatGPT {
+            CPInstallConversationScrollGuard(webView)
+            CPInstallChatScrollRecovery(webView)
+        }
 
         coordinator.providerAuthenticationDidCompleteHandler = { [weak self] in
             Task { @MainActor [weak self] in
@@ -146,7 +167,30 @@ final class ChatGPTWebViewStore: ObservableObject {
         }
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    private static var isLinkRegressionFixture: Bool {
+        ProcessInfo.processInfo.arguments.contains("-ContextPortLinkRegressionFixture")
+    }
+    #endif
+
     func loadIfNeeded() {
+        #if DEBUG && targetEnvironment(simulator)
+        // Documented offline UI fixture. Exercises the real WebKit delegates; never
+        // present in a Release or physical-device build, and no account is required.
+        if Self.isLinkRegressionFixture {
+            guard !didPrepareInitialLoad else { return }
+            didPrepareInitialLoad = true
+            webView.loadHTMLString("""
+                <!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+                <body style="font: 20px -apple-system; padding: 24px">
+                <p><a href="https://example.com/">Ordinary external link</a></p>
+                <p><a href="https://example.com/" target="_blank" rel="noopener">New window link</a></p>
+                <p><button onclick="setTimeout(function(){window.open('https://example.com/','_blank')},250)">Scripted external link</button></p>
+                </body></html>
+                """, baseURL: provider.startURL)
+            return
+        }
+        #endif
         guard webView.url == nil, !webView.isLoading else {
             return
         }
@@ -271,6 +315,7 @@ final class ChatGPTWebViewStore: ObservableObject {
         delayedCaptureTask = nil
         cookieVault.delete(profileID: storageProfileID)
         browserStateVault.markLoggedOut(profileID: storageProfileID)
+        AgentOrchestrator.shared.revokeForSessionEnd(slot: storageProfileID)
     }
 
     private func scheduleProfileStateCapture() {
@@ -543,12 +588,25 @@ final class ChatGPTWebViewStore: ObservableObject {
     """#
 }
 
-final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKHTTPCookieStoreObserver {
+final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKHTTPCookieStoreObserver, WKDownloadDelegate {
     static let profileLogoutMessageName = "chatGPTProfileLogout"
 
     var navigationDidFinishHandler: ((WKWebView) -> Void)?
     var logoutDetectedHandler: (() -> Void)?
     var providerAuthenticationDidCompleteHandler: (() -> Void)?
+
+    private static var downloadExtensions: Set<String> {
+        let extra = UserDefaults.standard.string(forKey: "ExtraDownloadExtensions") ?? ""
+        return defaultDownloadExtensions.union(extra.lowercased().split(separator: ",").map {
+            String($0).trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        }.filter { !$0.isEmpty })
+    }
+
+    private static let defaultDownloadExtensions: Set<String> = [
+        "ipa", "zip", "gz", "7z", "tar", "pdf", "ppt", "pptx", "pps", "ppsx",
+        "doc", "docx", "xls", "xlsx", "csv", "txt", "md", "deb", "json", "py", "swift", "sh", "rar", "cpx"
+    ]
+    private var downloadDestinations: [WKDownload: URL] = [:]
 
     private let provider: AIProvider
     private let allowedHostSuffixes: [String]
@@ -643,6 +701,27 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
             return
         }
 
+        if url.host?.lowercased() == "contextport.invalid" {
+            decisionHandler(.cancel)
+            if !isAuthPopup(webView), webView === mainWebView,
+               navigationAction.sourceFrame.isMainFrame,
+               navigationAction.navigationType == .linkActivated,
+               let request = ChatDeviceRequest(url) {
+                NotificationCenter.default.post(name: ChatDeviceRequest.notification, object: request)
+            }
+            return
+        }
+        if !isAuthPopup(webView), Self.requestsDownload(navigationAction, url: url) {
+            if navigationAction.targetFrame == nil {
+                // A new window has no navigation delegate to receive the download.
+                startDownload(navigationAction.request, in: webView)
+                decisionHandler(.cancel)
+            } else {
+                decisionHandler(.download)
+            }
+            return
+        }
+
         if provider.id == .grok {
             updateGrokAuthState(for: url)
 
@@ -675,11 +754,206 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
             return
         }
 
-        if shouldOpenExternally(url: url, navigationAction: navigationAction) {
-            openExternally(url)
+        if let disposition = externalLinkDisposition(url: url, action: navigationAction, in: webView) {
+            if navigationAction.targetFrame == nil {
+                // The UI delegate owns new-window presentation. Do not open twice.
+                decisionHandler(.allow)
+            } else {
+                decisionHandler(.cancel)
+                handleExternalLink(url, disposition: disposition)
+            }
+            return
         }
 
+        DeveloperLiveInterceptorModel.native("link", "navigation_blocked",
+            detail: "External navigation did not satisfy the link policy.")
         decisionHandler(.cancel)
+    }
+
+    func webView(_ webView: WKWebView,
+                 decidePolicyFor navigationResponse: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        guard !isAuthPopup(webView) else {
+            decisionHandler(.allow)
+            return
+        }
+        let response = navigationResponse.response
+        let disposition = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")
+        let isAttachment = disposition?.split(separator: ";").first?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "attachment"
+        let filename = response.suggestedFilename ?? ""
+        let fileExtension = (filename as NSString).pathExtension.lowercased()
+        let isFile = Self.downloadExtensions.contains(fileExtension)
+        let mainFrameFile = navigationResponse.isForMainFrame && (isFile || !navigationResponse.canShowMIMEType)
+        decisionHandler(isAttachment || mainFrameFile ? .download : .allow)
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func download(_ download: WKDownload,
+                  decideDestinationUsing response: URLResponse,
+                  suggestedFilename: String,
+                  completionHandler: @escaping (URL?) -> Void) {
+        if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+            completionHandler(nil)
+            let message = "The file request returned HTTP \(http.statusCode). Try a fresh download link."
+            showDownloadError(NSError(domain: "ContextPort.Download", code: http.statusCode,
+                                      userInfo: [NSLocalizedDescriptionKey: message]))
+            return
+        }
+        if response.mimeType?.lowercased() == "text/html" &&
+            !(["html", "htm"].contains((suggestedFilename as NSString).pathExtension.lowercased())) {
+            completionHandler(nil)
+            showDownloadError(NSError(domain: "ContextPort.Download", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "The link returned a web page. Open the page, sign in if needed, and tap its download button."
+            ]))
+            return
+        }
+        let invalidCharacters = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:"))
+        var name = suggestedFilename.components(separatedBy: invalidCharacters).joined(separator: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty || name.hasPrefix(".") {
+            name = "Download" + name
+        }
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let destination = folder.appendingPathComponent(name, isDirectory: false)
+            ChatDeviceRequest.record("Started saving " + name)
+            downloadDestinations[download] = destination
+            completionHandler(destination)
+        } catch {
+            completionHandler(nil)
+            showDownloadError(error)
+        }
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let temporaryFile = downloadDestinations.removeValue(forKey: download) else { return }
+        let files = FileManager.default
+        defer { try? files.removeItem(at: temporaryFile.deletingLastPathComponent()) }
+
+        do {
+            let documents = try files.url(for: .documentDirectory, in: .userDomainMask,
+                                          appropriateFor: nil, create: true)
+            let folder = documents.appendingPathComponent("Downloads", isDirectory: true)
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            let savedFile = try moveDownload(temporaryFile, to: folder)
+            ChatDeviceRequest.record("Saved " + savedFile.lastPathComponent)
+            showSavedDownload(savedFile)
+        } catch {
+            showDownloadError(error)
+        }
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        if let temporaryFile = downloadDestinations.removeValue(forKey: download) {
+            try? FileManager.default.removeItem(at: temporaryFile.deletingLastPathComponent())
+        }
+        showDownloadError(error)
+    }
+
+    private func moveDownload(_ source: URL, to folder: URL) throws -> URL {
+        let files = FileManager.default
+        let name = source.deletingPathExtension().lastPathComponent
+        let suffix = source.pathExtension
+        var destination = folder.appendingPathComponent(source.lastPathComponent, isDirectory: false)
+        var number = 2
+        while files.fileExists(atPath: destination.path) {
+            let filename = suffix.isEmpty ? "\(name) (\(number))" : "\(name) (\(number)).\(suffix)"
+            destination = folder.appendingPathComponent(filename, isDirectory: false)
+            number += 1
+        }
+        try files.moveItem(at: source, to: destination)
+        return destination
+    }
+
+    private var downloadPresenter: UIViewController? {
+        var presenter = mainWebView?.window?.rootViewController
+        while let presented = presenter?.presentedViewController, !presented.isBeingDismissed {
+            presenter = presented
+        }
+        return presenter
+    }
+
+    private func showSavedDownload(_ file: URL) {
+        let alert = UIAlertController(title: "Download saved",
+                                      message: "\(file.lastPathComponent)\nFiles → On My iPhone → ContextPort → Downloads",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Back to Chat", style: .cancel))
+        if QLPreviewController.canPreview(file as NSURL) {
+            alert.addAction(UIAlertAction(title: "Preview", style: .default) { [weak self] _ in
+                self?.downloadPresenter?.present(ContextPortDownloadPreview(file: file), animated: true)
+            })
+        }
+        downloadPresenter?.present(alert, animated: true)
+    }
+
+    private func showDownloadError(_ error: Error) {
+        ChatDeviceRequest.record("Failed: " + (error as NSError).domain + " " + String((error as NSError).code))
+        let alert = UIAlertController(title: "Download failed", message: error.localizedDescription,
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Back to Chat", style: .cancel))
+        downloadPresenter?.present(alert, animated: true)
+    }
+
+    private static func requestsDownload(_ action: WKNavigationAction, url: URL) -> Bool {
+        let scheme = url.scheme?.lowercased()
+        guard scheme == "https" || scheme == "blob" || scheme == "data" else { return false }
+        if action.shouldPerformDownload { return true }
+        guard action.targetFrame?.isMainFrame != false else { return false }
+        if scheme == "blob" { return true }
+        let host = url.host?.lowercased() ?? ""
+        let path = url.path
+        if scheme == "https" {
+            if host.hasSuffix(".oaiusercontent.com") && path.hasSuffix("/raw") { return true }
+            if host == "release-assets.githubusercontent.com" { return true }
+            if host == "chatgpt.com" && path.hasPrefix("/backend-api/files/") &&
+                path.hasSuffix("/content") { return true }
+        }
+        return (action.navigationType == .linkActivated || action.navigationType == .other)
+            && downloadExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    private func startDownload(_ request: URLRequest, in webView: WKWebView) {
+        webView.startDownload(using: request) { [weak self] download in
+            download.delegate = self
+        }
+    }
+
+    func webView(_ webView: WKWebView,
+                 contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
+                 completionHandler: @escaping (UIContextMenuConfiguration?) -> Void) {
+        guard !isAuthPopup(webView), let url = elementInfo.linkURL,
+              ["https", "blob", "data"].contains(url.scheme?.lowercased() ?? "") else {
+            completionHandler(UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { actions in
+                UIMenu(children: actions)
+            })
+            return
+        }
+
+        completionHandler(UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self, weak webView] actions in
+            let save = UIAction(title: "Download to Files", image: UIImage(systemName: "arrow.down.circle")) { _ in
+                guard let self, let webView else { return }
+                self.startDownload(URLRequest(url: url), in: webView)
+            }
+            var additional = [save]
+            if url.scheme?.lowercased() == "https",
+               url.host?.lowercased() != "contextport.invalid",
+               self?.isAllowedInsideWebView(url: url) == false {
+                additional.insert(UIAction(title: "Open Link in Browser", image: UIImage(systemName: "safari")) { _ in
+                    self?.handleExternalLink(url, disposition: .direct)
+                }, at: 0)
+            }
+            return UIMenu(children: additional + actions)
+        })
     }
 
     func webView(_ webView: WKWebView,
@@ -691,17 +965,22 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
             return nil
         }
 
+        if !isAuthPopup(webView), Self.requestsDownload(navigationAction, url: url) {
+            startDownload(navigationAction.request, in: webView)
+            return nil
+        }
+
         // Keep Grok OAuth/new-window navigation in one provider WebView.
         // The Google -> xAI -> Grok cookie bridge must remain in one browsing context.
         if provider.id == .grok, isAllowedInsideWebView(url: url) {
             updateGrokAuthState(for: url)
-            webView.load(URLRequest(url: url))
+            webView.load(navigationAction.request)
             return nil
         }
 
         // Claude keeps its dedicated auth popup flow.
         if isAuthPopup(webView) {
-            webView.load(URLRequest(url: url))
+            webView.load(navigationAction.request)
             return nil
         }
 
@@ -710,9 +989,12 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
         }
 
         if isAllowedInsideWebView(url: url) {
-            webView.load(URLRequest(url: url))
-        } else if shouldOpenExternally(url: url, navigationAction: navigationAction) {
-            openExternally(url)
+            webView.load(navigationAction.request)
+        } else if let disposition = externalLinkDisposition(url: url, action: navigationAction, in: webView) {
+            handleExternalLink(url, disposition: disposition)
+        } else {
+            DeveloperLiveInterceptorModel.native("link", "popup_blocked",
+                detail: "New-window destination did not satisfy the link policy.")
         }
 
         return nil
@@ -1001,21 +1283,84 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
         }
     }
 
-    private func shouldOpenExternally(url: URL, navigationAction: WKNavigationAction) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), externalSchemes.contains(scheme) else {
-            return false
-        }
+    private enum ExternalLinkDisposition {
+        case direct
+        case confirm
+    }
 
-        if isAllowedInsideWebView(url: url) {
-            return false
+    private func externalLinkDisposition(url: URL, action: WKNavigationAction,
+                                         in webView: WKWebView) -> ExternalLinkDisposition? {
+        guard let scheme = url.scheme?.lowercased(), externalSchemes.contains(scheme),
+              url.host?.lowercased() != "contextport.invalid",
+              !isAllowedInsideWebView(url: url),
+              webView === mainWebView, action.sourceFrame.isMainFrame,
+              action.targetFrame?.isMainFrame != false else {
+            return nil
         }
+        if action.navigationType == .linkActivated { return .direct }
+        // React/JavaScript links may arrive as .other instead of .linkActivated.
+        // Never silently launch a programmatic external URL, POST, or subframe.
+        guard action.navigationType == .other, ["http", "https"].contains(scheme),
+              (action.request.httpMethod ?? "GET").uppercased() == "GET",
+              provider.isAuthenticatedContentURL(webView.url) else { return nil }
+        return .confirm
+    }
 
-        return navigationAction.navigationType == .linkActivated
+    private func handleExternalLink(_ url: URL, disposition: ExternalLinkDisposition) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            switch disposition {
+            case .direct:
+                self.openExternally(url)
+            case .confirm:
+                guard let presenter = self.downloadPresenter,
+                      !(presenter is UIAlertController), !(presenter is SFSafariViewController) else {
+                    DeveloperLiveInterceptorModel.native("link", "presentation_unavailable",
+                        detail: "External link confirmation presenter unavailable.")
+                    return
+                }
+                let alert = UIAlertController(title: "Open external link?",
+                    message: url.host ?? "External website", preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "Open Link", style: .default) { [weak self] _ in
+                    // Wait for the confirmation controller to dismiss before presenting Safari.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        self?.openExternally(url)
+                    }
+                })
+                alert.addAction(UIAlertAction(title: "Copy Link", style: .default) { _ in
+                    UIPasteboard.general.url = url
+                })
+                alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+                DeveloperLiveInterceptorModel.native("link", "confirmation_shown",
+                    detail: "Script-driven link requires user confirmation.")
+                presenter.present(alert, animated: true)
+            }
+        }
     }
 
     private func openExternally(_ url: URL) {
-        DispatchQueue.main.async {
-            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        if ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+           let presenter = downloadPresenter,
+           !(presenter is UIAlertController), !(presenter is SFSafariViewController) {
+            let browser = SFSafariViewController(url: url)
+            browser.dismissButtonStyle = .done
+            DeveloperLiveInterceptorModel.native("link", "browser_presented",
+                detail: "Opened ordinary web link in native Safari browser.")
+            presenter.present(browser, animated: true)
+            return
+        }
+        // Preserve system handling for mail, telephone, SMS and browser fallback.
+        UIApplication.shared.open(url, options: [:]) { [weak self] opened in
+            DeveloperLiveInterceptorModel.native("link", "system_open",
+                detail: opened ? "System accepted link." : "System rejected link.")
+            guard !opened else { return }
+            let alert = UIAlertController(title: "Unable to open link",
+                message: "Copy the link to open it in a browser.", preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Copy Link", style: .default) { _ in
+                UIPasteboard.general.url = url
+            })
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            self?.downloadPresenter?.present(alert, animated: true)
         }
     }
 
@@ -1026,5 +1371,26 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
                  type: WKMediaCaptureType,
                  decisionHandler: @escaping (WKPermissionDecision) -> Void) {
         decisionHandler(.prompt)
+    }
+}
+
+
+private final class ContextPortDownloadPreview: QLPreviewController, QLPreviewControllerDataSource {
+    private let file: URL
+
+    init(file: URL) {
+        self.file = file
+        super.init(nibName: nil, bundle: nil)
+        dataSource = self
+    }
+
+    required init?(coder: NSCoder) {
+        return nil
+    }
+
+    func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+
+    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
+        file as NSURL
     }
 }

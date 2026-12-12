@@ -26,15 +26,25 @@
             <key>CFBundleURLSchemes</key>
             <array>
                 <string>chatgptwebview</string>
+                <string>com.deerspotter.contextport.oauth</string>
             </array>
         </dict>
     </array>
     <key>CFBundleVersion</key>
     <string>$(CURRENT_PROJECT_VERSION)</string>
+    <key>ContextPortSourceCommit</key>
+    <string>$(CONTEXTPORT_SOURCE_COMMIT)</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>LSSupportsOpeningDocumentsInPlace</key>
     <true/>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Connect to local HTTP and MCP servers you explicitly add to the ContextPort workspace.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Microphone access is used only when ContextPort web voice input requests it.</string>
     <key>NSPhotoLibraryAddUsageDescription</key>

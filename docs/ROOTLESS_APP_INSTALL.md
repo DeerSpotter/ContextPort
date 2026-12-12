@@ -1,0 +1,16 @@
+# Rootless Applications package
+
+The source workflow publishes the regular IPA plus a rootless DEB named ContextPort Rootless. Package ID `com.deerspotter.contextport` remains stable to upgrade the earlier experimental DEB. App identity is separate from the regular IPA:
+
+| Property | Regular IPA | Rootless DEB |
+| --- | --- | --- |
+| Display name | ContextPort | ContextPort Rootless |
+| Bundle ID | com.deerspotter.ChatGPTWebView | com.deerspotter.ChatGPTWebView.rootless |
+| Install path | Installer-managed | /var/jb/Applications/ContextPortRootless.app |
+| OAuth callback | com.deerspotter.contextport.oauth:/callback | com.deerspotter.contextport.rootless.oauth:/callback |
+
+The packaging step reuses the finished application and re-signs the outer bundle with the existing signing policy, remapping app identity values only. It does not change nested executable signatures, grant additional privileges, change sudo policy, or add a privileged daemon. App registration uses the normal package-manager uicache scripts. The original IPA is not changed by this step.
+
+Each edition has separate application preferences, data and identity-specific keychain groups. No existing session or credentials are copied. OAuth public-client registrations may need the new callback. Do not enable competing local server listeners on the same port in both apps. Existing data from the original app is not migrated. If the previous experimental DEB was installed with the original IPA's bundle ID, its stale app registration may require repair; this change does not automatically remove or modify the IPA.
+
+Build 592 failed unpacking on dpkg 1.22.6 with `unsupported PAX tar header type 'x'`. Both tar members now use GNU tar format, with whole-second timestamps, preserving long names. The corrected package installed but the application crashed at startup; the crash report is still required to diagnose that failure. Separate identity does not guarantee that startup or terminal execution will work. Side-by-side installation, actual launch and data isolation remain to be verified on device.

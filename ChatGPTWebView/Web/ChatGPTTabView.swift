@@ -1,12 +1,42 @@
 import SwiftUI
 import UIKit
 
+// Reference state shared with the in-flight monitor; SwiftUI view values are snapshots.
+private final class ChatPresentationGate: ObservableObject {
+    var visible = false
+}
+
 struct AIChatTabView: View {
     @EnvironmentObject private var appModel: AppModel
     @EnvironmentObject private var providerManager: AIProviderManager
     @EnvironmentObject private var profileManager: ChatGPTProfileManager
     @EnvironmentObject private var sessionPool: ChatGPTProfileSessionPool
     @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject var actionBridge: ChatActionBridge
+    let isChatActive: Bool
+    let onOpenWorkspace: () -> Void
+    @State private var manualScanTask: Task<Void, Never>?
+    @State private var watcherReportTask: Task<Void, Never>?
+    @State private var watcherReportStatus = ""
+    @State private var watcherLastReport = ""
+    @State private var watcherReportScope = ""
+    @State private var watcherReportToken = UUID()
+    @StateObject private var commandPresentation = ChatPresentationGate()
+    @ObservedObject private var scrollPause = WatcherScrollPause.shared
+    @ObservedObject private var fileReview = PendingWriteReview.shared
+    @ObservedObject private var customReview = CustomToolRegistry.shared
+    private var canPresentCommand: Bool { scenePhase == .active && isChatActive && !devicePanel }
+    @AppStorage("device.healthThread") private var healthThread = ""
+    @AppStorage("device.nativeFileGrant") private var nativeFileGrant = Data()
+    @AppStorage("device.autoStart") private var automaticCompanion = true
+    @AppStorage("device.automaticRequests") private var automaticRequests = true
+    @Binding var devicePanel: Bool
+    @AppStorage("device.commandMonitorStatus") private var monitorStatus = "Monitor has not started."
+    @AppStorage("device.healthStatus") private var commandStatus = ""
+    @State private var deviceReport = ""
+    @State private var deviceStage = ""
+    @State private var runtimeSummary = ""
+    @State private var deviceBusy = false
     @State private var isSavingContext = false
     @State private var isPastingContext = false
     @State private var isAttachingFiles = false
@@ -27,143 +57,207 @@ struct AIChatTabView: View {
     @State private var lastProfileID = ChatGPTProfile.primaryID
 
     var body: some View {
-        ZStack(alignment: .top) {
-            SecureChatGPTWebView(store: webViewStore)
-                .id(activeSessionID)
-                .ignoresSafeArea(.container, edges: .bottom)
-                .ignoresSafeArea(.keyboard, edges: .bottom)
-
-            if !isKeyboardVisible {
-                HStack(spacing: 4) {
-                    Button {
-                        if let pendingPasteContextText {
-                            pastePendingContext(pendingPasteContextText)
-                        } else if !pendingAttachFileURLs.isEmpty {
-                            attachPendingFiles(pendingAttachFileURLs)
-                        } else {
-                            presentSaveContextChoices()
-                        }
-                    } label: {
-                        Text(contextButtonTitle)
-                            .font(.caption2.weight(.semibold))
-                            .lineLimit(1)
-                            .padding(.horizontal, 10)
-                            .frame(height: 30)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .disabled(isSavingContext || isPastingContext || isAttachingFiles)
-
-                    Menu {
-                        Button {
-                            hardRefreshCurrentSession()
-                        } label: {
-                            Label("Refresh", systemImage: "arrow.clockwise")
-                        }
-                        .disabled(isHardRefreshing)
-
-                        Button {
-                            webViewStore.stopCurrentActivity()
-                            appModel.statusMessage = "Stopped current \(provider.displayName) activity."
-                        } label: {
-                            Label("Stop", systemImage: "stop.circle")
-                        }
-
-                        Button {
-                            webViewStore.scrollCurrentConversationToBottom()
-                            appModel.statusMessage = "Scrolled \(provider.displayName) to the bottom."
-                        } label: {
-                            Label("Scroll to Bottom", systemImage: "arrow.down.to.line")
-                        }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 14, weight: .semibold))
-                            .frame(width: 30, height: 30)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundColor(isHardRefreshing ? .red : .primary)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .overlay(Circle().stroke(Color.primary.opacity(0.12), lineWidth: 1))
-                    .accessibilityLabel("Page controls")
-                    .accessibilityHint("Opens refresh, stop, and scroll to bottom actions")
-                }
-                .padding(4)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().stroke(Color.primary.opacity(0.10), lineWidth: 1))
-                .shadow(radius: 2)
-                .padding(.top, 8)
-                .frame(maxWidth: .infinity, alignment: .center)
+        SecureChatGPTWebView(store: webViewStore)
+            .id(activeSessionID)
+            .onReceive(NotificationCenter.default.publisher(for: ChatHealth.authorize)) { _ in
+                ChatHealth.bind(webViewStore.webView, activeSessionID)
             }
-        }
-        .onAppear {
-            lastProviderID = provider.id
-            lastProfileID = activeProfile.id
-            handleActiveSessionAppearance()
-            handlePendingMemoryStart()
-        }
-        .onChange(of: activeSessionID) { _ in
-            let previousProviderID = lastProviderID
-            let previousProfileID = lastProfileID
-            lastProviderID = provider.id
-            lastProfileID = activeProfile.id
-            handleSessionChange(
-                fromProviderID: previousProviderID,
-                previousProfileID: previousProfileID
-            )
-        }
-        .onChange(of: appModel.openChatGPTTabRequestID) { _ in
-            handlePendingMemoryStart()
-        }
-        .onChange(of: scenePhase) { newPhase in
-            guard newPhase == .inactive || newPhase == .background else { return }
-            persistAllLiveProfileSessions()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            setTypingPriority(true)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            setTypingPriority(false)
-        }
-        .confirmationDialog(
-            "Save Context",
-            isPresented: $isShowingSaveContextOptions,
-            titleVisibility: .visible
-        ) {
-            ForEach(sourceMemoryEntries) { entry in
-                Button("Add Revision to \"\(entry.title)\"") {
+            // The monitor activates the current route itself. Do not restart
+            // it simply because activation changed the active chat or folder.
+            // Do not cancel a claimed request merely because iOS suspends the scene.
+            // The shared presentation gate pauses scanning and delivery until active.
+            .task(id: [activeSessionID, String(automaticCompanion && automaticRequests)]) {
+                guard provider.id == .chatGPT else { ChatHealth.monitorStatus("Unsupported provider."); return }
+                guard automaticCompanion && automaticRequests else {
+                    WatcherActivity.shared.clear(profile: activeSessionID)
+                    ChatHealth.monitorStatus("Automatic requests are disabled.")
+                    return
+                }
+                let gate = commandPresentation
+                gate.visible = canPresentCommand
+                let web = webViewStore.webView
+                await ChatHealth.monitor(web, activeSessionID, canPresent: { gate.visible && WatcherScrollPause.shared.permits(web) })
+            }
+            .ignoresSafeArea(.container, edges: .bottom)
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+            .onAppear {
+                if provider.id == .chatGPT { scrollPause.activate(webViewStore.webView) }
+                commandPresentation.visible = canPresentCommand
+                lastProviderID = provider.id
+                lastProfileID = activeProfile.id
+                handleActiveSessionAppearance()
+                handlePendingMemoryStart()
+                acceptToolDraft()
+                syncRibbonReadiness()
+            }
+            .onChange(of: activeSessionID) { _ in
+                if provider.id == .chatGPT { scrollPause.activate(webViewStore.webView) }
+                else { scrollPause.clearActive() }
+                resetWatcherReport()
+                manualScanTask?.cancel()
+                ChatHealth.clearActiveConversation()
+                let previousProviderID = lastProviderID
+                let previousProfileID = lastProfileID
+                lastProviderID = provider.id
+                lastProfileID = activeProfile.id
+                handleSessionChange(
+                    fromProviderID: previousProviderID,
+                    previousProfileID: previousProfileID
+                )
+            }
+            .onChange(of: healthThread) { _ in resetWatcherReport() }
+            .onChange(of: appModel.openChatGPTTabRequestID) { _ in
+                handlePendingMemoryStart()
+            }
+            .onChange(of: actionBridge.actionRequestID) { _ in
+                handleRibbonActionRequest()
+            }
+            .onChange(of: canPresentCommand) { visible in
+                commandPresentation.visible = visible
+            }
+            .onDisappear {
+                scrollPause.deactivate(webViewStore.webView)
+                commandPresentation.visible = false
+                resetWatcherReport()
+                manualScanTask?.cancel()
+            }
+            .onChange(of: appModel.toolDraft) { _ in
+                acceptToolDraft()
+            }
+            .onChange(of: pendingPasteContextText) { _ in
+                acceptToolDraft()
+                syncRibbonReadiness()
+            }
+            .onChange(of: pendingAttachFileURLs) { _ in
+                acceptToolDraft()
+                syncRibbonReadiness()
+            }
+            .onChange(of: scenePhase) { newPhase in
+                commandPresentation.visible = newPhase == .active && isChatActive && !devicePanel
+                DeveloperLiveInterceptorModel.native("app", "scene_phase", detail: String(describing: newPhase))
+                if newPhase == .active {
+                    ChatHealth.noteForegroundResume()
+                    return
+                }
+                guard newPhase == .inactive || newPhase == .background else { return }
+                persistAllLiveProfileSessions()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                setTypingPriority(true)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                setTypingPriority(false)
+            }
+            // Reserve only the compact header. The expanded watcher floats
+            // over the page, so dragging never changes the WebView layout.
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if !devicePanel {
+                    Color.clear.frame(height: WatcherDrawer.headerHeight)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .overlay(alignment: .top) {
+                if !devicePanel {
+                    GeometryReader { geometry in
+                        WatcherDrawer(
+                            scope: provider.id == .chatGPT && !healthThread.isEmpty &&
+                                ChatHealth.thread(webViewStore.webView, activeSessionID) == healthThread ? healthThread : nil,
+                            active: canPresentCommand,
+                            automaticEnabled: automaticCompanion && automaticRequests,
+                            typing: isKeyboardVisible,
+                            maxDetailHeight: min(460, max(0, geometry.size.height - WatcherDrawer.headerHeight - 48)),
+                            onWorkspace: onOpenWorkspace,
+                            onSendReport: sendWatcherSnapshot,
+                            reportBusy: watcherReportTask != nil,
+                            reportStatus: watcherReportScope == healthThread ? watcherReportStatus : "",
+                            onCopyReport: {
+                                guard watcherReportScope == healthThread else { return }
+                                UIPasteboard.general.string = watcherLastReport
+                                watcherReportStatus = "Copied watcher report."
+                            },
+                            hasCopyReport: watcherReportScope == healthThread && !watcherLastReport.isEmpty
+                        )
+                        .id(activeSessionID + "|" + healthThread)
+                        .frame(maxWidth: .infinity, alignment: .top)
+                    }
+                }
+            }
+            // Approval controls are outside the watcher overlay and keep
+            // their existing visible presentation and execution gate.
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if canPresentCommand && !scrollPause.isPaused && automaticCompanion && automaticRequests && provider.id == .chatGPT &&
+                   ChatHealth.thread(webViewStore.webView, activeSessionID) == healthThread && !healthThread.isEmpty {
+                    if fileReview.expectedTicket != nil && fileReview.expectedConversation == healthThread && fileReview.outcome == nil {
+                        PendingWriteControls(inline: true)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.regularMaterial)
+                            .accessibilityIdentifier("inlineFileApproval")
+                    } else if customReview.pending?.conversation == healthThread && !customReview.released {
+                        CustomToolReviewControls(inline: true)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.regularMaterial)
+                            .accessibilityIdentifier("inlineToolApproval")
+                    }
+                }
+            }
+            .allowsHitTesting(!devicePanel)
+            .accessibilityHidden(devicePanel)
+            .overlay {
+                if devicePanel {
+                NavigationStack {
+                    ComponentWorkspaceView(serverNavigation: AnyView(serverNavigation))
+                        .toolbar {
+                            ToolbarItem(placement: .navigationBarTrailing) {
+                                Button("Done") { devicePanel = false }
+                                    .accessibilityIdentifier("contextPortConnectDone")
+                            }
+                        }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(uiColor: .systemBackground))
+                }
+            }
+            .confirmationDialog(
+                "Save Context",
+                isPresented: $isShowingSaveContextOptions,
+                titleVisibility: .visible
+            ) {
+                ForEach(sourceMemoryEntries) { entry in
+                    Button("Add Revision to \"\(entry.title)\"") {
+                        saveCurrentChatAsRevision(to: entry)
+                    }
+                }
+
+                if !appModel.localMemoryEntries.isEmpty {
+                    Button("Choose Existing Memory") {
+                        isShowingMemoryRevisionPicker = true
+                    }
+                }
+
+                Button("Save as New Memory") {
+                    prepareNewMemorySave()
+                }
+
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Add this full chat as a new revision of an existing Memory, or create a new Memory.")
+            }
+            .sheet(isPresented: $isShowingMemoryRevisionPicker) {
+                MemoryRevisionDestinationPicker(entries: appModel.localMemoryEntries) { entry in
+                    isShowingMemoryRevisionPicker = false
                     saveCurrentChatAsRevision(to: entry)
                 }
             }
-
-            if !appModel.localMemoryEntries.isEmpty {
-                Button("Choose Existing Memory") {
-                    isShowingMemoryRevisionPicker = true
-                }
+            .sheet(isPresented: $isShowingNewMemoryNameEditor) {
+                NewMemoryNameEditor(
+                    detectedChatName: detectedNewMemoryName,
+                    memoryName: $pendingNewMemoryName,
+                    onSave: savePendingNewMemory,
+                    onCancel: cancelPendingNewMemorySave
+                )
             }
-
-            Button("Save as New Memory") {
-                prepareNewMemorySave()
-            }
-
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Add this full chat as a new revision of an existing Memory, or create a new Memory.")
-        }
-        .sheet(isPresented: $isShowingMemoryRevisionPicker) {
-            MemoryRevisionDestinationPicker(entries: appModel.localMemoryEntries) { entry in
-                isShowingMemoryRevisionPicker = false
-                saveCurrentChatAsRevision(to: entry)
-            }
-        }
-        .sheet(isPresented: $isShowingNewMemoryNameEditor) {
-            NewMemoryNameEditor(
-                detectedChatName: detectedNewMemoryName,
-                memoryName: $pendingNewMemoryName,
-                onSave: savePendingNewMemory,
-                onCancel: cancelPendingNewMemorySave
-            )
-        }
     }
 
     private var provider: AIProvider {
@@ -200,12 +294,285 @@ struct AIChatTabView: View {
         }
     }
 
-    private var contextButtonTitle: String {
-        if isPastingContext { return "Pasting" }
-        if isAttachingFiles { return "Attaching" }
-        if pendingPasteContextText != nil { return "Paste Context" }
-        if !pendingAttachFileURLs.isEmpty { return "Attach Files" }
-        return isSavingContext ? "Saving" : "Save Context"
+    private func resetWatcherReport() {
+        watcherReportToken = UUID()
+        watcherReportTask?.cancel()
+        watcherReportTask = nil
+        watcherReportStatus = ""
+        watcherLastReport = ""
+        watcherReportScope = ""
+    }
+
+    private func sendWatcherSnapshot(_ snapshot: String) {
+        guard watcherReportTask == nil, canPresentCommand, provider.id == .chatGPT else { return }
+        let web = webViewStore.webView
+        let session = activeSessionID
+        guard let url = web.url, let scope = ChatHealth.thread(web, session), scope == healthThread else { return }
+        let gate = commandPresentation
+        let token = UUID()
+        watcherReportToken = token
+        watcherReportScope = scope
+        watcherReportStatus = "Collecting current watcher and composer state…"
+        watcherReportTask = Task { @MainActor in
+            defer { if watcherReportToken == token { watcherReportTask = nil } }
+            var lines = [
+                "CONTEXTPORT_WATCHER_REPORT",
+                "id=" + token.uuidString,
+                "build=" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"),
+                "commit=" + (Bundle.main.object(forInfoDictionaryKey: "ContextPortSourceCommit") as? String ?? "unknown"),
+                snapshot
+            ]
+            // Use the existing allowlisted structural probe even when command
+            // recognition fails. No message bodies or arbitrary attribute values.
+            do {
+                let data = try await LiveUIInspection.capture(web, profile: session, expectedURL: url)
+                if data.count <= 49152 {
+                    lines.append("ui_structure_json:")
+                    lines.append(String(decoding: data, as: UTF8.self))
+                } else { lines.append("UI structure exceeds report limit.") }
+            } catch {
+                lines.append("UI structure unavailable: " + error.localizedDescription)
+            }
+            guard !Task.isCancelled, watcherReportToken == token, gate.visible,
+                  web.url == url, ChatHealth.thread(web, session) == scope else { return }
+            let report = lines.joined(separator: "\n")
+            watcherLastReport = report
+            watcherReportStatus = "Sending watcher report to this chat…"
+            let result = await ChatHealth.sendWatcherReport(report, in: web, profile: session,
+                expectedURL: url, canPresent: { gate.visible })
+            guard watcherReportToken == token, ChatHealth.thread(web, session) == scope else { return }
+            watcherReportStatus = result
+            appModel.statusMessage = result
+        }
+    }
+
+    private func syncRibbonReadiness() {
+        actionBridge.updatePendingState(
+            pasteContext: pendingPasteContextText != nil,
+            attachments: !pendingAttachFileURLs.isEmpty
+        )
+    }
+
+    private func handleRibbonActionRequest() {
+        guard let action = actionBridge.requestedAction else { return }
+
+        switch action {
+        case .saveContext:
+            presentSaveContextChoices()
+        case .insertStarterPrompt:
+            guard !isPastingContext else { return }
+            isPastingContext = true
+            Task { @MainActor in
+                defer { isPastingContext = false }
+                let inserted = await webViewStore.injectComposerText(ChatHealth.toolInstructions, appendOnce: true)
+                appModel.statusMessage = inserted
+                    ? "AI starter prompt is in the composer. Review and send."
+                    : "Could not insert the starter prompt. Check the composer and try again."
+            }
+        case .pasteContext:
+            guard let pendingPasteContextText else {
+                appModel.statusMessage = "No saved context is waiting to be pasted."
+                return
+            }
+            pastePendingContext(pendingPasteContextText)
+        case .attachFiles:
+            guard !pendingAttachFileURLs.isEmpty else {
+                appModel.statusMessage = "No Memory attachments are waiting."
+                return
+            }
+            attachPendingFiles(pendingAttachFileURLs)
+        case .refresh:
+            hardRefreshCurrentSession()
+        case .stop:
+            webViewStore.stopCurrentActivity()
+            appModel.statusMessage = "Stopped current \(provider.displayName) activity."
+        case .scrollToBottom:
+            webViewStore.scrollCurrentConversationToBottom()
+            appModel.statusMessage = "Scrolled \(provider.displayName) to the bottom."
+        case .scanLatestCommand:
+            DeveloperLiveInterceptorModel.native("ribbon", "scan_last_command", detail: "User tapped Scan Last Command.", sessionID: activeSessionID)
+            guard provider.id == .chatGPT else {
+                actionBridge.scanStatus = "Command scanning currently supports ChatGPT."
+                return
+            }
+            guard !actionBridge.scanInProgress else {
+                actionBridge.scanStatus = "Command scan is in progress…"
+                return
+            }
+            let web = webViewStore.webView
+            let session = activeSessionID
+            actionBridge.scanInProgress = true
+            actionBridge.scanStatus = "Reading latest assistant response…"
+            manualScanTask = Task { @MainActor in
+                defer {
+                    actionBridge.scanInProgress = false
+                    manualScanTask = nil
+                }
+                let gate = commandPresentation
+                let result = await ChatHealth.scanOnce(web, session, canPresent: { gate.visible }, onProgress: { message in
+                    actionBridge.scanStatus = message
+                })
+                actionBridge.scanStatus = result
+                appModel.statusMessage = result
+            }
+        }
+    }
+
+
+    // The workspace owns layout and service status; the existing server form is
+    // now a destination rather than the first screen of the server overlay.
+    private var serverNavigation: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Server tools").font(.headline)
+            serverLink("Performance Profiler", symbol: "gauge") { PerformanceProfilerView() }
+            serverLink("Watcher Settings", symbol: "timer") {
+                Form { Section("Scroll protection") { WatcherScrollPauseControls() } }
+                    .navigationTitle("Watcher Settings")
+            }
+            serverLink("Connection & Diagnostics", symbol: "stethoscope") {
+                serverDiagnostics
+            }
+            .accessibilityIdentifier("contextPortConnectionDiagnostics")
+            serverLink("Agent Orchestrator", symbol: "person.3") { AgentOrchestrationView() }
+            serverLink("Cloud Watches", symbol: "cloud") { CloudWatchView() }
+            serverLink("Storage Analyzer", symbol: "internaldrive") { NativeStorageAnalyzerView() }
+            serverLink("Process Explorer", symbol: "list.bullet.rectangle") { NativeProcessExplorerView() }
+            serverLink("Terminal", symbol: "terminal") { NativeFishTerminalView() }
+            serverLink("Extension Studio", symbol: "puzzlepiece.extension") { ExtensionStudioView() }
+            serverLink("Independent Extension Recovery", symbol: "wrench.and.screwdriver") { ExtensionRecoveryView() }
+            serverLink("Tools and IPA Builds", symbol: "hammer") { ContextPortToolsView() }
+            serverLink("All server tools & packages", symbol: "square.grid.2x2") {
+                Form { ServerToolSections() }
+                    .navigationTitle("Server Tools & Packages")
+            }
+        }
+    }
+
+    private func serverLink<Destination: View>(_ title: String, symbol: String,
+                                               @ViewBuilder destination: () -> Destination) -> some View {
+        NavigationLink(destination: destination) {
+            HStack {
+                Label(title, systemImage: symbol)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(uiColor: .secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var serverDiagnostics: some View {
+        Form {
+            Section("Connection") {
+                Text(deviceStage.isEmpty ? "Run the local checks independently of chat request detection." : deviceStage)
+                if deviceBusy { ProgressView() }
+                if !runtimeSummary.isEmpty {
+                    Text(verbatim: runtimeSummary)
+                        .font(.footnote)
+                        .accessibilityIdentifier("runtimeCheckResult")
+                        .textSelection(.enabled)
+                }
+                Button("Run bundled runtime check") {
+                    Task { await testRuntime() }
+                }.disabled(deviceBusy)
+                Button("Run local checks") { Task { await testDevice() } }.disabled(deviceBusy)
+                AutomaticChatAuthorizationControl()
+                Text("New saved conversations use Documents/AI Files until you choose a folder for that conversation. Temporary or unsaved pages use the manual diagnostic report below.")
+            }
+            Section("Automatic Send") {
+                NavigationLink("Calibrate Send button") {
+                    SendCalibrationView(web: webViewStore.webView, profile: activeSessionID)
+                }.disabled(provider.id != .chatGPT)
+                Text("Automatic Send recognizes the current ChatGPT Send label. Calibration is optional recovery; an empty composer displays Start Voice instead of Send.")
+            }
+            Section("Command monitor") {
+                NavigationLink("Inspect conversation structure") {
+                    ConversationCalibrationView(web: webViewStore.webView, profile: activeSessionID)
+                }.disabled(provider.id != .chatGPT)
+                Text(verbatim: monitorStatus)
+                    .font(.footnote).textSelection(.enabled)
+                    .accessibilityIdentifier("commandMonitorState")
+                if !commandStatus.isEmpty {
+                    Text(verbatim: commandStatus).font(.footnote).textSelection(.enabled)
+                }
+                Button("Copy monitor status") {
+                    UIPasteboard.general.string = monitorStatus + "\n" + commandStatus
+                }
+                Button("Return to chat and scan latest command") {
+                    devicePanel = false
+                    actionBridge.request(.scanLatestCommand)
+                }
+            }
+            Section("Report") {
+                Text(deviceReport.isEmpty ? "No checks yet." : deviceReport)
+                    .font(.system(.footnote, design: .monospaced))
+                    .textSelection(.enabled)
+                Button("Copy report") {
+                    UIPasteboard.general.string = deviceReport
+                    deviceStage = "Copied. Paste and send in the current chat."
+                }.disabled(deviceReport.isEmpty)
+                Button("Send connection test to chat") {
+                    let report = deviceReport
+                    let session = activeSessionID
+                    let web = webViewStore.webView
+                    guard let url = web.url else {
+                        deviceStage = "No chat page is loaded."
+                        return
+                    }
+                    devicePanel = false
+                    Task { @MainActor in
+                        guard activeSessionID == session else { return }
+                        let result = await ChatHealth.sendManualReport(report, in: web, expectedURL: url)
+                        guard activeSessionID == session else { return }
+                        switch result {
+                        case .delivered:
+                            appModel.statusMessage = "Connection test delivered to this chat."
+                        case .submittedUnverified:
+                            deviceStage = "Submission could not be verified. Check this chat before retrying."
+                            devicePanel = true
+                        case .draftReady:
+                            deviceStage = "Report inserted. Tap Send in the chat."
+                            appModel.statusMessage = deviceStage
+                        case .unavailable:
+                            UIPasteboard.general.string = report
+                            deviceStage = "Composer not ready or contains a draft. Report copied; paste manually."
+                            devicePanel = true
+                        }
+                    }
+                }.disabled(deviceReport.isEmpty || deviceBusy || provider.id != .chatGPT)
+                Text("Sends only the displayed diagnostic report, not your files.")
+            }
+        }
+        .navigationTitle("Connection & Diagnostics")
+        .task {
+            if runtimeSummary.isEmpty && !deviceBusy { await testRuntime() }
+        }
+    }
+
+    @MainActor private func testRuntime() async {
+        guard !deviceBusy else { return }
+        deviceBusy = true
+        defer { deviceBusy = false }
+        deviceStage = "Checking bundled execution dependencies…"
+        let runtime = await ChatHealth.checkRuntime()
+        runtimeSummary = "Native executor: \(runtime.native_executor)\nBundled Python: \(runtime.bundled_python)\nEmbedded MCP: \(runtime.embedded_mcp)"
+        deviceStage = runtime.passed ? "Bundled runtime checks passed. Run local checks to prepare a chat report." :
+            "Runtime check failed. Review the diagnostic below."
+    }
+
+    @MainActor private func testDevice() async {
+        guard !deviceBusy else { return }
+        deviceBusy = true
+        defer { deviceBusy = false }
+        deviceStage = "Checking local file I/O, WebView and embedded MCP…"
+        deviceReport = await ChatHealth.manualReport(webViewStore.webView, activeSessionID)
+        deviceStage = "Local checks completed. Send the report to verify the return path."
     }
 
     private func setTypingPriority(_ isTyping: Bool) {
@@ -294,16 +661,25 @@ struct AIChatTabView: View {
             pendingAttachFileURLs = payload.fileURLs
             pendingPasteContextID = UUID()
             if payload.fileURLs.isEmpty {
-                appModel.statusMessage = "Saved Markdown is ready for \(destination). Tap Paste Context to insert it, or continue without it."
+                appModel.statusMessage = "Saved Markdown is ready for \(destination). Tap the pulsing ribbon button to paste it, or continue without it."
             } else {
-                appModel.statusMessage = "Saved Markdown and \(payload.fileURLs.count) Memory attachment\(payload.fileURLs.count == 1 ? "" : "s") are ready for \(destination). Tap Paste Context first, then Attach Files."
+                appModel.statusMessage = "Saved Markdown and \(payload.fileURLs.count) Memory attachment\(payload.fileURLs.count == 1 ? "" : "s") are ready for \(destination). Tap the pulsing ribbon button to paste the context first, then tap it again to attach the files."
             }
             watchForConversationStartWithoutPaste(pendingPasteContextID)
         } else if !payload.fileURLs.isEmpty {
             pendingAttachFileURLs = payload.fileURLs
             pendingPasteContextText = nil
-            appModel.statusMessage = "Files are ready. Tap Attach Files to attach from app Memory to \(destination)."
+            appModel.statusMessage = "Files are ready. Tap the pulsing ribbon button to attach them to \(destination)."
         }
+    }
+
+    private func acceptToolDraft() {
+        guard pendingPasteContextText == nil, pendingAttachFileURLs.isEmpty,
+              let draft = appModel.toolDraft else { return }
+        pendingPasteContextID = UUID()
+        pendingPasteContextText = draft
+        appModel.toolDraft = nil
+        appModel.statusMessage = "Tap the pulsing ribbon button to paste the tool result."
     }
 
     private func pastePendingContext(_ text: String) {
@@ -319,10 +695,10 @@ struct AIChatTabView: View {
                 if pendingAttachFileURLs.isEmpty {
                     appModel.statusMessage = "Pasted saved context into \(provider.displayName). Review and send."
                 } else {
-                    appModel.statusMessage = "Pasted saved context into \(provider.displayName). Tap Attach Files to add the remaining Memory attachment\(pendingAttachFileURLs.count == 1 ? "" : "s")."
+                    appModel.statusMessage = "Pasted saved context into \(provider.displayName). Tap the pulsing ribbon button again to attach the remaining Memory attachment\(pendingAttachFileURLs.count == 1 ? "" : "s")."
                 }
             } else {
-                appModel.statusMessage = "Could not paste yet. Wait for \(provider.displayName) to finish loading, then tap Paste Context again."
+                appModel.statusMessage = "Could not paste yet. Wait for \(provider.displayName) to finish loading, then tap the pulsing ribbon button again."
             }
         }
     }
@@ -330,14 +706,11 @@ struct AIChatTabView: View {
     private func attachPendingFiles(_ urls: [URL]) {
         guard !isAttachingFiles, !urls.isEmpty else { return }
 
-        // Attach Files is a one-pass temporary action. Clear its UI state immediately
-        // when pressed so the primary control returns to Save Context regardless of
-        // provider-specific upload acknowledgement behavior.
         isAttachingFiles = true
         pendingAttachFileURLs = []
         webViewStore.preparePendingUploadURLs(urls)
         isAttachingFiles = false
-        appModel.statusMessage = "Attachment handoff started for \(provider.displayName). Save Context is available again."
+        appModel.statusMessage = "Attachment handoff started for \(provider.displayName)."
 
         Task { @MainActor in
             let handoff = await webViewStore.injectFilesIntoChatGPTUpload(urls)
@@ -347,7 +720,7 @@ struct AIChatTabView: View {
                 appModel.statusMessage = "Context bundle handoff completed for \(provider.displayName). Review the attached context before sending."
             } else {
                 let attemptedCount = urls.count
-                appModel.statusMessage = "Attempted \(attemptedCount) Memory attachment\(attemptedCount == 1 ? "" : "s") for \(provider.displayName). Save Context is available."
+                appModel.statusMessage = "Attempted \(attemptedCount) Memory attachment\(attemptedCount == 1 ? "" : "s") for \(provider.displayName)."
             }
         }
     }
@@ -379,9 +752,9 @@ struct AIChatTabView: View {
                     pendingPasteContextText = nil
                     pendingPasteContextID = UUID()
                     if pendingAttachFileURLs.isEmpty {
-                        appModel.statusMessage = "Continuing without pasted Memory context. Save Context is available again."
+                        appModel.statusMessage = "Continuing without pasted Memory context."
                     } else {
-                        appModel.statusMessage = "Continuing without pasted Memory text. Tap Attach Files to add the remaining Memory attachment\(pendingAttachFileURLs.count == 1 ? "" : "s")."
+                        appModel.statusMessage = "Continuing without pasted Memory text. Tap the pulsing ribbon button to add the remaining Memory attachment\(pendingAttachFileURLs.count == 1 ? "" : "s")."
                     }
                     return
                 }
@@ -499,7 +872,6 @@ struct AIChatTabView: View {
 }
 
 typealias ChatGPTTabView = AIChatTabView
-
 
 private struct NewMemoryNameEditor: View {
     @Environment(\.dismiss) private var dismiss
