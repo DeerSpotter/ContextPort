@@ -124,7 +124,8 @@ enum WorkspaceEndpointClient {
         return object
     }
 
-    static func run(_ card: WorkspaceEndpoint, operation: String, tool: String?, text: String?) async throws -> (Data, Bool) {
+    static func run(_ card: WorkspaceEndpoint, operation: String, tool: String?, text: String?,
+                    canProceed: @MainActor () -> Bool) async throws -> (Data, Bool) {
         let url = try card.validatedURL()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 15
@@ -149,6 +150,8 @@ enum WorkspaceEndpointClient {
 
         // The byte cap also bounds SSE event buffers, including unsolicited events.
         func exchange(_ req: URLRequest, expectedID: String? = nil, notification: Bool = false) async throws -> (Data, HTTPURLResponse) {
+            guard await canProceed() else { throw NativeFileError("Endpoint authorization changed before network request.") }
+            try Task.checkCancellation()
             let (bytes, response) = try await session.bytes(for: req)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                 throw NativeFileError("Endpoint HTTP status \((response as? HTTPURLResponse)?.statusCode ?? 0); no automatic retry.")
@@ -161,6 +164,7 @@ enum WorkspaceEndpointClient {
             }
             guard http.expectedContentLength <= Int64(maxWire) else { throw NativeFileError("Endpoint response exceeds 128 KiB.") }
             let sse = http.mimeType?.lowercased() == "text/event-stream"
+            if sse && expectedID == nil { throw NativeFileError("HTTP GET cards require a finite text response, not an event stream.") }
             var data = Data()
             var line = Data()
             var event: [String] = []
@@ -266,6 +270,7 @@ struct WorkspaceEndpointEditor: View {
     @State var card: WorkspaceEndpoint
     @State private var error = ""
     @State private var confirmDelete = false
+    init(card: WorkspaceEndpoint) { _card = State(initialValue: card) }
     var body: some View {
         Form {
             Section("Endpoint") {
