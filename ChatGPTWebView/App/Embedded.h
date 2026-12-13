@@ -45,3 +45,6 @@ NSDictionary<NSString *, id> * _Nonnull CPLogStreamStop(NSString * _Nonnull toke
 NSDictionary<NSString *, id> * _Nonnull CPProcessDependencies(int pid);
 
 NSDictionary<NSString *, id> * _Nonnull CPProcessExecutableMetadata(int pid);
+
+// OS-permitted process resource and descriptor metadata; no foreign task attachment.
+NSDictionary<NSString *, id> * _Nonnull CPProcessResources(int pid, BOOL details);
