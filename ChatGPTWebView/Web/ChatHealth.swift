@@ -26,7 +26,7 @@ enum ChatHealth {
     {"id":"check-001","workspace":"contextport","operation":"diagnostics","params":{}}
     [[/CP_REQUEST]]
 
-    Wait for matching GF_COMPLETE. Report exact errors. Verify access with a successful listing or read. Settings can change. The enabled list covers built-in operations. Installed tools, agent bindings, actual filesystem access and watch status require live results. Discover tools, agents, watches or UI only when relevant.
+    Wait for matching GF_COMPLETE. Report exact errors. Distinguish implementation_contract states from runtime evidence. EPERM alone does not identify the specific signing, sandbox or kernel policy that denied an operation. Do not suggest changing installation mode or repeating an identical failed command without new evidence. Verify access with a successful listing or read. Settings can change. The enabled list covers built-in operations. Installed tools, agent bindings, actual filesystem access and watch status require live results. Discover tools, agents, watches or UI only when relevant.
 
     For a device folder outside the share, use request_folder with {"path":"/var/jb/usr/lib","text":"read"} for one local approval. Choose the narrowest useful absolute directory. This allows reads for this chat for 15 minutes or until revoked, the chat changes or the app terminates. Multiple read folders can coexist. Reuse matching active_read_folders from diagnostics. Include a positive limit in a read approval to receive the first directory listing immediately when useful. The preview uses the same 100-entry page size as list_files; requests larger than one page return next_offset and eof for continuation, without another folder approval. For list_files and read_file include request_id equal to the approved folder request ID and a relative path. Omit request_id for the normal share. No shell or manual picker is needed if app permissions allow access.
     For requested writes outside the share, request_folder with text "read_write" asks to replace the persistent MCP and WebDAV share. Explain this effect first. After success use ordinary relative paths without request_id. Each write or deletion still requires separate review. Never escalate read access automatically.
@@ -1076,6 +1076,8 @@ enum ChatHealth {
                 diagnostics["optional_protected_reader"] = DeviceReaderStatus.shared.message
                 diagnostics["native_executor"] = runtime.native_executor
                 diagnostics["native_executor_scope"] = "In-process file/runtime checks; not proof of external shell execution."
+                diagnostics["external_shell_verification"] = "not tested by diagnostics; inspect the actual terminal_propose result, failure_stage, subprocess_started and exit_confirmed"
+                diagnostics["capability_interpretation"] = "Enabled tools are configured operations, not verified OS capabilities. Do not retry a command that may have executed. Do not diagnose intentional exclusions as runtime failures."
                 diagnostics["bundled_python"] = runtime.bundled_python
                 diagnostics["embedded_mcp"] = runtime.embedded_mcp
                 diagnostics["build"] = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
