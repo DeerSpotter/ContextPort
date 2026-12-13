@@ -71,42 +71,55 @@ struct RootView: View {
     @State private var isShowingSettings = false
     @State private var isShowingDevicePanel = false
     @State private var isShowingWorkspace = false
+    @State private var isShowingCustomAPISettings = false
 
     var body: some View {
         ZStack(alignment: .bottom) {
             AgentWorkerHost().allowsHitTesting(false).accessibilityHidden(true)
                 .zIndex(-1)
             ZStack {
-                AIChatTabView(actionBridge: chatActions,
-                              isChatActive: selectedTab == .assistant && !isShowingSettings && !isShowingWorkspace && deviceRequest == nil && antoineDocument == nil,
-                              onOpenWorkspace: {
-                                  isShowingProfiles = false
-                                  isShowingWorkspace = true
-                              },
-                              devicePanel: $isShowingDevicePanel)
-                    .safeAreaInset(edge: .top, spacing: 0) {
-                        if !chatActions.scanStatus.isEmpty {
-                            HStack(spacing: 8) {
-                                if chatActions.scanInProgress { ProgressView().controlSize(.small) }
-                                Text(chatActions.scanStatus)
-                                    .font(.footnote)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .accessibilityIdentifier("commandScanStatus")
-                                Button {
-                                    chatActions.scanStatus = ""
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                                }
-                                .accessibilityLabel("Dismiss scan status")
+                Group {
+                    if providerManager.activeProviderID == .customAPI {
+                        CustomAPIChatView(
+                            profileID: profileManager.activeProfileID(for: .customAPI),
+                            devicePanel: $isShowingDevicePanel,
+                            onOpenWorkspace: {
+                                isShowingWorkspace = true
                             }
-                            .padding(8)
-                            .background(.regularMaterial)
-                        }
+                        )
+                    } else {
+                        AIChatTabView(actionBridge: chatActions,
+                                      isChatActive: selectedTab == .assistant && !isShowingSettings && !isShowingWorkspace && deviceRequest == nil && antoineDocument == nil,
+                                      onOpenWorkspace: {
+                                          isShowingProfiles = false
+                                          isShowingWorkspace = true
+                                      },
+                                      devicePanel: $isShowingDevicePanel)
                     }
-                    .opacity(selectedTab == .assistant ? 1 : 0)
-                    .allowsHitTesting(selectedTab == .assistant)
-                    .accessibilityHidden(selectedTab != .assistant)
-                    .zIndex(selectedTab == .assistant ? 1 : 0)
+                }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if !chatActions.scanStatus.isEmpty {
+                        HStack(spacing: 8) {
+                            if chatActions.scanInProgress { ProgressView().controlSize(.small) }
+                            Text(chatActions.scanStatus)
+                                .font(.footnote)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityIdentifier("commandScanStatus")
+                            Button {
+                                chatActions.scanStatus = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            }
+                            .accessibilityLabel("Dismiss scan status")
+                        }
+                        .padding(8)
+                        .background(.regularMaterial)
+                    }
+                }
+                .opacity(selectedTab == .assistant ? 1 : 0)
+                .allowsHitTesting(selectedTab == .assistant)
+                .accessibilityHidden(selectedTab != .assistant)
+                .zIndex(selectedTab == .assistant ? 1 : 0)
 
                 MemoryTestView()
                     .opacity(selectedTab == .memory ? 1 : 0)
@@ -152,9 +165,13 @@ struct RootView: View {
                         removeProfile(profile, providerID: providerManager.activeProviderID)
                     },
                     onAddLogin: {
-                        _ = profileManager.addLoginProfile(for: providerManager.activeProviderID)
                         selectedTab = .assistant
                         isShowingProfiles = false
+                        if providerManager.activeProviderID == .customAPI {
+                            isShowingCustomAPISettings = true
+                        } else {
+                            _ = profileManager.addLoginProfile(for: providerManager.activeProviderID)
+                        }
                     }
                 )
                 .padding(.horizontal, 12)
@@ -211,6 +228,14 @@ struct RootView: View {
                     isShowingSettings = false
                     DeveloperLiveInterceptorModel.native("settings", "closed", detail: "Native settings route closed.")
                 })
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(uiColor: .systemBackground))
+                .zIndex(5)
+            }
+            if isShowingCustomAPISettings {
+                NavigationStack {
+                    CustomAPIProviderSettingsView(onDone: { isShowingCustomAPISettings = false })
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(uiColor: .systemBackground))
                 .zIndex(5)
@@ -572,16 +597,18 @@ private struct AIProfilePickerPopup: View {
 
             Divider()
 
-            profileRow(
-                profileManager.primaryProfile(for: providerID),
-                title: primaryProfileTitle,
-                removable: false
-            )
-            profileRow(
-                profileManager.guestProfile(for: providerID),
-                title: "Guest",
-                removable: false
-            )
+            if providerID != .customAPI {
+                profileRow(
+                    profileManager.primaryProfile(for: providerID),
+                    title: primaryProfileTitle,
+                    removable: false
+                )
+                profileRow(
+                    profileManager.guestProfile(for: providerID),
+                    title: "Guest",
+                    removable: false
+                )
+            }
 
             ForEach(profileManager.savedProfiles(for: providerID)) { profile in
                 profileRow(profile, title: profile.displayName, removable: true)
@@ -593,7 +620,7 @@ private struct AIProfilePickerPopup: View {
                 HStack(spacing: 9) {
                     Image(systemName: "plus")
                         .frame(width: 18)
-                    Text("Add \(providerManager.activeProvider.displayName) Login")
+                    Text(providerID == .customAPI ? "Manage API providers" : "Add \(providerManager.activeProvider.displayName) Login")
                     Spacer(minLength: 0)
                 }
                 .font(.system(size: 15, weight: .medium))
@@ -736,6 +763,14 @@ private struct SettingsView: View {
                     Text("AI Providers")
                 } footer: {
                     Text("Choose which AIs are available throughout ContextPort. At least one AI must remain enabled.")
+                }
+
+                Section {
+                    NavigationLink {
+                        CustomAPIProviderSettingsView()
+                    } label: {
+                        Label("Manage Custom API providers", systemImage: "point.3.connected.trianglepath.dotted")
+                    }
                 }
 
                 Section {
