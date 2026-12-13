@@ -1,5 +1,6 @@
 #import "Embedded.h"
 #import <mach/mach.h>
+#import <mach/mach_error.h>
 #import <mach/mach_time.h>
 #import <sys/socket.h>
 #import <sys/sysctl.h>
@@ -132,12 +133,14 @@ NSDictionary<NSString *, id> *CPProcessResources(int pid, BOOL details) {
             @"mach_syscalls": @(t.machCalls), @"unix_syscalls": @(t.unixCalls), @"context_switches": @(t.switches)};
     } else out[@"task_error"] = CPDiagnosticError(@"PROC_PIDTASKINFO",errno ?: EIO);
     if (!details) return out;
+    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 3;
     uint64_t threadIDs[2048] = {0};
     errno = 0;
     size = info(pid,6,0,threadIDs,sizeof(threadIDs));
     if (size > 0 && size <= sizeof(threadIDs) && size % sizeof(uint64_t) == 0) {
         NSMutableArray *threads = [NSMutableArray array];
         for (int i = 0; i < size / sizeof(uint64_t); i++) {
+            if (NSProcessInfo.processInfo.systemUptime >= deadline) break;
             CPThreadInfo th = {0};
             NSMutableDictionary *row = [@{@"id": [NSString stringWithFormat:@"%llu",(unsigned long long)threadIDs[i]]} mutableCopy];
             errno = 0;
@@ -150,7 +153,7 @@ NSDictionary<NSString *, id> *CPProcessResources(int pid, BOOL details) {
             [threads addObject:row];
         }
         out[@"threads"] = threads;
-        out[@"threads_truncated"] = @(size == sizeof(threadIDs));
+        out[@"threads_truncated"] = @(size == sizeof(threadIDs) || threads.count < size / sizeof(uint64_t));
     } else out[@"threads_error"] = CPDiagnosticError(@"PROC_PIDLISTTHREADS",errno ?: EIO);
     CPFD fds[2048] = {0};
     errno = 0;
@@ -161,6 +164,7 @@ NSDictionary<NSString *, id> *CPProcessResources(int pid, BOOL details) {
         CPFdInfo fdinfo = (CPFdInfo)dlsym(RTLD_DEFAULT,"proc_pidfdinfo");
 #endif
         for (int i = 0; i < size / sizeof(CPFD); i++) {
+            if (NSProcessInfo.processInfo.systemUptime >= deadline) break;
             int fd = fds[i].fd;
             NSMutableDictionary *row = [@{@"fd": @(fd), @"kind": CPFDKind(fds[i].type)} mutableCopy];
             if (pid == getpid()) {
@@ -201,7 +205,7 @@ NSDictionary<NSString *, id> *CPProcessResources(int pid, BOOL details) {
             [entries addObject:row];
         }
         out[@"descriptors"] = entries;
-        out[@"descriptors_truncated"] = @(size == sizeof(fds));
+        out[@"descriptors_truncated"] = @(size == sizeof(fds) || entries.count < size / sizeof(CPFD));
     } else out[@"descriptors_error"] = CPDiagnosticError(@"PROC_PIDLISTFDS",errno ?: EIO);
     if (pid == getpid()) out[@"ports"] = CPSelfPorts();
     else out[@"ports"] = @{@"error": @"Foreign Mach namespace not accessible through the current read-only metadata interface."};
