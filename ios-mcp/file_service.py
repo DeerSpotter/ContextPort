@@ -294,7 +294,7 @@ def shared_tool(params, server):
         raise ValueError("Invalid path")
     parts = [] if path in ("", ".") else path.split("/")
     offset = args.get("offset", 0)
-    limit = args.get("limit", 50 if listing else 8192)
+    limit = args.get("limit", 100 if listing else 8192)
     if type(offset) != int or type(limit) != int or offset < 0 or not 1 <= limit <= (100 if listing else 16384):
         raise ValueError("Invalid offset or limit")
     fd = server.open_shared(parts, args.get("scope"))
