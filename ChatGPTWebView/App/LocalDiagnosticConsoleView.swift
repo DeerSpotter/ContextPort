@@ -15,6 +15,7 @@ private struct ConsoleRow: Identifiable, Sendable {
     let level: String
     let message: String
     var nativeJSON: Data? = nil
+    var antoineJSON: Data? = nil
     var text: String { [date, source, category, level, message].filter { !$0.isEmpty }.joined(separator: " | ") }
 }
 
@@ -93,7 +94,9 @@ private enum LocalConsoleReader {
                     source: field(["process","processName","processImagePath","subsystem","processID","pid"]),
                     category: field(["category","subsystem"]),
                     level: (fields["type"] as? [String: Any])?["displayText"] as? String ?? field(["messageType","level","logType","type"]),
-                    message: String(String(decoding: raw, as: UTF8.self).prefix(12_000)))
+                    message: String(String(decoding: raw, as: UTF8.self).prefix(12_000)),
+                    nativeJSON: raw.count <= 12_000 ? raw : nil,
+                    antoineJSON: AntoineLogDocument.original(raw))
             }
             return ConsoleSnapshot(rows: rows, status: "Imported \(name) · showing \(rows.count) of \(entries.count) JSON records; long records limited to 12,000 characters.")
         }
@@ -113,6 +116,7 @@ private enum LocalConsoleReader {
 
 @MainActor
 struct LocalDiagnosticConsoleView: View {
+    var initialImport: URL? = nil
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var appModel: AppModel
     @ObservedObject private var remoteCapture = DiagnosticCapture.shared
@@ -129,6 +133,9 @@ struct LocalDiagnosticConsoleView: View {
     @State private var search = ""
     @State private var level = "All"
     @State private var importing = false
+    @State private var initialImportConsumed = false
+    @State private var exporting = false
+    @State private var exportDocument: AntoineLogDocument?
     @State private var reports: [URL] = []
     @State private var busy = false
     @State private var visible = false
@@ -218,6 +225,13 @@ struct LocalDiagnosticConsoleView: View {
         }
         .navigationTitle("Diagnostic Console")
         .onAppear { visible = true }
+        .task(id: initialImport) {
+            if let initialImport, !initialImportConsumed {
+                initialImportConsumed = true
+                visible = true
+                await importFile(initialImport)
+            }
+        }
         .onDisappear { visible = false; stopLocal(discard: true); rows.removeAll(); selected = nil; draft = nil }
         .onChange(of: scenePhase) { phase in
             if phase == .background { stopLocal(discard: true); rows.removeAll(); selected = nil; draft = nil }
@@ -242,12 +256,20 @@ struct LocalDiagnosticConsoleView: View {
             }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [
-            UTType(filenameExtension: "antoinelog") ?? .json,
+            AntoineLogDocument.contentType,
             UTType(filenameExtension: "ips") ?? .plainText, .json, .plainText, .data
         ]) { result in
             switch result {
             case .success(let url): Task { await importFile(url) }
             case .failure(let error): status = "Import failed: " + error.localizedDescription
+            }
+        }
+        .fileExporter(isPresented: $exporting, document: exportDocument,
+            contentType: AntoineLogDocument.contentType, defaultFilename: "ContextPort-event.antoinelog") { result in
+            exportDocument = nil
+            switch result {
+            case .success: status = "Antoine record exported to your selected destination."
+            case .failure(let error): status = "Export failed: " + error.localizedDescription
             }
         }
         .sheet(item: $selected) { row in
@@ -257,7 +279,23 @@ struct LocalDiagnosticConsoleView: View {
                         .font(.system(.body, design: .monospaced)).textSelection(.enabled).padding()
                 }
                     .navigationTitle("Log details")
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { selected = nil } } }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            if let data = row.antoineJSON {
+                                Button("Export Antoine log") {
+                                    exportDocument = AntoineLogDocument(data: data)
+                                    selected = nil
+                                    exporting = true
+                                }
+                            }
+                        }
+                        ToolbarItem(placement: .confirmationAction) { Button("Done") { selected = nil } }
+                    }
+                    .safeAreaInset(edge: .bottom) {
+                        if row.nativeJSON != nil && row.antoineJSON == nil {
+                            Text("Full Antoine record unavailable; share the visible diagnostic fields instead.").font(.caption).padding(8)
+                        }
+                    }
             }
         }
         .sheet(isPresented: Binding(get: { draft != nil }, set: { if !$0 { draft = nil } })) {
@@ -346,7 +384,8 @@ struct LocalDiagnosticConsoleView: View {
             return ConsoleRow(id: "\(pid)-\(timestamp)-\(trace)-\(thread)-\(index)",
                 date: String(format: "%.6f", timestamp),
                 source: "\(process) · PID \(pid)", category: "\(subsystem) / \(category)",
-                level: level, message: message, nativeJSON: data)
+                level: level, message: message, nativeJSON: data,
+                antoineJSON: AntoineLogDocument.fromNative(record))
         }
         let count = snapshot["returned_entries"] as? Int ?? 0
         let dropped = snapshot["dropped_entries"] as? Int ?? 0
