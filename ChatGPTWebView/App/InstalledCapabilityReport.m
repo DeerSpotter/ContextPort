@@ -19,7 +19,7 @@ NSDictionary<NSString *, id> *CPInstalledCapabilityReport(void) {
     CPCopyEntitlement copy = (CPCopyEntitlement)dlsym(RTLD_DEFAULT,"SecTaskCopyValueForEntitlement");
     NSArray<NSString *> *keys = @[@"platform-application", @"com.apple.private.security.no-sandbox",
         @"com.apple.private.security.container-required", @"com.apple.private.security.no-container",
-        @"proc_info-allow", @"com.apple.private.logging.stream"];
+        @"proc_info-allow", @"com.apple.private.logging.stream", @"com.apple.private.network.statistics"];
     if (create && copy) {
         CFTypeRef task = create(kCFAllocatorDefault);
         if (task) {
