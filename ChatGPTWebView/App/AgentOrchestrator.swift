@@ -111,6 +111,7 @@ final class AgentOrchestrator: ObservableObject {
     }
     // Binding is an explicit local action against the existing, loaded login slot.
     func bind(agent: ContextPortAgent, store: ChatGPTWebViewStore) throws {
+        guard agent.provider != .customAPI else { throw NativeFileError("Custom API agents do not bind browser conversations.") }
         guard available(agent), store.agentSessionAvailable,
               let thread = AgentProviderAdapter.thread(provider: agent.provider, slot: agent.slot, url: store.webView.url) else {
             throw NativeFileError("Open a supported saved conversation in that profile first.")
@@ -143,6 +144,11 @@ final class AgentOrchestrator: ObservableObject {
     func approveAutomatic(_ id: String, agent: ContextPortAgent, resumeExisting: Bool = false) throws {
         guard AIFilePermissions.allows("agent_delegate"), available(agent),
               let current = activeAgent(slot: agent.slot) else { throw NativeFileError("Agent unavailable.") }
+        if agent.provider == .customAPI {
+            guard !resumeExisting, CustomAPIEndpointStore.shared.isReady(profileID: agent.profileID) else {
+                throw NativeFileError("Configure this API endpoint and key first; API agents do not resume browser conversations.")
+            }
+        }
         let target = resumeExisting ? current.boundThread : nil
         if resumeExisting && target == nil { throw NativeFileError("Bind a saved conversation to resume it.") }
         try change(id) { task in
@@ -153,9 +159,11 @@ final class AgentOrchestrator: ObservableObject {
             task.targetThread = target
             task.returnApproved = true
             task.sessionID = UUID().uuidString.lowercased()
-            task.sessionMode = resumeExisting ? "resume" : "new"
+            task.sessionMode = agent.provider == .customAPI ? "api" : (resumeExisting ? "resume" : "new")
             task.transport = "approved"
-            task.transportNote = "Approved; preparing an independent provider worker."
+            task.transportNote = agent.provider == .customAPI
+                ? "Approved; preparing one request to the configured API endpoint."
+                : "Approved; preparing an independent provider worker."
             task.advance(.handedOff)
         }
     }
@@ -223,6 +231,7 @@ final class AgentOrchestrator: ObservableObject {
     // Local approval binds the exact target before placing anything on the clipboard.
     // No automatic submission, no modification of an existing composer draft.
     func approveHandoff(_ id: String, agent: ContextPortAgent, targetThread: String?) throws -> String {
+        guard agent.provider != .customAPI else { throw NativeFileError("Custom API agents use the reviewed API request flow.") }
         guard AIFilePermissions.allows("agent_delegate"), available(agent) else { throw NativeFileError("Delegation unavailable or disabled.") }
         try change(id) { task in
             guard task.agentID == agent.id, task.phase == .awaitingApproval else { throw NativeFileError("Delegation already handled.") }
@@ -341,6 +350,10 @@ final class AgentOrchestrator: ObservableObject {
                     }
                 }
                 guard let task = tasks.first(where: { $0.id == id }), let sessionID = task.sessionID else { continue }
+                if agent.provider == .customAPI {
+                    await runCustomAPI(task, agent: agent, canRun: canRun)
+                    continue
+                }
                 let source = sessions.store(for: agent.provider.provider, profile: profile, onDetectedDisplayName: { _, _ in })
                 source.loadIfNeeded()
                 guard source.agentSessionAvailable else {
@@ -492,6 +505,45 @@ final class AgentOrchestrator: ObservableObject {
         }
     }
 
+    private func runCustomAPI(_ task: AgentDelegation, agent: ContextPortAgent, canRun: () -> Bool) async {
+        guard task.phase == .handedOff, available(agent), canRun(),
+              AIFilePermissions.allows("agent_delegate"), ChatHealth.enabled else { return }
+        if task.transport == "apiSubmitIntent" {
+            do {
+                try transport(task.id, state: "apiUncertain",
+                              note: "The previous API request may have reached the provider. It was not replayed; inspect provider usage before sending again.")
+            } catch { storageError = error.localizedDescription }
+            return
+        }
+        guard task.transport == "approved" else { return }
+        do {
+            try change(task.id) { current in
+                guard current.phase == .handedOff, current.transport == "approved" else {
+                    throw NativeFileError("API task changed before submission.")
+                }
+                current.transport = "apiSubmitIntent"
+                current.transportNote = "Submission intent recorded; contacting the configured API once."
+            }
+            guard canRun(), available(agent), AIFilePermissions.allows("agent_delegate"),
+                  ChatHealth.enabled,
+                  tasks.contains(where: { $0.id == task.id && $0.phase == .handedOff && $0.transport == "apiSubmitIntent" }) else { return }
+            let answer = try await CustomAPIClient.send(
+                profileID: agent.profileID,
+                messages: [CustomAPIMessage(role: .user, content: task.handoffText)]
+            )
+            guard canRun(), available(agent), AIFilePermissions.allows("agent_delegate"),
+                  ChatHealth.enabled,
+                  tasks.contains(where: { $0.id == task.id && $0.phase == .handedOff && $0.transport == "apiSubmitIntent" }) else { return }
+            try finishCapture(task.id, text: answer, evidence: "custom_api_http_response", turnID: nil)
+        } catch {
+            guard tasks.contains(where: { $0.id == task.id && $0.phase == .handedOff }) else { return }
+            do {
+                try transport(task.id, state: "apiFailed",
+                              note: error.localizedDescription + " The request was not automatically retried.")
+            } catch { storageError = error.localizedDescription }
+        }
+    }
+
     private func observeManual(_ task: AgentDelegation, sessions: ChatGPTProfileSessionPool) async {
         guard let agent = agents.first(where: { $0.id == task.agentID }), available(agent),
               agent.provider != .chatGPT, let target = task.targetThread,
@@ -556,9 +608,9 @@ final class AgentOrchestrator: ObservableObject {
         case "agent_list":
             response = ["agents": agents.filter { available($0) }.map {
                 ["agent_id": $0.id, "provider": $0.provider.rawValue,
-                 "adapter": "reviewed_task_session_adapter",
+                 "adapter": $0.provider == .customAPI ? "reviewed_custom_api_adapter" : "reviewed_task_session_adapter",
                  "new_conversation_supported": true,
-                 "target_bound": $0.boundThread != nil] as [String: Any]
+                 "target_bound": $0.provider == .customAPI ? false : $0.boundThread != nil] as [String: Any]
             }]
         case "agent_delegate":
             guard let agentID = params.agent_id, let prompt = params.text else { throw NativeFileError("agent_id and text are required.") }
@@ -600,7 +652,10 @@ struct AgentOrchestrationView: View {
             }
             ForEach(providers.providers) { provider in
                 Section(provider.displayName) {
-                    ForEach([profiles.primaryProfile(for: provider.id)] + profiles.savedProfiles(for: provider.id)) { profile in
+                    let providerProfiles = provider.id == .customAPI
+                        ? profiles.savedProfiles(for: provider.id)
+                        : [profiles.primaryProfile(for: provider.id)] + profiles.savedProfiles(for: provider.id)
+                    ForEach(providerProfiles) { profile in
                         let slot = profile.storageID(for: provider.id)
                         VStack(alignment: .leading, spacing: 6) {
                             Text(profile.displayName)
@@ -611,15 +666,19 @@ struct AgentOrchestrationView: View {
                                     Text("Bound: " + bound).font(.caption).textSelection(.enabled)
                                     Button("Unbind conversation (keep agent ID)") { attempt { try center.unbind(agent: agent) } }
                                 }
-                                Button("Bind loaded saved conversation") {
-                                    attempt {
-                                        guard let store = sessions.existingStore(providerID: provider.id, profileID: profile.id) else { throw NativeFileError("Open the intended saved conversation in this profile first.") }
-                                        try center.bind(agent: agent, store: store)
+                                if provider.id != .customAPI {
+                                    Button("Bind loaded saved conversation") {
+                                        attempt {
+                                            guard let store = sessions.existingStore(providerID: provider.id, profileID: profile.id) else { throw NativeFileError("Open the intended saved conversation in this profile first.") }
+                                            try center.bind(agent: agent, store: store)
+                                        }
                                     }
                                 }
                                 Button("Revoke enrollment", role: .destructive) { attempt { try center.revoke(slot: slot) } }
                             } else {
-                                Button("Enroll this signed-in profile") { attempt { try center.enroll(provider: provider.id, profile: profile) } }
+                                Button(provider.id == .customAPI ? "Enroll this API endpoint" : "Enroll this signed-in profile") {
+                                    attempt { try center.enroll(provider: provider.id, profile: profile) }
+                                }
                             }
                         }.buttonStyle(.borderless)
                     }
@@ -672,27 +731,32 @@ private struct AgentDelegationDetail: View {
                         Text(agent.id).font(.caption.monospaced()).textSelection(.enabled)
                         if let thread = task.targetThread { Text(thread).font(.caption).textSelection(.enabled) }
                         if task.phase == .awaitingApproval && center.available(agent) {
-                            Button("Open target profile") { open(agent, profile: profile) }
-                            Button("Approve new task conversation") { attempt { try center.approveAutomatic(task.id, agent: agent) } }
-                            if let bound = agent.boundThread {
-                                Text("Optional resume target: " + bound).font(.caption).textSelection(.enabled)
-                                Button("Approve resume existing conversation") { attempt { try center.approveAutomatic(task.id, agent: agent, resumeExisting: true) } }
-                            }
-                            Text("Each new task uses an independent provider WebView. Approving sends the task and automatically returns its correlated final answer to the originating chat.").font(.caption)
-                            Button("Approve transfer and copy prompt") {
-                                attempt {
-                                    var target: String?
-                                    if let store = sessions.existingStore(providerID: agent.provider, profileID: profile.id), store.agentSessionAvailable {
-                                        target = AgentProviderAdapter.thread(provider: agent.provider, slot: agent.slot, url: store.webView.url)
-                                    }
-                                    let text = try center.approveHandoff(task.id, agent: agent, targetThread: target)
-                                    UIPasteboard.general.string = text
-                                    open(agent, profile: profile)
+                            if agent.provider == .customAPI {
+                                Button("Approve API request") { attempt { try center.approveAutomatic(task.id, agent: agent) } }
+                                Text("This sends the task to the configured API endpoint. Provider charges may apply. A request with uncertain delivery is never replayed automatically.").font(.caption)
+                            } else {
+                                Button("Open target profile") { open(agent, profile: profile) }
+                                Button("Approve new task conversation") { attempt { try center.approveAutomatic(task.id, agent: agent) } }
+                                if let bound = agent.boundThread {
+                                    Text("Optional resume target: " + bound).font(.caption).textSelection(.enabled)
+                                    Button("Approve resume existing conversation") { attempt { try center.approveAutomatic(task.id, agent: agent, resumeExisting: true) } }
                                 }
+                                Text("Each new task uses an independent provider WebView. Approving sends the task and automatically returns its correlated final answer to the originating chat.").font(.caption)
+                                Button("Approve transfer and copy prompt") {
+                                    attempt {
+                                        var target: String?
+                                        if let store = sessions.existingStore(providerID: agent.provider, profileID: profile.id), store.agentSessionAvailable {
+                                            target = AgentProviderAdapter.thread(provider: agent.provider, slot: agent.slot, url: store.webView.url)
+                                        }
+                                        let text = try center.approveHandoff(task.id, agent: agent, targetThread: target)
+                                        UIPasteboard.general.string = text
+                                        open(agent, profile: profile)
+                                    }
+                                }
+                                Text("For ChatGPT, open the intended saved conversation first. Paste and send the reviewed task yourself; no existing draft is overwritten.").font(.caption)
                             }
-                            Text("For ChatGPT, open the intended saved conversation first. Paste and send the reviewed task yourself; no existing draft is overwritten.").font(.caption)
                         }
-                        if task.phase == .handedOff && center.available(agent) {
+                        if task.phase == .handedOff && center.available(agent) && agent.provider != .customAPI {
                             Button("Open target profile") { open(agent, profile: profile) }
                         }
                     }
