@@ -17,7 +17,7 @@ enum ProcessResourceReader {
             time = raw["sample_uptime"] as? Double ?? 0
             let usage = raw["usage"] as? [String: Any] ?? [:]
             let task = raw["task"] as? [String: Any] ?? [:]
-            identity = usage["start_token"] as? String
+            identity = (usage["start_token"] as? String).flatMap { $0 == "0" ? nil : $0 }
             if let user = usage["user_ns"] as? UInt64, let system = usage["system_ns"] as? UInt64 {
                 cpuSeconds = (Double(user) + Double(system)) / 1_000_000_000
             } else { cpuSeconds = nil }
@@ -74,6 +74,7 @@ struct NativeProcessResourcesView: View {
     @State private var busy = false
     @State private var failure = ""
     @State private var filter = ""
+    @State private var visible = false
 
     private var report: [String: Any] {
         (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
@@ -112,7 +113,8 @@ struct NativeProcessResourcesView: View {
         }
         .navigationTitle("Process Resources")
         .searchable(text: $filter, prompt: "Filter diagnostic rows")
-        .task { await refresh() }
+        .onAppear { visible = true }
+        .task { visible = true; await refresh() }
         .task(id: live && scene == .active) {
             guard live, scene == .active else { return }
             while !Task.isCancelled {
@@ -120,7 +122,7 @@ struct NativeProcessResourcesView: View {
                 await refresh()
             }
         }
-        .onDisappear { live = false; data = Data(); metric = nil }
+        .onDisappear { visible = false; live = false; data = Data(); metric = nil }
     }
 
     private func dictionarySection(_ title: String, values: [String: Any]?, error: String?) -> some View {
@@ -157,12 +159,12 @@ struct NativeProcessResourcesView: View {
         filter.isEmpty || value.localizedCaseInsensitiveContains(filter)
     }
     private func refresh() async {
-        guard !busy, scene == .active else { return }
+        guard !busy, visible, scene == .active else { return }
         busy = true; failure = ""
         defer { busy = false }
         do {
             let result = try await Task.detached(priority: .utility) { try ProcessResourceReader.details(pid) }.value
-            guard !Task.isCancelled, scene == .active else { return }
+            guard !Task.isCancelled, visible, scene == .active else { return }
             if let raw = (try JSONSerialization.jsonObject(with: result)) as? [String: Any] {
                 if let error = raw["error"] as? String { throw NativeFileError(error) }
                 let next = ProcessResourceReader.Metric(raw: raw, previous: metric)
