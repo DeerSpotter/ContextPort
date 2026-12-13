@@ -40,3 +40,6 @@ NSDictionary<NSString *, id> * _Nonnull CPPerformanceProcessSample(void);
 NSDictionary<NSString *, id> * _Nonnull CPLogStreamStart(NSDictionary<NSString *, id> * _Nonnull options, NSString * _Nonnull token);
 NSDictionary<NSString *, id> * _Nonnull CPLogStreamSnapshot(NSString * _Nonnull token, BOOL includeRecords);
 NSDictionary<NSString *, id> * _Nonnull CPLogStreamStop(NSString * _Nonnull token, BOOL discard);
+
+// Read-only executable metadata and current-process loaded image inventory.
+NSDictionary<NSString *, id> * _Nonnull CPProcessDependencies(int pid);
