@@ -763,7 +763,10 @@ private struct AgentDelegationDetail: View {
                 }
                 if task.phase == .handedOff {
                     Section("Result") {
-                        Text("Bound providers capture a correlated final response when available. If the adapter cannot verify completion, record a reviewed manual result.").font(.caption)
+                        Text(agent.provider == .customAPI
+                             ? "This task uses the approved API request once. If delivery becomes uncertain, it is not replayed; inspect provider usage before supplying a reviewed result."
+                             : "Bound providers capture a correlated final response when available. If the adapter cannot verify completion, record a reviewed manual result.")
+                            .font(.caption)
                         TextEditor(text: $result).frame(minHeight: 120)
                         Button("Record manually supplied result") { attempt { try center.recordManualResult(task.id, text: result) } }
                     }
