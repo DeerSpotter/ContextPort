@@ -88,7 +88,7 @@ struct AIFilePermissionControls: View {
                 Toggle("Allow chat to propose shell commands for local approval", isOn: $terminal)
                 Toggle("Allow individually approved sudo commands", isOn: $sudoTerminal).disabled(!terminal || !approvalPopup)
             }.disabled(!enabled)
-            Text("Diagnostic capture is always off at launch. Each chat-triggered session requires local approval for duration, filter and automatic return. Captured reports are held only in memory and discarded after delivery, expiry or revocation.").font(.caption)
+            Text("Diagnostic capture is always off at launch. Each chat-triggered session requires local approval for source, duration, filters, optional background time and automatic return. Captured reports are held only in memory and discarded after delivery, expiry or revocation.").font(.caption)
             Text("Terminal proposals require exact-command approval. Ordinary commands use app permissions. Optional sudo commands require separate device authentication and OS sudo validation; they can change system files. Approved command output returns to the originating chat.").font(.caption)
             NavigationLink("Sudo Credentials") { SudoCredentialView() }
             Text("Live UI inspection returns current app and ChatGPT control geometry, structural markers and composer state. It does not return message text, draft text, credentials, screenshots or other apps.").font(.caption)
