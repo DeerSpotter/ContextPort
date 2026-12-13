@@ -114,6 +114,8 @@ private enum LocalConsoleReader {
 struct LocalDiagnosticConsoleView: View {
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var appModel: AppModel
+    @ObservedObject private var remoteCapture = DiagnosticCapture.shared
+    @AppStorage("device.ai.logCapture") private var allowChatCapture = false
     @State private var live = false
     @State private var source = "Current process"
     @State private var rows: [ConsoleRow] = []
@@ -134,6 +136,15 @@ struct LocalDiagnosticConsoleView: View {
 
     var body: some View {
         List {
+            Section("Chat-triggered capture") {
+                Toggle("Allow reviewed temporary captures", isOn: $allowChatCapture)
+                Text(remoteCapture.status).font(.footnote).textSelection(.enabled)
+                Button("Stop capture and return report") { remoteCapture.stopLocally() }
+                    .disabled(!remoteCapture.collecting)
+                Button("Discard temporary capture", role: .destructive) { remoteCapture.discard() }
+                    .disabled(!remoteCapture.collecting && !remoteCapture.pending && remoteCapture.status != "Preparing temporary diagnostic report")
+                Text("Each new app process starts off. Capture reports are held in memory and returned only to the approved chat. Backgrounding ends collection.").font(.caption).foregroundStyle(.secondary)
+            }
             Section("Capture") {
                 Toggle("Live ContextPort logs", isOn: $live)
                 Button("Refresh ContextPort logs") {
@@ -187,6 +198,7 @@ struct LocalDiagnosticConsoleView: View {
         .navigationTitle("Diagnostic Console")
         .onAppear { visible = true }
         .onDisappear { visible = false; live = false }
+        .onChange(of: allowChatCapture) { if !$0 { remoteCapture.discard(reason: "Off — permission disabled") } }
         .task(id: live && visible && scenePhase == .active) {
             guard live, visible, scenePhase == .active else { return }
             while !Task.isCancelled {
