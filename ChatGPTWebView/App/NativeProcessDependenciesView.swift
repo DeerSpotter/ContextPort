@@ -199,3 +199,126 @@ struct NativeProcessDependenciesView: View {
         } catch { self.error = error.localizedDescription }
     }
 }
+
+
+private struct ServiceInventory: Sendable {
+    struct Item: Identifiable, Sendable {
+        let id: Int
+        let name: String
+        let parent: Int
+        let declaration: ProcessServiceDeclaration
+    }
+    let visible: Int
+    let examined: Int
+    let unavailable: Int
+    let items: [Item]
+    let complete: Bool
+
+    static func read() throws -> Self {
+        let snapshot = try NativeProcessExplorer.snapshot()
+        let deadline = ProcessInfo.processInfo.systemUptime + 4
+        var examined = 0, unavailable = 0
+        var items: [Item] = []
+        for process in snapshot.entries {
+            if Task.isCancelled || ProcessInfo.processInfo.systemUptime >= deadline { break }
+            guard let pid = Int32(exactly: process.pid) else { continue }
+            examined += 1
+            let metadata = CPProcessExecutableMetadata(pid)
+            let declaration = ProcessServiceDeclaration.read(executable: metadata["executable"] as? String)
+            if declaration.error != nil { unavailable += 1; continue }
+            if !declaration.modes.isEmpty || !declaration.taskIdentifiers.isEmpty {
+                items.append(Item(id: process.pid, name: process.name, parent: process.parent_pid,
+                                  declaration: declaration))
+            }
+        }
+        return Self(visible: snapshot.visible_count, examined: examined, unavailable: unavailable,
+                    items: items, complete: examined == snapshot.entries.count)
+    }
+}
+
+@MainActor
+struct NativeServiceInventoryView: View {
+    @State private var inventory: ServiceInventory?
+    @State private var failure = ""
+    @State private var busy = false
+    @State private var query = ""
+    private var modes: [String] {
+        Array(Set(inventory?.items.flatMap(\.declaration.modes) ?? [])).sorted()
+    }
+    var body: some View {
+        List {
+            Section("Evidence and coverage") {
+                Button("Scan visible process service declarations") { Task { await refresh() } }.disabled(busy)
+                if busy { ProgressView() }
+                if !failure.isEmpty { Text(verbatim: failure).foregroundStyle(.red) }
+                if let inventory {
+                    Text("\(inventory.examined) of \(inventory.visible) processes examined")
+                    Text("\(inventory.unavailable) with unavailable application metadata")
+                        .font(.caption)
+                    if !inventory.complete { Text("Partial snapshot: scan time limit reached or canceled.").font(.caption) }
+                }
+                Text("These groups show declared background capabilities, not verified active leases or service abuse. A live log event naming a client can supplement this evidence.").font(.caption)
+            }
+            if let inventory {
+                ForEach(modes, id: \.self) { mode in
+                    let items = inventory.items.filter {
+                        $0.declaration.modes.contains(mode) &&
+                        (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) ||
+                         ($0.declaration.bundle ?? "").localizedCaseInsensitiveContains(query) ||
+                         mode.localizedCaseInsensitiveContains(query))
+                    }
+                    if !items.isEmpty {
+                        Section(ProcessServiceDeclaration.description(mode)) {
+                            ForEach(items) { item in
+                                NavigationLink {
+                                    LocalDiagnosticConsoleView(initialPID: item.id)
+                                } label: {
+                                    VStack(alignment: .leading) {
+                                        Text(verbatim: item.name)
+                                        Text("PID \(item.id) · \(item.declaration.bundle ?? "Unknown bundle") · declared")
+                                            .font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Section("Scheduled background task declarations") {
+                    ForEach(inventory.items.filter {
+                        !$0.declaration.taskIdentifiers.isEmpty &&
+                        (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) ||
+                         $0.declaration.taskIdentifiers.contains(where: { $0.localizedCaseInsensitiveContains(query) }))
+                    }) { item in
+                        VStack(alignment: .leading) {
+                            Text("\(item.name) · PID \(item.id)")
+                            ForEach(Array(item.declaration.taskIdentifiers.enumerated()), id: \.offset) { _, identifier in
+                                Text(verbatim: identifier).font(.caption.monospaced())
+                            }
+                        }
+                    }
+                }
+                if inventory.items.isEmpty {
+                    Text("No background service declarations found in the readable application metadata.")
+                        .font(.caption)
+                }
+            }
+        }
+        .navigationTitle("Service Inventory")
+        .searchable(text: $query, prompt: "Filter service or process")
+        .refreshable { await refresh() }
+    }
+
+    private func refresh() async {
+        guard !busy else { return }
+        busy = true; failure = ""
+        defer { busy = false }
+        do {
+            let task = Task.detached(priority: .utility) { try ServiceInventory.read() }
+            let result = try await withTaskCancellationHandler(operation: {
+                try await task.value
+            }, onCancel: { task.cancel() })
+            guard !Task.isCancelled else { return }
+            inventory = result
+        } catch { failure = error.localizedDescription }
+    }
+}
