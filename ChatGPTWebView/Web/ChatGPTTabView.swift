@@ -437,6 +437,7 @@ struct AIChatTabView: View {
             serverLink("Cloud Watches", symbol: "cloud") { CloudWatchView() }
             serverLink("Storage Analyzer", symbol: "internaldrive") { NativeStorageAnalyzerView() }
             serverLink("Process Explorer", symbol: "list.bullet.rectangle") { NativeProcessExplorerView() }
+            serverLink("Diagnostic Console", symbol: "waveform.path.ecg") { LocalDiagnosticConsoleView() }
             serverLink("Terminal", symbol: "terminal") { NativeFishTerminalView() }
             serverLink("Extension Studio", symbol: "puzzlepiece.extension") { ExtensionStudioView() }
             serverLink("Independent Extension Recovery", symbol: "wrench.and.screwdriver") { ExtensionRecoveryView() }
