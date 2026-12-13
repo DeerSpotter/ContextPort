@@ -24,6 +24,8 @@
 	<array>
 		<string>TROLLTROLL.com.deerspotter.ChatGPTWebView</string>
 	</array>
+	<key>com.apple.private.logging.stream</key>
+	<true/>
 	<key>platform-application</key>
 	<true/>
 </dict>
