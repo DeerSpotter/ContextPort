@@ -4,7 +4,7 @@ import Darwin
 // One configuration shared by the local console and reviewed chat captures.
 // No arbitrary stream flags, private payload toggles or persistent sessions.
 struct DiagnosticStreamOptions: Codable, Sendable {
-    enum Scope: String, Codable, CaseIterable, Identifiable, Sendable {
+    enum Scope: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
         case current, pid, device
         var id: String { rawValue }
         var title: String {
@@ -15,7 +15,7 @@ struct DiagnosticStreamOptions: Codable, Sendable {
             }
         }
     }
-    enum Match: String, Codable, CaseIterable, Identifiable, Sendable {
+    enum Match: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
         case contains, equals, notContains, notEquals, prefix, suffix
         var id: String { rawValue }
     }
@@ -100,10 +100,13 @@ struct DiagnosticStreamOptions: Codable, Sendable {
         } else if pid != nil {
             throw NativeFileError("PID is valid only with scope pid.")
         }
-        // A remote diagnostic must be narrowly scoped to the user's approved
-        // process. The all-process viewer is local-only and never auto-exports.
+        // A name-scoped diagnostic can catch a process that has not launched
+        // yet, or changes PID on restart. Only exact approved process names
+        // are eligible for automatic return; unfiltered viewing stays local.
         if remote && scope == .device {
-            throw NativeFileError("Device-wide viewing is local-only. Choose an exact PID for a chat-returned capture.")
+            guard process.match == .equals, !process.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw NativeFileError("For a chat-returned device stream, select an exact process name. Unfiltered device-wide viewing is local-only.")
+            }
         }
         if remote && scope == .pid && pid != Int(getpid()) {
             guard [message, subsystem, category].contains(where: {
