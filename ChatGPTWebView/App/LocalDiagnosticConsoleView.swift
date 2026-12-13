@@ -44,6 +44,22 @@ private enum LocalConsoleReader {
                             : "Current process · last 60 seconds · up to 500 log messages.")
     }
 
+    static func crashReports() throws -> [URL] {
+        let directory = URL(fileURLWithPath: "/var/mobile/Library/Logs/CrashReporter", isDirectory: true)
+        let files = try FileManager.default.contentsOfDirectory(at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants])
+        let matches = try files.filter { url in
+            let name = url.lastPathComponent
+            guard url.pathExtension == "ips",
+                  name.hasPrefix("ContextPort-") || name.hasPrefix("ContextPortRootless-") ||
+                  name.hasPrefix("ChatGPTWebView-") else { return false }
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            return values.isRegularFile == true && values.isSymbolicLink != true
+        }
+        return Array(matches.sorted { $0.lastPathComponent > $1.lastPathComponent }.prefix(30))
+    }
+
     static func imported(_ url: URL) throws -> ConsoleSnapshot {
         let granted = url.startAccessingSecurityScopedResource()
         defer { if granted { url.stopAccessingSecurityScopedResource() } }
@@ -105,6 +121,7 @@ struct LocalDiagnosticConsoleView: View {
     @State private var search = ""
     @State private var level = "All"
     @State private var importing = false
+    @State private var reports: [URL] = []
     @State private var busy = false
     @State private var visible = false
     @State private var draft: String?
@@ -126,6 +143,16 @@ struct LocalDiagnosticConsoleView: View {
                     live = false
                     importing = true
                 }.disabled(busy)
+                Button("Find ContextPort crash reports") {
+                    live = false
+                    Task { await findCrashReports() }
+                }.disabled(busy)
+                ForEach(reports, id: \.self) { url in
+                    Button(url.lastPathComponent) {
+                        live = false
+                        Task { await importFile(url) }
+                    }.disabled(busy)
+                }
                 Text(verbatim: status).font(.caption).textSelection(.enabled)
                 Text("Live capture reads only this ContextPort process, while this screen is visible. Import system-wide logs from Antoine as files. Nothing is sent automatically.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -224,6 +251,25 @@ struct LocalDiagnosticConsoleView: View {
         } catch {
             status = "OSLog read failed: " + error.localizedDescription
             live = false
+        }
+    }
+
+    private func findCrashReports() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let found = try await Task.detached(priority: .utility) {
+                try LocalConsoleReader.crashReports()
+            }.value
+            guard visible else { return }
+            reports = found
+            status = found.isEmpty ? "No accessible ContextPort crash reports found." :
+                "Found \(found.count) ContextPort crash reports. Tap one to read it."
+        } catch {
+            reports = []
+            status = "Crash report listing failed: " + error.localizedDescription +
+                " Use Import or the existing approved folder reader."
         }
     }
 
