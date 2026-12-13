@@ -51,3 +51,6 @@ NSDictionary<NSString *, id> * _Nonnull CPProcessResources(int pid, BOOL details
 
 // Explicit local read-only runtime metadata; OS authorization is required.
 NSDictionary<NSString *, id> * _Nonnull CPProcessRuntimeMetadata(int pid);
+
+// Inspect only installed app signing metadata and non-invasive native probes.
+NSDictionary<NSString *, id> * _Nonnull CPInstalledCapabilityReport(void);
