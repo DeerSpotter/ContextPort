@@ -58,6 +58,9 @@ enum AgentProviderAdapter {
                 users: "[data-virtual-list-item-key] .ds-message.d29f3d7d .fbb737a4",
                 assistants: "[data-virtual-list-item-key] .ds-assistant-message-main-content",
                 stops: commonStops + ",[role='button'][aria-label='Stop generating']", finalActions: commonFinal + ",[role='button'][aria-label='Copy']")
+        case .customAPI:
+            return Rules(host: "api.contextport.invalid", route: #"^/$"#,
+                editors: [], sends: "", users: "", assistants: "", stops: "", finalActions: "")
         }
     }
 
@@ -77,6 +80,7 @@ enum AgentProviderAdapter {
         case .gemini: return ["", "/", "/app", "/app/"].contains(url.path)
         case .deepSeek: return ["", "/", "/a/chat", "/a/chat/"].contains(url.path)
         case .chatGPT, .grok: return ["", "/"].contains(url.path)
+        case .customAPI: return false
         }
     }
 
