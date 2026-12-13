@@ -2,10 +2,9 @@
 """Wrap a finished ContextPort IPA in a normal rootless application package.
 
 Gives the rootless app a separate bundle identity and re-signs its bundle.
-Preserves nested code and existing permission policy; no added privileges.
+Signs unsigned embedded native code and preserves existing permission policy.
 """
 import argparse
-import gzip
 import io
 from pathlib import Path
 import plistlib
@@ -94,9 +93,91 @@ def write_ar(output, members):
                 archive.write(b"\n")
 
 
+def verify_native(path):
+    # A successful shallow verification of the app alone does not establish
+    # that its dynamically loaded libraries have valid code signatures.
+    result = subprocess.run(
+        ["codesign", "--verify", "--strict", str(path)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    return result
+
+
+def ensure_signed(path):
+    result = verify_native(path)
+    if result.returncode == 0:
+        return
+    # Only repair genuinely unsigned code. A damaged existing signature
+    # should fail packaging with the real diagnostic, not be overwritten.
+    display = subprocess.run(
+        ["codesign", "--display", "--verbose=4", str(path)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    if display.returncode == 0 or b"code object is not signed at all" not in display.stderr:
+        raise RuntimeError(f"error: invalid embedded signature: {path}\n"
+                           + result.stderr.decode(errors="replace")
+                           + display.stderr.decode(errors="replace"))
+    print(f"Signing unsigned embedded code: {path}", flush=True)
+    subprocess.run(["codesign", "--force", "--sign", "-", str(path)], check=True)
+    subprocess.run(["codesign", "--verify", "--strict", str(path)], check=True)
+
+
+def sign_embedded_code(app, executable):
+    # Framework executables are signed as part of their framework bundle.
+    # Handle other Mach-O files, including Python extension modules, first.
+    # Do not sign scripts, resources, symlink aliases, or recovery archives.
+    frameworks = sorted(
+        (p for p in app.rglob("*.framework") if p.is_dir() and not p.is_symlink()),
+        key=lambda p: len(p.parts), reverse=True,
+    )
+    framework_binaries = set()
+    for framework in frameworks:
+        info_path = framework / "Info.plist"
+        if not info_path.is_file():
+            raise ValueError(f"error: missing framework Info.plist: {framework}")
+        metadata = plistlib.loads(info_path.read_bytes())
+        binary = framework / metadata["CFBundleExecutable"]
+        if not binary.is_file():
+            raise ValueError(f"error: missing framework executable: {binary}")
+        framework_binaries.add(binary.resolve())
+
+    python_framework = app / "Frameworks" / "Python.framework"
+    if python_framework not in frameworks:
+        raise ValueError("error: missing bundled Python.framework")
+
+    magic = {bytes.fromhex(value) for value in (
+        "feedface", "cefaedfe", "feedfacf", "cffaedfe",
+        "cafebabe", "bebafeca", "cafebabf", "bfbafeca",
+    )}
+    native_files = []
+    for path in app.rglob("*"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        if path.resolve() in framework_binaries or path == executable:
+            continue
+        with path.open("rb") as source:
+            if source.read(4) not in magic:
+                continue
+        description = subprocess.check_output(["file", "-b", str(path)], text=True)
+        if "Mach-O" in description:
+            native_files.append(path)
+
+    for path in native_files:
+        ensure_signed(path)
+    for framework in frameworks:
+        ensure_signed(framework)
+
+    # Verify the exact binary named in the device crash, as well as every
+    # discovered native file. Missing/invalid code aborts the build.
+    for path in sorted(framework_binaries) + native_files:
+        subprocess.run(["codesign", "--verify", "--strict", str(path)], check=True)
+    print(f"Verified {len(frameworks)} frameworks and {len(native_files)} other Mach-O files",
+          flush=True)
+
+
 def separate_identity(app, info, executable, work):
     # Use the existing signing policy, changing only app identity values.
-    # Do not introduce new entitlements or alter nested executables.
+    # Do not introduce new entitlements. Sign embedded code separately first.
     signed = subprocess.run(
         ["codesign", "--display", "--entitlements", "-", "--xml", str(executable)],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
@@ -157,6 +238,7 @@ def main():
         version = f"{info['CFBundleShortVersionString']}-{info['CFBundleVersion']}"
         if not re.fullmatch(r"[0-9][A-Za-z0-9.+:~\-]*", version):
             raise ValueError("Invalid Debian version")
+        sign_embedded_code(app, executable)
         separate_identity(app, info, executable, work)
         binary = work / "debian-binary"
         binary.write_bytes(b"2.0\n")
