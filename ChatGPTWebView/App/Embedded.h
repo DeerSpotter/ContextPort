@@ -43,3 +43,5 @@ NSDictionary<NSString *, id> * _Nonnull CPLogStreamStop(NSString * _Nonnull toke
 
 // Read-only executable metadata and current-process loaded image inventory.
 NSDictionary<NSString *, id> * _Nonnull CPProcessDependencies(int pid);
+
+NSDictionary<NSString *, id> * _Nonnull CPProcessExecutableMetadata(int pid);
