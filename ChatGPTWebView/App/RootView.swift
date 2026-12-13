@@ -204,8 +204,8 @@ struct RootView: View {
                     DeveloperLiveInterceptorModel.native("settings", "opened", detail: "Native settings route opened.")
                 }
             )
-            .allowsHitTesting(!isShowingSettings && !isShowingDevicePanel && !isShowingWorkspace)
-            .accessibilityHidden(isShowingSettings || isShowingDevicePanel || isShowingWorkspace)
+            .allowsHitTesting(!isShowingSettings && !isShowingDevicePanel && !isShowingWorkspace && !isShowingCustomAPISettings)
+            .accessibilityHidden(isShowingSettings || isShowingDevicePanel || isShowingWorkspace || isShowingCustomAPISettings)
             .zIndex(4)
 
             if isShowingWorkspace {
