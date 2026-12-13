@@ -17,9 +17,17 @@ NSDictionary<NSString *, id> *CPInstalledCapabilityReport(void) {
     typedef CFTypeRef (*CPCopyEntitlement)(CFTypeRef, CFStringRef, CFErrorRef *);
     CPCreateTask create = (CPCreateTask)dlsym(RTLD_DEFAULT,"SecTaskCreateFromSelf");
     CPCopyEntitlement copy = (CPCopyEntitlement)dlsym(RTLD_DEFAULT,"SecTaskCopyValueForEntitlement");
-    NSArray<NSString *> *keys = @[@"platform-application", @"com.apple.private.security.no-sandbox",
+    NSArray<NSString *> *keys = @[
+        @"application-identifier", @"com.apple.developer.team-identifier",
+        @"platform-application", @"com.apple.private.security.no-sandbox",
         @"com.apple.private.security.container-required", @"com.apple.private.security.no-container",
-        @"proc_info-allow", @"com.apple.private.logging.stream", @"com.apple.private.network.statistics"];
+        @"com.apple.private.security.sandbox.debug-mode", @"com.apple.private.persona-mgmt",
+        @"com.apple.private.debug_port", @"com.apple.private.logging.admin",
+        @"com.apple.private.logging.diagnostic", @"com.apple.private.logging.stream",
+        @"com.apple.private.network.statistics", @"com.apple.security.exception.files.absolute-path.read-write",
+        @"com.apple.security.exception.process-info", @"com.apple.security.temporary-exception.sbpl",
+        @"com.apple.system-task-ports", @"get-task-allow", @"proc_info-allow", @"task_for_pid-allow"
+    ];
     if (create && copy) {
         CFTypeRef task = create(kCFAllocatorDefault);
         if (task) {
