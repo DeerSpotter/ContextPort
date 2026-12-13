@@ -17,7 +17,6 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
     private var manualPauseStarted: TimeInterval?
     private weak var activeWeb: WKWebView?
     private var lastActivity: TimeInterval?
-    private var dragging = false
     private var ticker: Task<Void, Never>?
     private var generation = UUID()
 
@@ -80,9 +79,7 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
             self.lastActivity = lastActivity + max(0, now - max(started, lastActivity))
         }
         manualPauseStarted = nil
-        // A drag may have ended while manually paused. Resume from idle, not
-        // from a stale held-touch flag. Later trusted movement resets the wait.
-        dragging = false
+        // Resume from the frozen idle timestamp, not a held-touch flag.
         if lastActivity != nil { update() }
         manuallyPaused = false
         if automaticPauseActive { startTickerIfNeeded() }
@@ -93,7 +90,6 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
         ticker?.cancel()
         ticker = nil
         lastActivity = nil
-        dragging = false
         scrolling = false
         waiting = false
         remainingSeconds = 0
@@ -111,8 +107,8 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
               let web = message.webView, activeWeb === web, web.window != nil,
               web.url?.host == "chatgpt.com", let event = message.body as? String,
               ["activity", "drag", "release"].contains(event), Self.delay > 0 else { return }
-        if event == "drag" { dragging = true }
-        if event == "release" { dragging = false }
+        // Automatic holds are based on the last movement timestamp, never
+        // on a latched drag flag that depends on delivery of touchend.
         lastActivity = ProcessInfo.processInfo.systemUptime
         // While manually paused, track renewed scroll activity but never run
         // the automatic timer. A new movement replaces the frozen idle period.
@@ -142,11 +138,8 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
 
     private func update() {
         guard let lastActivity, Self.delay > 0 else { reset(); return }
-        let elapsed = max(0, ProcessInfo.processInfo.systemUptime - lastActivity)
-        // Avoid a permanently paused watcher if the document disappears without a release event.
-        if dragging && elapsed >= 30 { dragging = false; self.lastActivity = ProcessInfo.processInfo.systemUptime }
-        let idle = max(0, ProcessInfo.processInfo.systemUptime - (self.lastActivity ?? lastActivity))
-        let moving = dragging || idle < 0.25
+        let idle = max(0, ProcessInfo.processInfo.systemUptime - lastActivity)
+        let moving = idle < 0.25
         let idleSeconds = max(0, idle - 0.25)
         let wait = Double(Self.preCountdownWait)
         let preCountdown = !moving && idleSeconds < wait
@@ -162,23 +155,29 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
 
     // Observe trusted user movement without intercepting gestures or replacing
     // web APIs. Scroll events extend the delay only near user input, including
-    // momentum; standalone programmatic scrolling cannot start a pause.
+    // bounded momentum; scrolling itself cannot extend the input window.
     private static let script = #"""
     (() => {
       if (location.hostname !== 'chatgpt.com' || globalThis.__cpWatcherScrollObserver) return;
       globalThis.__cpWatcherScrollObserver = true;
-      let lastUser = -Infinity, lastSent = -Infinity, start = null, dragging = false;
+      let lastPhysicalInput = -Infinity, lastSent = -Infinity, start = null, dragging = false;
+      // A scroll event can be trusted even when caused by page layout or
+      // programmatic scrolling. It must NEVER renew the physical-input window.
+      const momentumWindowMs = 350;
       function activity(now, event = 'activity', immediate = false) {
-        lastUser = now;
         if (!immediate && now - lastSent < 60) return;
         lastSent = now;
         window.webkit.messageHandlers.contextPortWatcherScrollActivity.postMessage(event);
+      }
+      function physicalActivity(now, event = 'activity', immediate = false) {
+        lastPhysicalInput = now;
+        activity(now, event, immediate);
       }
       function release() {
         start = null;
         if (!dragging) return;
         dragging = false;
-        activity(performance.now(), 'release', true);
+        physicalActivity(performance.now(), 'release', true);
       }
       document.addEventListener('touchstart', e => {
         if (!e.isTrusted) return;
@@ -191,7 +190,7 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
         if (Math.hypot(t.clientX-start.x,t.clientY-start.y) >= 4) {
           const first = !dragging;
           dragging = true;
-          activity(performance.now(), 'drag', first);
+          physicalActivity(performance.now(), 'drag', first);
         }
       }, {capture:true,passive:true});
       for (const type of ['touchend','touchcancel']) {
@@ -200,11 +199,11 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
       window.addEventListener('pagehide', release, {passive:true});
       document.addEventListener('visibilitychange', () => { if (document.hidden) release(); });
       document.addEventListener('wheel', e => {
-        if (e.isTrusted && (e.deltaX || e.deltaY)) activity(performance.now());
+        if (e.isTrusted && (e.deltaX || e.deltaY)) physicalActivity(performance.now());
       }, {capture:true,passive:true});
       document.addEventListener('scroll', e => {
         const now = performance.now();
-        if (e.isTrusted && now-lastUser <= 350) activity(now);
+        if (e.isTrusted && now - lastPhysicalInput <= momentumWindowMs) activity(now);
       }, {capture:true,passive:true});
     })();
     """#
