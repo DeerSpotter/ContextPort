@@ -36,6 +36,7 @@ int CPResizeFishTerminal(int fd, int cols, int rows);
 // Read-only process measurements; app process only, not WebKit subprocesses.
 NSDictionary<NSString *, id> * _Nonnull CPPerformanceProcessSample(void);
 
-// Explicit, current-process native log stream. Main-actor lifecycle only.
-NSDictionary<NSString *, id> * _Nonnull CPLogStreamStart(NSString * _Nonnull filter);
-NSDictionary<NSString *, id> * _Nonnull CPLogStreamStop(BOOL discard);
+// Explicit native log stream. Main-actor lifecycle, session-token ownership.
+NSDictionary<NSString *, id> * _Nonnull CPLogStreamStart(NSDictionary<NSString *, id> * _Nonnull options, NSString * _Nonnull token);
+NSDictionary<NSString *, id> * _Nonnull CPLogStreamSnapshot(NSString * _Nonnull token, BOOL includeRecords);
+NSDictionary<NSString *, id> * _Nonnull CPLogStreamStop(NSString * _Nonnull token, BOOL discard);
