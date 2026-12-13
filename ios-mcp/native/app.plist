@@ -26,6 +26,8 @@
 	</array>
 	<key>com.apple.private.logging.stream</key>
 	<true/>
+	<key>proc_info-allow</key>
+	<true/>
 	<key>platform-application</key>
 	<true/>
 </dict>
