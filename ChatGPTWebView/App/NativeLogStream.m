@@ -38,11 +38,14 @@ typedef void (*CPSetHandler)(CPStream, CPEventBlock);
 
 @interface CPLogBuffer : NSObject
 @property(nonatomic) BOOL accepting, started, truncated;
-@property(nonatomic) NSUInteger inspected, bytes, dropped;
+@property(nonatomic) NSUInteger inspected, bytes, dropped, filtered, evicted, rateCount;
+@property(nonatomic) NSTimeInterval rateWindow;
 @property(nonatomic) pid_t pid;
-@property(nonatomic, copy) NSString *filter;
+@property(nonatomic, copy) NSString *token;
+@property(nonatomic, copy) NSDictionary *options;
 @property(nonatomic, copy) NSString *failure;
-@property(nonatomic, strong) NSMutableArray<NSString *> *lines;
+@property(nonatomic, strong) NSMutableArray<NSDictionary *> *records;
+@property(nonatomic, strong) NSMutableArray<NSNumber *> *sizes;
 @end
 @implementation CPLogBuffer
 @end
@@ -58,7 +61,38 @@ static NSString *CPString(const char *value) {
     return [[NSString alloc] initWithBytes:value length:length encoding:NSUTF8StringEncoding] ?: @"[Invalid UTF-8]";
 }
 
-NSDictionary<NSString *, id> *CPLogStreamStart(NSString *filter) {
+static BOOL CPMatches(NSString *value, NSDictionary *rule) {
+    NSString *text = rule[@"value"];
+    if (!text.length) return YES;
+    NSString *mode = rule[@"match"];
+    value = value ?: @"";
+    if ([mode isEqualToString:@"equals"]) return [value caseInsensitiveCompare:text] == NSOrderedSame;
+    if ([mode isEqualToString:@"notEquals"]) return [value caseInsensitiveCompare:text] != NSOrderedSame;
+    if ([mode isEqualToString:@"prefix"]) return [value rangeOfString:text options:NSCaseInsensitiveSearch | NSAnchoredSearch].location != NSNotFound;
+    if ([mode isEqualToString:@"suffix"]) return [value rangeOfString:text options:NSCaseInsensitiveSearch | NSAnchoredSearch | NSBackwardsSearch].location != NSNotFound;
+    BOOL found = [value rangeOfString:text options:NSCaseInsensitiveSearch].location != NSNotFound;
+    return [mode isEqualToString:@"notContains"] ? !found : found;
+}
+
+static NSDictionary *CPSnapshot(CPLogBuffer *buffer, BOOL records) {
+    NSMutableDictionary *payload = [@{
+        @"backend": @"LoggingSupport.activity_stream",
+        @"pid": @(buffer.pid),
+        @"stream_started": @(buffer.started),
+        @"accepting": @(buffer.accepting),
+        @"inspected_entries": @(buffer.inspected),
+        @"returned_entries": @(buffer.records.count),
+        @"filtered_entries": @(buffer.filtered),
+        @"dropped_entries": @(buffer.dropped),
+        @"evicted_entries": @(buffer.evicted),
+        @"truncated": @(buffer.truncated)
+    } mutableCopy];
+    if (records) payload[@"logs"] = [buffer.records copy];
+    if (buffer.failure) payload[@"error"] = buffer.failure;
+    return [payload copy];
+}
+
+NSDictionary<NSString *, id> *CPLogStreamStart(NSDictionary *options, NSString *token) {
     if (currentStream || currentBuffer) return @{@"error": @"A native stream is already active"};
     static void *handle;
     if (!handle) handle = dlopen("/System/Library/PrivateFrameworks/LoggingSupport.framework/LoggingSupport", RTLD_NOW | RTLD_LOCAL);
@@ -82,12 +116,21 @@ NSDictionary<NSString *, id> *CPLogStreamStart(NSString *filter) {
     }
     CPLogBuffer *buffer = [CPLogBuffer new];
     buffer.accepting = YES;
-    buffer.pid = getpid();
-    buffer.filter = filter;
-    buffer.lines = [NSMutableArray array];
-    // PROCESS_ONLY | NO_SENSITIVE | INFO | DEBUG. No historical replay,
-    // system-wide capture, promiscuous flags or raw private payload decoding.
-    const uint32_t flags = 0x1 | 0x80 | 0x100 | 0x20;
+    NSString *scope = options[@"scope"];
+    if ([scope isEqualToString:@"current"]) buffer.pid = getpid();
+    else if ([scope isEqualToString:@"pid"] && [options[@"pid"] intValue] > 0) buffer.pid = [options[@"pid"] intValue];
+    else if ([scope isEqualToString:@"device"]) buffer.pid = -1;
+    else return @{@"error": @"Invalid native stream scope"};
+    buffer.token = token;
+    buffer.options = [options copy];
+    buffer.records = [NSMutableArray array];
+    buffer.sizes = [NSMutableArray array];
+    // NO_SENSITIVE is mandatory; no private-data, arbitrary flags, payload
+    // or global diagnostic switches. PROCESS_ONLY scopes a selected PID.
+    uint32_t flags = 0x80 | (buffer.pid > 0 ? 0x1 : 0);
+    if ([options[@"includeInfo"] boolValue]) flags |= 0x100;
+    if ([options[@"includeDebug"] boolValue]) flags |= 0x20;
+    if ([options[@"historical"] boolValue]) flags |= 0x8;
     CPStream stream = create(buffer.pid, flags, ^bool(CPStreamEntry *entry, int error) {
         @autoreleasepool {
             @synchronized (buffer) {
@@ -97,16 +140,19 @@ NSDictionary<NSString *, id> *CPLogStreamStart(NSString *filter) {
                     buffer.accepting = NO;
                     return true;
                 }
-                if (!entry || entry->pid != buffer.pid || entry->type != 0x0400) return true;
+                if (!entry || (buffer.pid > 0 && entry->pid != buffer.pid) ||
+                    (entry->type != 0x0400 && entry->type != 0x0480)) return true;
                 buffer.inspected++;
-                if (buffer.inspected > 4000 || buffer.lines.count >= 200 || buffer.bytes >= 12000) {
+                NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+                if (now - buffer.rateWindow >= 1.0) { buffer.rateWindow = now; buffer.rateCount = 0; }
+                if (++buffer.rateCount > 400) {
                     buffer.truncated = YES;
                     buffer.dropped++;
                     return true;
                 }
                 // Decode while the callback owns the entry pointer; retain
                 // only bounded text, not the event object or any raw payload.
-                NSString *line;
+                NSDictionary *record;
                 @try {
                     id<CPLogMessageEvent> event = [(id<CPLogMessageEvent>)[decoder alloc] initWithEntry:entry];
                     if (!event) {
@@ -128,25 +174,50 @@ NSDictionary<NSString *, id> *CPLogStreamStart(NSString *filter) {
                         case 0x11: level = @"fault"; break;
                         default: level = [NSString stringWithFormat:@"type 0x%02x", event.messageType];
                     }
-                    line = [NSString stringWithFormat:@"%.6f | pid %d | %@ | %@ | %@ | %@ | %@ | thread %llu | trace %llu | activity %llu | %@",
-                        event.timestamp.timeIntervalSince1970, entry->pid, event.process ?: @"",
-                        event.sender ?: @"", event.subsystem ?: @"", event.category ?: @"",
-                        level, (unsigned long long)event.threadID, (unsigned long long)event.traceID,
-                        (unsigned long long)event.activityID, body];
+                    if (![buffer.options[@"levels"] containsObject:level] ||
+                        !CPMatches(body, buffer.options[@"message"]) ||
+                        !CPMatches(event.process, buffer.options[@"process"]) ||
+                        !CPMatches(event.subsystem, buffer.options[@"subsystem"]) ||
+                        !CPMatches(event.category, buffer.options[@"category"])) {
+                        buffer.filtered++;
+                        return true;
+                    }
+                    record = @{
+                        @"timestamp": @(event.timestamp.timeIntervalSince1970),
+                        @"processID": @(entry->pid), @"process": event.process ?: @"",
+                        @"sender": event.sender ?: @"", @"subsystem": event.subsystem ?: @"",
+                        @"category": event.category ?: @"", @"level": level,
+                        @"messageType": @(event.messageType), @"eventType": @(entry->type),
+                        @"threadID": [NSString stringWithFormat:@"%llu", (unsigned long long)event.threadID],
+                        @"entryTraceID": [NSString stringWithFormat:@"%llu", (unsigned long long)event.traceID],
+                        @"activityID": [NSString stringWithFormat:@"%llu", (unsigned long long)event.activityID],
+                        @"eventMessage": body
+                    };
                 } @catch (NSException *exception) {
                     buffer.failure = [NSString stringWithFormat:@"OSActivityLogMessageEvent failed: %@", exception.name];
                     buffer.accepting = NO;
                     return true;
                 }
-                if (buffer.filter.length && [line rangeOfString:buffer.filter options:NSCaseInsensitiveSearch].location == NSNotFound)
-                    return true;
-                NSUInteger size = [line lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-                if (size > 12000 - buffer.bytes) {
-                    buffer.truncated = YES;
-                    buffer.dropped++;
+                NSError *encodingError = nil;
+                NSData *encoded = [NSJSONSerialization dataWithJSONObject:record options:0 error:&encodingError];
+                if (!encoded) {
+                    buffer.failure = encodingError.localizedDescription ?: @"Cannot encode native log event";
+                    buffer.accepting = NO;
                     return true;
                 }
-                [buffer.lines addObject:line];
+                NSUInteger size = encoded.length + 1;
+                if (size > 12000) { buffer.truncated = YES; buffer.dropped++; return true; }
+                // Keep the latest matching events for long sessions. Report
+                // every eviction; the oldest records are not silently lost.
+                while (buffer.records.count >= 200 || buffer.bytes + size > 12000) {
+                    buffer.bytes -= buffer.sizes.firstObject.unsignedIntegerValue;
+                    [buffer.sizes removeObjectAtIndex:0];
+                    [buffer.records removeObjectAtIndex:0];
+                    buffer.evicted++;
+                    buffer.truncated = YES;
+                }
+                [buffer.records addObject:record];
+                [buffer.sizes addObject:@(size)];
                 buffer.bytes += size;
                 return true;
             }
@@ -172,11 +243,18 @@ NSDictionary<NSString *, id> *CPLogStreamStart(NSString *filter) {
     return @{@"state": @"start_requested", @"pid": @(buffer.pid), @"backend": @"LoggingSupport.activity_stream"};
 }
 
-NSDictionary<NSString *, id> *CPLogStreamStop(BOOL discard) {
+NSDictionary<NSString *, id> *CPLogStreamSnapshot(NSString *token, BOOL includeRecords) {
+    CPLogBuffer *buffer = currentBuffer;
+    if (!buffer || ![buffer.token isEqualToString:token]) return @{@"error": @"No matching native stream"};
+    @synchronized (buffer) { return CPSnapshot(buffer, includeRecords); }
+}
+
+NSDictionary<NSString *, id> *CPLogStreamStop(NSString *token, BOOL discard) {
     CPLogBuffer *buffer = currentBuffer;
     CPStream stream = currentStream;
     CPStreamAction cancel = cancelStream;
-    if (!buffer || !stream || !cancel) return @{@"error": @"No native stream is active"};
+    if (!buffer || !stream || !cancel || ![buffer.token isEqualToString:token])
+        return @{@"error": @"No matching native stream"};
     currentBuffer = nil;
     currentStream = NULL;
     cancelStream = NULL;
@@ -186,23 +264,15 @@ NSDictionary<NSString *, id> *CPLogStreamStop(BOOL discard) {
         if (discard) {
             result = @{@"state": @"discarded"};
         } else {
-            NSMutableDictionary *payload = [@{
-                @"backend": @"LoggingSupport.activity_stream",
-                @"pid": @(buffer.pid),
-                @"stream_started": @(buffer.started),
-                @"logs": [buffer.lines copy],
-                @"inspected_entries": @(buffer.inspected),
-                @"returned_entries": @(buffer.lines.count),
-                @"dropped_entries": @(buffer.dropped),
-                @"truncated": @(buffer.truncated)
-            } mutableCopy];
-            if (buffer.failure) payload[@"error"] = buffer.failure;
-            else if (!buffer.started && buffer.inspected == 0)
+            NSMutableDictionary *payload = [CPSnapshot(buffer, YES) mutableCopy];
+            if (!buffer.failure && !buffer.started && buffer.inspected == 0)
                 payload[@"error"] = @"No stream-start event or log entries were received";
             result = [payload copy];
         }
-        [buffer.lines removeAllObjects];
-        buffer.filter = @"";
+        [buffer.records removeAllObjects];
+        [buffer.sizes removeAllObjects];
+        buffer.options = @{};
+        buffer.bytes = 0;
     }
     cancel(stream);
     return result;
