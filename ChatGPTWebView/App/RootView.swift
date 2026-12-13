@@ -44,6 +44,11 @@ final class ChatActionBridge: ObservableObject {
     }
 }
 
+private struct AntoineDocumentRequest: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
 struct RootView: View {
     @EnvironmentObject private var appModel: AppModel
     @EnvironmentObject private var updateChecker: AppUpdateChecker
@@ -62,6 +67,7 @@ struct RootView: View {
     @AppStorage("device.autoStart") private var autoStart = true
     @AppStorage(PerformanceProfiler.enabledKey) private var performanceProfilerEnabled = true
     @State private var deviceRequest: ChatDeviceRequest?
+    @State private var antoineDocument: AntoineDocumentRequest?
     @State private var isShowingSettings = false
     @State private var isShowingDevicePanel = false
     @State private var isShowingWorkspace = false
@@ -72,7 +78,7 @@ struct RootView: View {
                 .zIndex(-1)
             ZStack {
                 AIChatTabView(actionBridge: chatActions,
-                              isChatActive: selectedTab == .assistant && !isShowingSettings && !isShowingWorkspace && deviceRequest == nil,
+                              isChatActive: selectedTab == .assistant && !isShowingSettings && !isShowingWorkspace && deviceRequest == nil && antoineDocument == nil,
                               onOpenWorkspace: {
                                   isShowingProfiles = false
                                   isShowingWorkspace = true
@@ -212,7 +218,7 @@ struct RootView: View {
             ApprovalPopupHost(
                 active: !scrollPause.isPaused && companionPhase == .active && selectedTab == .assistant &&
                     !isShowingSettings && !isShowingWorkspace && !isShowingDevicePanel &&
-                    !isShowingProfiles && deviceRequest == nil && providerManager.activeProviderID == .chatGPT,
+                    !isShowingProfiles && deviceRequest == nil && antoineDocument == nil && providerManager.activeProviderID == .chatGPT,
                 conversation: sharedThread
             )
             .zIndex(6)
@@ -265,6 +271,20 @@ struct RootView: View {
         }
         .sheet(item: $deviceRequest) { request in
             ChatDeviceReview(request: request).environmentObject(appModel)
+        }
+        .onOpenURL { url in
+            guard url.isFileURL, url.pathExtension.lowercased() == "antoinelog" else { return }
+            antoineDocument = AntoineDocumentRequest(url: url)
+        }
+        .sheet(item: $antoineDocument) { request in
+            NavigationStack {
+                LocalDiagnosticConsoleView(initialImport: request.url)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { antoineDocument = nil }
+                        }
+                    }
+            }.environmentObject(appModel)
         }
         .onChange(of: appModel.toolDraft) { draft in
             guard draft != nil else { return }
