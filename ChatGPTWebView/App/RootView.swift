@@ -220,6 +220,7 @@ struct RootView: View {
         .onAppear { AgentOrchestrator.shared.attach(profiles: profileManager, providers: providerManager) }
         .onChange(of: companionPhase) { phase in
             if phase == .background { DiagnosticCapture.shared.backgrounded() }
+            if phase == .active { DiagnosticCapture.shared.foregrounded() }
         }
         .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
             DiagnosticCapture.shared.validate(conversation: ChatHealth.defaults.string(forKey: ChatHealth.key))
