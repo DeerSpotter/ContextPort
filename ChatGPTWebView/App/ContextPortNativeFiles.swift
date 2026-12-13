@@ -114,6 +114,7 @@ struct NativeFileError: LocalizedError {
 }
 
 enum ContextPortNativeFiles {
+    static let listingPageSize = 100
     struct Parameters: Decodable {
         let path: String?
         let offset: Int?
@@ -168,8 +169,8 @@ enum ContextPortNativeFiles {
         guard listing || operation == "read_file" else { throw NativeFileError("Unknown file operation.") }
         let relative = try parts(path, allowRoot: listing)
         let offset = args.offset ?? 0
-        let limit = args.limit ?? (listing ? 50 : 8192)
-        guard offset >= 0, limit > 0, limit <= (listing ? 100 : 16384) else {
+        let limit = args.limit ?? (listing ? listingPageSize : 8192)
+        guard offset >= 0, limit > 0, limit <= (listing ? listingPageSize : 16384) else {
             throw NativeFileError("Invalid offset or limit.")
         }
         return try grant.withFolder { root in
