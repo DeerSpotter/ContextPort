@@ -22,6 +22,10 @@ final class DiagnosticCapture: ObservableObject {
         let seconds: Int
         let manual: Bool
     }
+    private struct Payload: Sendable {
+        let json: Data
+        let failed: Bool
+    }
     struct Report {
         let id: String
         let conversation: String
@@ -138,8 +142,8 @@ final class DiagnosticCapture: ObservableObject {
             self.session = nil
             self.readTask = nil
             let reportID = "log-" + current.id
-            let json = (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data("{\"error\":\"Report encoding failed\"}".utf8)
-            let failed = payload["error"] != nil
+            let json = payload.json
+            let failed = payload.failed
             let text = "GF_COMPLETE\nid=\(reportID)\nworkspace=contextport\ncapability=local.log_capture\nstate=\(failed ? "failed" : "succeeded")\npolling_required=false\nresult_json:\n" + String(decoding: json, as: UTF8.self)
             self.report = Report(id: reportID, conversation: current.conversation, text: text,
                                  expires: Date().addingTimeInterval(300))
@@ -156,7 +160,7 @@ final class DiagnosticCapture: ObservableObject {
     // Read the OS-maintained log window once when the capture stops. This
     // avoids an extra background stream or repeatedly scanning while GPT works.
     // The OS may drop entries; this is not a guaranteed lossless stream.
-    nonisolated private static func read(current: Session, end: Date, reason: String) -> [String: Any] {
+    nonisolated private static func read(current: Session, end: Date, reason: String) -> Payload {
         var payload: [String: Any] = [
             "capture_id": current.id, "scope": "current_process", "stop_reason": reason,
             "started": ISO8601DateFormatter().string(from: current.started),
@@ -193,7 +197,11 @@ final class DiagnosticCapture: ObservableObject {
         } catch {
             payload["error"] = error.localizedDescription
         }
-        return payload
+        do {
+            return Payload(json: try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]), failed: payload["error"] != nil)
+        } catch {
+            return Payload(json: Data("{\"error\":\"Report encoding failed\"}".utf8), failed: true)
+        }
     }
 
     func available(conversation: String) -> Report? {
