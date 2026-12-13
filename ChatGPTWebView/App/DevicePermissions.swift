@@ -14,6 +14,7 @@ enum AIFilePermissions {
     static let processOperations = ["process_list"]
     static let terminalOperations = ["terminal_propose"]
     static let endpointOperations = ["endpoint_list", "endpoint_tools", "endpoint_call"]
+    static let logCaptureOperations = ["log_capture_start", "log_capture_stop", "log_capture_status"]
 
     static func allowsReviewedSudo(defaults: UserDefaults = .standard) -> Bool {
         allows("terminal_propose", defaults: defaults) && defaults.bool(forKey: "device.ai.sudoTerminal")
@@ -32,6 +33,7 @@ enum AIFilePermissions {
         case "process_list": return enabled("device.ai.processList", true) && enabled("device.ai.approvalPopup", true)
         case "terminal_propose": return enabled("device.ai.terminal", false) && enabled("device.ai.approvalPopup", true) && !defaults.bool(forKey: "device.extensionSafeMode")
         case "endpoint_list", "endpoint_tools", "endpoint_call": return enabled("device.ai.endpoints", false) && enabled("device.ai.approvalPopup", true)
+        case "log_capture_start", "log_capture_stop", "log_capture_status": return enabled("device.ai.logCapture", false) && enabled("device.ai.approvalPopup", true)
         case "inspect_ui": return enabled("device.ai.inspectUI", true)
         case "cloud_watch_status": return enabled("device.ai.cloudWatch", true)
         case "agent_list", "agent_delegate", "agent_status": return enabled("device.ai.agents", false)
@@ -60,6 +62,7 @@ struct AIFilePermissionControls: View {
     @AppStorage("device.ai.storageScan") private var storageScan = true
     @AppStorage("device.ai.processList") private var processList = true
     @AppStorage("device.ai.endpoints") private var endpoints = false
+    @AppStorage("device.ai.logCapture") private var logCapture = false
     @AppStorage("device.ai.terminal") private var terminal = false
     @AppStorage("device.ai.sudoTerminal") private var sudoTerminal = false
     @AppStorage("device.nativeFileGrant") private var grant = Data()
@@ -76,6 +79,7 @@ struct AIFilePermissionControls: View {
                 Toggle("Request single-file deletion", isOn: $delete)
                 Toggle("Allow reviewed custom tool requests", isOn: $custom)
                 Toggle("Allow reviewed custom endpoint requests", isOn: $endpoints).disabled(!approvalPopup)
+                Toggle("Allow reviewed temporary diagnostic captures", isOn: $logCapture).disabled(!approvalPopup)
                 Toggle("Allow live UI structure inspection", isOn: $inspectUI)
                 Toggle("Allow chat-bound cloud watch results", isOn: $cloudWatch)
                 Toggle("Allow general approval requests", isOn: $approvalPopup)
@@ -84,6 +88,7 @@ struct AIFilePermissionControls: View {
                 Toggle("Allow chat to propose shell commands for local approval", isOn: $terminal)
                 Toggle("Allow individually approved sudo commands", isOn: $sudoTerminal).disabled(!terminal || !approvalPopup)
             }.disabled(!enabled)
+            Text("Diagnostic capture is always off at launch. Each chat-triggered session requires local approval for duration, filter and automatic return. Captured reports are held only in memory and discarded after delivery, expiry or revocation.").font(.caption)
             Text("Terminal proposals require exact-command approval. Ordinary commands use app permissions. Optional sudo commands require separate device authentication and OS sudo validation; they can change system files. Approved command output returns to the originating chat.").font(.caption)
             NavigationLink("Sudo Credentials") { SudoCredentialView() }
             Text("Live UI inspection returns current app and ChatGPT control geometry, structural markers and composer state. It does not return message text, draft text, credentials, screenshots or other apps.").font(.caption)
@@ -108,6 +113,7 @@ struct AIFilePermissionControls: View {
             }
             .onChange(of: enabled) { if !$0 { folders.clear() } }
             .onChange(of: approvalPopup) { if !$0 { folders.clear() } }
+            .onChange(of: logCapture) { if !$0 { DiagnosticCapture.shared.discard(reason: "Off — permission disabled") } }
             NavigationLink("Choose device folder") { BundledFolderPicker() }
             if !grant.isEmpty {
                 Button("Return to AI Files", role: .destructive) { grant = Data() }
