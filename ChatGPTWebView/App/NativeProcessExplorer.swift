@@ -40,6 +40,11 @@ struct NativeProcessExplorerView: View {
         List {
             Section("Live process snapshot") {
                 Button("Refresh processes") { Task { await refresh() } }.disabled(busy)
+                NavigationLink("ContextPort dependencies & services") {
+                    NativeProcessDependenciesView(pid: Int(ProcessInfo.processInfo.processIdentifier), name: "ContextPort",
+                        parent: report?.entries.first { $0.pid == Int(ProcessInfo.processInfo.processIdentifier) }?.parent_pid,
+                        children: (report?.entries ?? []).filter { $0.parent_pid == Int(ProcessInfo.processInfo.processIdentifier) }.map { "\($0.name) · PID \($0.pid)" })
+                }
                 if busy { ProgressView() }
                 if !failure.isEmpty { Text(verbatim: failure).foregroundColor(.red).textSelection(.enabled) }
                 if let report {
@@ -55,9 +60,14 @@ struct NativeProcessExplorerView: View {
             if let report {
                 Section("Processes") {
                     ForEach(report.entries.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) || String($0.pid).contains(filter) }) { item in
-                        VStack(alignment: .leading) {
-                            Text(verbatim: item.name).font(.headline)
-                            Text("PID \(item.pid) · parent \(item.parent_pid) · UID \(item.uid) · state \(item.state_code)").font(.caption)
+                        NavigationLink {
+                            NativeProcessDependenciesView(pid: item.pid, name: item.name, parent: item.parent_pid,
+                                children: report.entries.filter { $0.parent_pid == item.pid }.map { "\($0.name) · PID \($0.pid)" })
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text(verbatim: item.name).font(.headline)
+                                Text("PID \(item.pid) · parent \(item.parent_pid) · UID \(item.uid) · state \(item.state_code)").font(.caption)
+                            }
                         }
                     }
                 }
