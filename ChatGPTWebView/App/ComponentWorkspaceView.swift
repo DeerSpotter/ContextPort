@@ -42,6 +42,17 @@ struct ComponentWorkspaceView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("workspace-native-terminal")
+                NavigationLink {
+                    LocalDiagnosticConsoleView()
+                } label: {
+                    Label("Diagnostic Console", systemImage: "waveform.path.ecg")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground),
+                                    in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("workspace-diagnostic-console")
                 if let store {
                     Text("Workspace revision \(store.revision)").font(.caption).foregroundStyle(.secondary)
                     componentGrid(store.active)
