@@ -184,7 +184,7 @@ struct ApprovalPopupHost: View {
                 } else if ["endpoint_tools", "endpoint_call"].contains(request.operation) {
                     Text("Approval contacts the displayed endpoint using its saved authentication, performs the exact displayed request, and returns the result to this chat. Tools can have remote side effects. Approve only the endpoint and arguments you intend to send.").font(.caption)
                 } else if request.operation == "log_capture_start" {
-                    Text("Approval starts the displayed current-process log window and authorizes automatic return of its bounded report to the originating chat. Collection stops at the deadline or on Stop. No persistent capture file is created.").font(.caption)
+                    Text("Approval starts the displayed current-process live log stream and authorizes automatic return of its bounded report to the originating chat. Collection stops at the deadline or on Stop. No persistent capture file is created.").font(.caption)
                 } else if request.operation == "request_folder" {
                     Text("Only approve the folder and access shown above. Reject leaves your current settings unchanged.").font(.caption)
                 } else {
