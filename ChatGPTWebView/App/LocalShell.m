@@ -22,7 +22,8 @@ static void CPWipeTemporaryBytes(void *buffer, size_t length) {
 }
 
 static NSDictionary *CPShellError(NSString *stage, int code) {
-    return @{@"error": [NSString stringWithFormat:@"%@: %s (errno %d)", stage, strerror(code), code]};
+    return @{@"error": [NSString stringWithFormat:@"%@: %s (errno %d)", stage, strerror(code), code],
+        @"failure_stage": stage, @"errno": @(code), @"subprocess_started": @NO};
 }
 
 // No persona override, privileged helper or network endpoint. sudo is a distinct OS-authenticated path.
@@ -109,6 +110,7 @@ static NSDictionary<NSString *, id> *CPRunShell(NSString *command, NSString *dir
     pid_t pid = -1;
     NSString *selected = nil;
     NSMutableArray *failures = [NSMutableArray array];
+    NSMutableArray *attempts = [NSMutableArray array];
     if (!rc) {
         for (NSString *path in paths) {
             char *shell = (char *)path.fileSystemRepresentation;
@@ -117,6 +119,8 @@ static NSDictionary<NSString *, id> *CPRunShell(NSString *command, NSString *dir
             char *invalidateArgs[] = {shell, "-k", NULL};
             char *sudoArgs[] = {shell, "-n", "-u", "root", "--", "/var/jb/usr/bin/zsh", "-f", "-c", (char *)script.UTF8String, "contextport", (char *)directory.UTF8String, NULL};
             rc = posix_spawn(&pid, shell, &actions, &attr, mode == 1 ? validateArgs : mode == 2 ? sudoArgs : mode == 3 ? invalidateArgs : args, env);
+            [attempts addObject:@{@"executable":path, @"posix_spawn_result":@(rc),
+                @"message": rc ? [NSString stringWithUTF8String:strerror(rc)] : @"spawn accepted"}];
             if (!rc) { selected = path; break; }
             [failures addObject:[NSString stringWithFormat:@"posix_spawn %@: %s (errno %d)",path,strerror(rc),rc]];
             if (rc != ENOENT && rc != EACCES && rc != EPERM && rc != ENOTDIR) break;
@@ -126,7 +130,15 @@ static NSDictionary<NSString *, id> *CPRunShell(NSString *command, NSString *dir
     posix_spawn_file_actions_destroy(&actions);
     if (input[0] >= 0) close(input[0]);
     close(out[1]);
-    if (rc) { close(out[0]); return failures.count ? @{@"error":[failures componentsJoinedByString:@"; "]} : CPShellError(@"Configure command spawn", rc); }
+    if (rc) {
+        close(out[0]);
+        if (!failures.count) return CPShellError(@"Configure command spawn", rc);
+        return @{@"error":[failures componentsJoinedByString:@"; "], @"failure_stage":@"posix_spawn",
+            @"errno":@(rc), @"subprocess_started":@NO, @"launch_attempts":attempts,
+            @"parent_uid":@(getuid()), @"parent_euid":@(geteuid()),
+            @"interpreter":interpreter,
+            @"cause_status":@"OS returned this error; the specific policy or signature cause is not established"};
+    }
 
     NSMutableData *captured = [NSMutableData data];
     BOOL truncated = NO, timedOut = NO, exited = NO;
@@ -180,7 +192,8 @@ static NSDictionary<NSString *, id> *CPRunShell(NSString *command, NSString *dir
     close(out[0]);
     NSString *output = [[NSString alloc] initWithData:captured encoding:NSUTF8StringEncoding];
     if (!output) output = [[NSString alloc] initWithData:captured encoding:NSISOLatin1StringEncoding] ?: @"";
-    NSMutableDictionary *report = [@{@"interpreter":interpreter, @"executable":selected, @"launch_errors":failures, @"output":output, @"pid":@(pid), @"timed_out":@(timedOut), @"truncated":@(truncated)} mutableCopy];
+    NSMutableDictionary *report = [@{@"interpreter":interpreter, @"executable":selected, @"launch_errors":failures, @"launch_attempts":attempts, @"subprocess_started":@YES, @"parent_uid":@(getuid()), @"parent_euid":@(geteuid()), @"output":output, @"pid":@(pid), @"timed_out":@(timedOut), @"truncated":@(truncated)} mutableCopy];
+    report[@"exit_confirmed"] = @(exited);
     if (exited && WIFEXITED(status)) report[@"exit_code"] = @(WEXITSTATUS(status));
     if (exited && WIFSIGNALED(status)) report[@"signal"] = @(WTERMSIG(status));
     if (readError || waitError) report[@"error"] = [NSString stringWithFormat:@"Output/wait error: %s (errno %d)", strerror(readError ?: waitError), readError ?: waitError];
