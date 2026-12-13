@@ -1067,6 +1067,9 @@ enum ChatHealth {
                 diagnostics["source_commit"] = Bundle.main.object(forInfoDictionaryKey: "ContextPortSourceCommit") as? String ?? "unknown"
                 diagnostics["process_uid"] = Int(getuid())
                 diagnostics["process_euid"] = Int(geteuid())
+                if authorized, stillAllowed(), AIFilePermissions.allows("process_list") {
+                    diagnostics["installed_capabilities"] = CPInstalledCapabilityReport()
+                }
                 diagnostics["current_chat_authorized"] = authorized
                 diagnostics["native_root_listing"] = nativeRootListing
                 diagnostics["filesystem_backend"] = "in_process_app_permissions"
