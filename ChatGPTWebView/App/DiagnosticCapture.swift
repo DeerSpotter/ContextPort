@@ -16,7 +16,7 @@ final class DiagnosticCapture: ObservableObject {
     private struct Session: Sendable {
         let id: String
         let conversation: String
-        let filter: String
+        let options: DiagnosticStreamOptions
         let started: Date
         let seconds: Int
         let manual: Bool
@@ -30,21 +30,21 @@ final class DiagnosticCapture: ObservableObject {
     private var session: Session?
     private var report: Report?
     private var timer: Task<Void, Never>?
+    private var health: Task<Void, Never>?
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var expiryTask: Task<Void, Never>?
     private var delivering = false
 
-    static func settings(mode: String?, seconds: Int?, filter: String?) throws -> (Bool, Int, String) {
+    static func settings(mode: String?, seconds: Int?, filter: String?) throws -> (Bool, Int, DiagnosticStreamOptions) {
         let mode = mode ?? "timed"
         guard mode == "timed" || mode == "manual" else {
             throw NativeFileError("Capture mode must be timed or manual.")
         }
         let duration = seconds ?? (mode == "manual" ? maximumSeconds : 30)
-        let filter = (filter ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (1...maximumSeconds).contains(duration), filter.utf8.count <= 128,
-              !filter.utf8.contains(0) else {
-            throw NativeFileError("Capture duration must be 1–900 seconds; filter at most 128 UTF-8 bytes.")
+        guard (1...maximumSeconds).contains(duration) else {
+            throw NativeFileError("Capture duration must be 1–900 seconds.")
         }
-        return (mode == "manual", duration, filter)
+        return (mode == "manual", duration, try DiagnosticStreamOptions.parse(filter, remote: true))
     }
 
     func start(conversation: String, mode: String?, seconds: Int?, filter: String?) throws -> Data {
@@ -56,10 +56,10 @@ final class DiagnosticCapture: ObservableObject {
               UIApplication.shared.applicationState == .active else {
             throw NativeFileError("Capture requires an active, authorized chat and enabled permission.")
         }
-        let (manual, duration, filter) = try Self.settings(mode: mode, seconds: seconds, filter: filter)
-        let current = Session(id: UUID().uuidString, conversation: conversation, filter: filter,
+        let (manual, duration, options) = try Self.settings(mode: mode, seconds: seconds, filter: filter)
+        let current = Session(id: UUID().uuidString, conversation: conversation, options: options,
                               started: Date(), seconds: duration, manual: manual)
-        let native = CPLogStreamStart(filter)
+        let native = CPLogStreamStart(try options.nativeArguments(), current.id)
         if let error = native["error"] as? String { throw NativeFileError(error) }
         session = current
         collecting = true
@@ -70,6 +70,21 @@ final class DiagnosticCapture: ObservableObject {
             guard let self, self.session?.id == current.id else { return }
             self.finish(reason: manual ? "safety_timeout" : "timed_complete")
         }
+        health = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+                guard let self, self.session?.id == current.id else { return }
+                let snapshot = CPLogStreamSnapshot(current.id, false)
+                if snapshot["error"] != nil || snapshot["accepting"] as? Bool == false {
+                    self.finish(reason: "native_stream_ended")
+                    return
+                }
+                if snapshot["stream_started"] as? Bool == true {
+                    let count = snapshot["returned_entries"] as? Int ?? 0
+                    self.status = "Streaming — \(count) buffered records"
+                }
+            }
+        }
         return try metadata(conversation: conversation)
     }
 
@@ -78,7 +93,10 @@ final class DiagnosticCapture: ObservableObject {
         let ready = report.flatMap { $0.conversation == conversation ? $0 : nil }
         var data: [String: Any] = ["state": "off", "scope": "current_process", "storage": "memory_only", "backend": "LoggingSupport.activity_stream"]
         if let current {
-            data["state"] = "stream_requested"
+            let native = CPLogStreamSnapshot(current.id, false)
+            data["state"] = (native["stream_started"] as? Bool == true) ? "streaming" : "stream_requested"
+            data["scope"] = current.options.scope.rawValue
+            data["native"] = native
             data["capture_id"] = current.id
             data["completion_id"] = "log-" + current.id
             data["maximum_seconds"] = current.seconds
@@ -102,12 +120,33 @@ final class DiagnosticCapture: ObservableObject {
 
     func stopLocally() { finish(reason: "local_stop") }
 
-    // Stop on background, never request extra background execution time.
-    func backgrounded() { finish(reason: "app_backgrounded") }
+    // Optional, OS-limited background execution. Never use location or
+    // another unrelated service to keep the process alive.
+    func backgrounded() {
+        guard let current = session, collecting else { return }
+        guard current.options.background else { finish(reason: "app_backgrounded"); return }
+        guard backgroundTask == .invalid else { return }
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "ContextPort diagnostic capture") { [weak self] in
+            Task { @MainActor in self?.finish(reason: "background_time_expired") }
+        }
+        if backgroundTask == .invalid { finish(reason: "background_unavailable") }
+    }
+
+    func foregrounded() { endBackgroundTask() }
+
+    private func endBackgroundTask() {
+        if backgroundTask != .invalid {
+            let task = backgroundTask
+            backgroundTask = .invalid
+            UIApplication.shared.endBackgroundTask(task)
+        }
+    }
 
     func discard(reason: String = "Off — capture discarded") {
         timer?.cancel(); timer = nil
-        if session != nil { _ = CPLogStreamStop(true) }
+        health?.cancel(); health = nil
+        if let session { _ = CPLogStreamStop(session.id, true) }
+        endBackgroundTask()
         expiryTask?.cancel(); expiryTask = nil
         session = nil; report = nil; delivering = false
         collecting = false; pending = false
@@ -126,17 +165,19 @@ final class DiagnosticCapture: ObservableObject {
         guard let current = session, collecting else { return }
         collecting = false
         timer?.cancel(); timer = nil
+        health?.cancel(); health = nil
         status = "Preparing temporary diagnostic report"
         let end = Date()
-        var payload = CPLogStreamStop(false)
+        var payload = CPLogStreamStop(current.id, false)
         payload["capture_id"] = current.id
-        payload["scope"] = "current_process"
+        payload["scope"] = current.options.scope.rawValue
         payload["stop_reason"] = reason
         payload["started"] = ISO8601DateFormatter().string(from: current.started)
         payload["ended"] = ISO8601DateFormatter().string(from: end)
-        payload["filter"] = current.filter
+        payload["options"] = (try? current.options.nativeArguments()) ?? [:]
         payload["storage"] = "memory_only"
         session = nil
+        endBackgroundTask()
         let reportID = "log-" + current.id
         let json: Data
         let failed: Bool
