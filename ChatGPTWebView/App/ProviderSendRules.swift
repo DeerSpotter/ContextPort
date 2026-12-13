@@ -89,7 +89,14 @@ struct ProviderRuleStore: Codable {
     var previous: ProviderSendRules?
 
     static func location() throws -> URL {
-        try ContextPortStorage.applicationSupportDirectory().appendingPathComponent("ProviderSendRules-v1.json")
+#if os(iOS)
+        let support = try ContextPortStorage.applicationSupportDirectory()
+#else
+        // The Foundation-only regression fixture compiles this file on macOS.
+        let support = try FileManager.default.url(for: .applicationSupportDirectory,
+            in: .userDomainMask, appropriateFor: nil, create: true)
+#endif
+        return support.appendingPathComponent("ProviderSendRules-v1.json")
     }
 
     static func load(from url: URL) throws -> Self {

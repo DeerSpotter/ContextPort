@@ -25,7 +25,13 @@ struct CommandReceiptLedger {
     let url: URL
 
     static func deviceLedger() throws -> Self {
+#if os(iOS)
         let directory = try ContextPortStorage.applicationSupportDirectory()
+#else
+        // The Foundation-only regression fixture compiles this file on macOS.
+        let directory = try FileManager.default.url(for: .applicationSupportDirectory,
+            in: .userDomainMask, appropriateFor: nil, create: true)
+#endif
         return Self(url: directory.appendingPathComponent("CommandReceipts-v1.json"))
     }
 

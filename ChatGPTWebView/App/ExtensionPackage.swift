@@ -150,7 +150,14 @@ struct ExtensionLibrary: Codable, Equatable {
     static let maxBytes = 16 * 1024 * 1024
 
     static func location() throws -> URL {
-        try ContextPortStorage.applicationSupportDirectory().appendingPathComponent("ExtensionLibrary-v1.json")
+#if os(iOS)
+        let support = try ContextPortStorage.applicationSupportDirectory()
+#else
+        // The Foundation-only regression fixture compiles this file on macOS.
+        let support = try FileManager.default.url(for: .applicationSupportDirectory,
+            in: .userDomainMask, appropriateFor: nil, create: true)
+#endif
+        return support.appendingPathComponent("ExtensionLibrary-v1.json")
     }
     static func decode(_ bytes: Data) throws -> Self {
         guard bytes.count <= maxBytes else { throw ExtensionFailure("Library exceeds 16 MiB.") }
