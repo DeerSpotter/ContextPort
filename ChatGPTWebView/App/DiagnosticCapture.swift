@@ -1,5 +1,4 @@
 import Foundation
-import OSLog
 import SwiftUI
 import UIKit
 
@@ -22,10 +21,6 @@ final class DiagnosticCapture: ObservableObject {
         let seconds: Int
         let manual: Bool
     }
-    private struct Payload: Sendable {
-        let json: Data
-        let failed: Bool
-    }
     struct Report {
         let id: String
         let conversation: String
@@ -35,7 +30,6 @@ final class DiagnosticCapture: ObservableObject {
     private var session: Session?
     private var report: Report?
     private var timer: Task<Void, Never>?
-    private var readTask: Task<Void, Never>?
     private var expiryTask: Task<Void, Never>?
     private var delivering = false
 
@@ -65,9 +59,11 @@ final class DiagnosticCapture: ObservableObject {
         let (manual, duration, filter) = try Self.settings(mode: mode, seconds: seconds, filter: filter)
         let current = Session(id: UUID().uuidString, conversation: conversation, filter: filter,
                               started: Date(), seconds: duration, manual: manual)
+        let native = CPLogStreamStart(filter)
+        if let error = native["error"] as? String { throw NativeFileError(error) }
         session = current
         collecting = true
-        status = manual ? "Capturing until stopped (maximum \(duration)s)" : "Capturing for \(duration)s"
+        status = manual ? "Stream requested until stopped (maximum \(duration)s)" : "Stream requested for \(duration)s"
         timer = Task { @MainActor [weak self] in
             do { try await Task.sleep(nanoseconds: UInt64(duration) * 1_000_000_000) }
             catch { return }
@@ -80,9 +76,9 @@ final class DiagnosticCapture: ObservableObject {
     func metadata(conversation: String) throws -> Data {
         let current = session.flatMap { $0.conversation == conversation ? $0 : nil }
         let ready = report.flatMap { $0.conversation == conversation ? $0 : nil }
-        var data: [String: Any] = ["state": "off", "scope": "current_process", "storage": "memory_only"]
+        var data: [String: Any] = ["state": "off", "scope": "current_process", "storage": "memory_only", "backend": "LoggingSupport.activity_stream"]
         if let current {
-            data["state"] = collecting ? "capturing" : "collecting_report"
+            data["state"] = "stream_requested"
             data["capture_id"] = current.id
             data["completion_id"] = "log-" + current.id
             data["maximum_seconds"] = current.seconds
@@ -111,7 +107,7 @@ final class DiagnosticCapture: ObservableObject {
 
     func discard(reason: String = "Off — capture discarded") {
         timer?.cancel(); timer = nil
-        readTask?.cancel(); readTask = nil
+        if session != nil { _ = CPLogStreamStop(true) }
         expiryTask?.cancel(); expiryTask = nil
         session = nil; report = nil; delivering = false
         collecting = false; pending = false
@@ -132,75 +128,34 @@ final class DiagnosticCapture: ObservableObject {
         timer?.cancel(); timer = nil
         status = "Preparing temporary diagnostic report"
         let end = Date()
-        readTask = Task { @MainActor [weak self] in
-            let payload = await Task.detached(priority: .utility) {
-                Self.read(current: current, end: end, reason: reason)
-            }.value
-            guard let self, !Task.isCancelled, self.session?.id == current.id else { return }
-            self.validate(conversation: ChatHealth.defaults.string(forKey: ChatHealth.key))
-            guard self.session?.id == current.id else { return }
-            self.session = nil
-            self.readTask = nil
-            let reportID = "log-" + current.id
-            let json = payload.json
-            let failed = payload.failed
-            let text = "GF_COMPLETE\nid=\(reportID)\nworkspace=contextport\ncapability=local.log_capture\nstate=\(failed ? "failed" : "succeeded")\npolling_required=false\nresult_json:\n" + String(decoding: json, as: UTF8.self)
-            self.report = Report(id: reportID, conversation: current.conversation, text: text,
-                                 expires: Date().addingTimeInterval(300))
-            self.pending = true
-            self.status = "Capture off — awaiting report delivery"
-            self.expiryTask = Task { @MainActor [weak self] in
-                do { try await Task.sleep(nanoseconds: 300_000_000_000) } catch { return }
-                guard let self, self.report?.id == reportID else { return }
-                self.discard(reason: "Off — undelivered report expired")
-            }
-        }
-    }
-
-    // Read the OS-maintained log window once when the capture stops. This
-    // avoids an extra background stream or repeatedly scanning while GPT works.
-    // The OS may drop entries; this is not a guaranteed lossless stream.
-    nonisolated private static func read(current: Session, end: Date, reason: String) -> Payload {
-        var payload: [String: Any] = [
-            "capture_id": current.id, "scope": "current_process", "stop_reason": reason,
-            "started": ISO8601DateFormatter().string(from: current.started),
-            "ended": ISO8601DateFormatter().string(from: end),
-            "filter": current.filter, "storage": "memory_only",
-            "source": "OSLogStore retained entries; OS retention and visibility limits apply"
-        ]
+        var payload = CPLogStreamStop(false)
+        payload["capture_id"] = current.id
+        payload["scope"] = "current_process"
+        payload["stop_reason"] = reason
+        payload["started"] = ISO8601DateFormatter().string(from: current.started)
+        payload["ended"] = ISO8601DateFormatter().string(from: end)
+        payload["filter"] = current.filter
+        payload["storage"] = "memory_only"
+        session = nil
+        let reportID = "log-" + current.id
+        let json: Data
+        let failed: Bool
         do {
-            let store = try OSLogStore(scope: .currentProcessIdentifier)
-            let entries = try store.getEntries(at: store.position(date: current.started))
-            var lines: [String] = []
-            var inspected = 0
-            var bytes = 0
-            var limited = false
-            for entry in entries {
-                if entry.date < current.started { continue }
-                if entry.date > end { break }
-                guard inspected < 4_000 else { limited = true; break }
-                inspected += 1
-                guard let log = entry as? OSLogEntryLog else { continue }
-                let line = "\(log.date.formatted(date: .omitted, time: .standard)) | \(log.subsystem) | \(log.category) | \(log.level) | \(log.composedMessage)"
-                guard current.filter.isEmpty || line.localizedCaseInsensitiveContains(current.filter) else { continue }
-                let bounded = String(line.prefix(2_048))
-                let size = bounded.utf8.count
-                guard lines.count < 200, bytes + size <= 12_000 else { limited = true; break }
-                lines.append(bounded)
-                bytes += size
-                if bounded.count < line.count { limited = true }
-            }
-            payload["logs"] = lines
-            payload["inspected_entries"] = inspected
-            payload["returned_entries"] = lines.count
-            payload["truncated"] = limited
+            json = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+            failed = payload["error"] != nil
         } catch {
-            payload["error"] = error.localizedDescription
+            json = Data("{\"error\":\"Report encoding failed\"}".utf8)
+            failed = true
         }
-        do {
-            return Payload(json: try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]), failed: payload["error"] != nil)
-        } catch {
-            return Payload(json: Data("{\"error\":\"Report encoding failed\"}".utf8), failed: true)
+        let text = "GF_COMPLETE\nid=\(reportID)\nworkspace=contextport\ncapability=local.log_capture\nstate=\(failed ? "failed" : "succeeded")\npolling_required=false\nresult_json:\n" + String(decoding: json, as: UTF8.self)
+        report = Report(id: reportID, conversation: current.conversation, text: text,
+                        expires: Date().addingTimeInterval(300))
+        pending = true
+        status = "Capture off — awaiting report delivery"
+        expiryTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: 300_000_000_000) } catch { return }
+            guard let self, self.report?.id == reportID else { return }
+            self.discard(reason: "Off — undelivered report expired")
         }
     }
 
