@@ -6,6 +6,9 @@ Signs unsigned embedded native code and preserves existing permission policy.
 """
 import argparse
 import io
+import hashlib
+import json
+import sys
 from pathlib import Path
 import plistlib
 import re
@@ -103,24 +106,53 @@ def verify_native(path):
     return result
 
 
-def ensure_signed(path):
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def ensure_signed(path, app, fish_manifest, repairs):
     result = verify_native(path)
     if result.returncode == 0:
         return
-    # Only repair genuinely unsigned code. A damaged existing signature
-    # should fail packaging with the real diagnostic, not be overwritten.
+    verify_error = result.stderr.decode(errors="replace")
     display = subprocess.run(
         ["codesign", "--display", "--verbose=4", str(path)],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
-    if display.returncode == 0 or b"code object is not signed at all" not in display.stderr:
-        raise RuntimeError(f"error: invalid embedded signature: {path}\n"
-                           + result.stderr.decode(errors="replace")
-                           + display.stderr.decode(errors="replace"))
-    print(f"Signing unsigned embedded code: {path}", flush=True)
+    display_error = display.stderr.decode(errors="replace")
+    # Some reviewed Fish source utilities contain a CodeDirectory but no
+    # usable signature. macOS display succeeds while verify says unsigned.
+    # Re-sign only the verified source file in the DEB staging tree, with
+    # ordinary ad-hoc code signing, not its imported private entitlements.
+    if "code object is not signed at all" not in verify_error:
+        print("error: invalid embedded signature: " + str(path), file=sys.stderr, flush=True)
+        for line in (verify_error + "\n" + display_error).splitlines():
+            if line.strip():
+                print("error: codesign diagnostic: " + line, file=sys.stderr, flush=True)
+        raise RuntimeError("Embedded signature verification failed: " + str(path))
+    relative = path.relative_to(app).as_posix()
+    before = digest(path) if path.is_file() else None
+    if display.returncode == 0:
+        entry = fish_manifest.get("files", {}).get(relative.removeprefix("NativeFish/"))
+        if not relative.startswith("NativeFish/") or not entry or entry.get("sha256") != before:
+            print("error: unexpected incomplete embedded signature: " + str(path), file=sys.stderr)
+            for line in (verify_error + "\n" + display_error).splitlines():
+                if line.strip():
+                    print("error: codesign diagnostic: " + line, file=sys.stderr, flush=True)
+            raise RuntimeError("Incomplete signature is not a verified Fish source file")
+        print(f"Replacing incomplete Fish signature (rootless staging only): {relative}", flush=True)
+    elif "code object is not signed at all" not in display_error:
+        print("error: cannot classify unsigned code: " + str(path), file=sys.stderr)
+        for line in (verify_error + "\n" + display_error).splitlines():
+            if line.strip():
+                print("error: codesign diagnostic: " + line, file=sys.stderr, flush=True)
+        raise RuntimeError("Unknown signing state")
+    else:
+        print(f"Signing unsigned embedded code: {relative}", flush=True)
     subprocess.run(["codesign", "--force", "--sign", "-", str(path)], check=True)
     subprocess.run(["codesign", "--verify", "--strict", str(path)], check=True)
-
+    if before is not None:
+        repairs[relative] = {"source_sha256": before, "signed_sha256": digest(path)}
 
 def sign_embedded_code(app, executable):
     # Framework executables are signed as part of their framework bundle.
@@ -162,10 +194,15 @@ def sign_embedded_code(app, executable):
         if "Mach-O" in description:
             native_files.append(path)
 
+    fish_manifest_path = app / "NativeFish" / "runtime-manifest.json"
+    fish_manifest = json.loads(fish_manifest_path.read_text()) if fish_manifest_path.is_file() else {}
+    repairs = {}
     for path in native_files:
-        ensure_signed(path)
+        ensure_signed(path, app, fish_manifest, repairs)
     for framework in frameworks:
-        ensure_signed(framework)
+        ensure_signed(framework, app, fish_manifest, repairs)
+    (app / "rootless-signing-manifest.json").write_text(json.dumps(
+        {"re_signed_files": repairs}, indent=2, sort_keys=True) + "\n")
 
     # Verify the exact binary named in the device crash, as well as every
     # discovered native file. Missing/invalid code aborts the build.
