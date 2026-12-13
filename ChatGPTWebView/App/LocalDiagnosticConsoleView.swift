@@ -8,12 +8,13 @@ import UIKit
 // supported OSLogStore scope is the current process on iOS. External logs
 // and crash reports are imported only through the user's document picker.
 private struct ConsoleRow: Identifiable, Sendable {
-    let id = UUID()
+    var id = UUID().uuidString
     let date: String
     let source: String
     let category: String
     let level: String
     let message: String
+    var nativeJSON: Data? = nil
     var text: String { [date, source, category, level, message].filter { !$0.isEmpty }.joined(separator: " | ") }
 }
 
@@ -116,7 +117,12 @@ struct LocalDiagnosticConsoleView: View {
     @EnvironmentObject private var appModel: AppModel
     @ObservedObject private var remoteCapture = DiagnosticCapture.shared
     @AppStorage("device.ai.logCapture") private var allowChatCapture = false
-    @State private var live = false
+    @State private var streamToken: String?
+    @State private var localOptions = DiagnosticStreamOptions()
+    @State private var pidText = ""
+    @State private var refreshSeconds = 1
+    @State private var severityColors = true
+    @State private var confirmStart = false
     @State private var source = "Current process"
     @State private var rows: [ConsoleRow] = []
     @State private var status = "Start a capture or import a log."
@@ -143,29 +149,44 @@ struct LocalDiagnosticConsoleView: View {
                     .disabled(!remoteCapture.collecting)
                 Button("Discard temporary capture", role: .destructive) { remoteCapture.discard() }
                     .disabled(!remoteCapture.collecting && !remoteCapture.pending && remoteCapture.status != "Preparing temporary diagnostic report")
-                Text("Each new app process starts off. Capture reports are held in memory and returned only to the approved chat. Backgrounding ends collection.").font(.caption).foregroundStyle(.secondary)
+                Text("Each new app process starts off. Reports stay in memory and return only to the approved chat. Optional background collection is limited by iOS.").font(.caption).foregroundStyle(.secondary)
             }
             Section("Capture") {
-                Toggle("Live ContextPort logs", isOn: $live)
-                Button("Refresh ContextPort logs") {
+                if streamToken == nil {
+                    DiagnosticStreamOptionEditor(options: $localOptions, pidText: $pidText)
+                    Button("Start live native stream") { confirmStart = true }
+                        .disabled(busy || remoteCapture.collecting)
+                } else {
+                    Button("Stop live stream") { stopLocal(discard: false) }
+                }
+                Stepper("Refresh every \(refreshSeconds)s", value: $refreshSeconds, in: 1...10)
+                Toggle("Color log severity", isOn: $severityColors)
+                Button("Read recent ContextPort logs (snapshot)") {
                     Task { await refresh() }
-                }.disabled(busy)
+                }.disabled(busy || streamToken != nil)
+                Button("Clear console", role: .destructive) {
+                    stopLocal(discard: true)
+                    rows.removeAll()
+                    selected = nil
+                    draft = nil
+                    status = "Off — console cleared"
+                }
                 Button("Import Antoine log or crash report") {
-                    live = false
+                    stopLocal(discard: true)
                     importing = true
                 }.disabled(busy)
                 Button("Find ContextPort crash reports") {
-                    live = false
+                    stopLocal(discard: true)
                     Task { await findCrashReports() }
                 }.disabled(busy)
                 ForEach(reports, id: \.self) { url in
                     Button(url.lastPathComponent) {
-                        live = false
+                        stopLocal(discard: true)
                         Task { await importFile(url) }
                     }.disabled(busy)
                 }
                 Text(verbatim: status).font(.caption).textSelection(.enabled)
-                Text("Live capture reads only this ContextPort process, while this screen is visible. Import system-wide logs from Antoine as files. Nothing is sent automatically.")
+                Text("Native streaming uses OS-visible logs for the selected source. Local streams stop when leaving this screen or backgrounding. Nothing is sent automatically.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Filter") {
@@ -187,7 +208,7 @@ struct LocalDiagnosticConsoleView: View {
                     Button { selected = row } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text([row.date, row.source, row.level].filter { !$0.isEmpty }.joined(separator: " · "))
-                                .font(.caption2).foregroundStyle(.secondary)
+                                .font(.caption2).foregroundStyle(severityColor(row.level))
                             if !row.category.isEmpty { Text(row.category).font(.caption2) }
                             Text(verbatim: row.message).font(.system(.caption, design: .monospaced)).lineLimit(4)
                         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -197,13 +218,27 @@ struct LocalDiagnosticConsoleView: View {
         }
         .navigationTitle("Diagnostic Console")
         .onAppear { visible = true }
-        .onDisappear { visible = false; live = false }
+        .onDisappear { visible = false; stopLocal(discard: true); rows.removeAll(); selected = nil; draft = nil }
+        .onChange(of: scenePhase) { phase in
+            if phase == .background { stopLocal(discard: true); rows.removeAll(); selected = nil; draft = nil }
+        }
+        .confirmationDialog("Start local diagnostic stream?", isPresented: $confirmStart, titleVisibility: .visible) {
+            Button("Start " + localOptions.scope.title) { startLocal() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Only OS-visible log messages are captured. Nothing is sent automatically. The bounded buffer is cleared on exit or restart.")
+        }
         .onChange(of: allowChatCapture) { if !$0 { remoteCapture.discard(reason: "Off — permission disabled") } }
-        .task(id: live && visible && scenePhase == .active) {
-            guard live, visible, scenePhase == .active else { return }
-            while !Task.isCancelled {
-                await refresh()
-                do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
+        .task(id: streamToken) {
+            guard let token = streamToken else { return }
+            while !Task.isCancelled, streamToken == token {
+                let snapshot = CPLogStreamSnapshot(token, true)
+                applyNative(snapshot)
+                if snapshot["error"] != nil || snapshot["accepting"] as? Bool == false {
+                    stopLocal(discard: false)
+                    return
+                }
+                do { try await Task.sleep(nanoseconds: UInt64(refreshSeconds) * 1_000_000_000) } catch { return }
             }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [
@@ -217,7 +252,10 @@ struct LocalDiagnosticConsoleView: View {
         }
         .sheet(item: $selected) { row in
             NavigationStack {
-                ScrollView { Text(verbatim: row.text).font(.system(.body, design: .monospaced)).textSelection(.enabled).padding() }
+                ScrollView {
+                    Text(verbatim: row.nativeJSON.map { String(decoding: $0, as: UTF8.self) } ?? row.text)
+                        .font(.system(.body, design: .monospaced)).textSelection(.enabled).padding()
+                }
                     .navigationTitle("Log details")
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { selected = nil } } }
             }
@@ -250,6 +288,76 @@ struct LocalDiagnosticConsoleView: View {
             String(text.prefix(limit)) + (text.count > limit ? "\n[Excerpt truncated; narrow filters for more detail.]" : "")
     }
 
+    private func severityColor(_ level: String) -> Color {
+        guard severityColors else { return .secondary }
+        switch level.lowercased() {
+        case "fault", "error": return .red
+        case "debug": return .purple
+        case "info": return .blue
+        default: return .secondary
+        }
+    }
+
+    private func startLocal() {
+        guard streamToken == nil, !busy, scenePhase == .active else { return }
+        do {
+            var options = localOptions
+            options.pid = options.scope == .pid ? Int(pidText) : nil
+            options.background = false
+            try options.validate(remote: false)
+            let token = UUID().uuidString
+            let response = CPLogStreamStart(try options.nativeArguments(), token)
+            if let error = response["error"] as? String { throw NativeFileError(error) }
+            rows.removeAll()
+            selected = nil
+            draft = nil
+            source = options.scope.title + " live stream"
+            status = "Native stream requested"
+            streamToken = token
+        } catch { status = "Stream start failed: " + error.localizedDescription }
+    }
+
+    private func stopLocal(discard: Bool) {
+        guard let token = streamToken else { return }
+        streamToken = nil
+        let snapshot = CPLogStreamStop(token, discard)
+        if discard {
+            rows.removeAll()
+            status = "Off — local buffer cleared"
+        } else {
+            applyNative(snapshot)
+            status = "Off — " + status
+        }
+    }
+
+    private func applyNative(_ snapshot: [String: Any]) {
+        let records = snapshot["logs"] as? [[String: Any]] ?? []
+        rows = records.enumerated().map { index, record in
+            let timestamp = record["timestamp"] as? Double ?? 0
+            let pid = record["processID"] as? Int ?? 0
+            let trace = record["entryTraceID"] as? String ?? ""
+            let thread = record["threadID"] as? String ?? ""
+            let process = record["process"] as? String ?? ""
+            let subsystem = record["subsystem"] as? String ?? ""
+            let category = record["category"] as? String ?? ""
+            let level = record["level"] as? String ?? ""
+            let message = record["eventMessage"] as? String ?? ""
+            let data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys])
+            return ConsoleRow(id: "\(pid)-\(timestamp)-\(trace)-\(thread)-\(index)",
+                date: String(format: "%.6f", timestamp),
+                source: "\(process) · PID \(pid)", category: "\(subsystem) / \(category)",
+                level: level, message: message, nativeJSON: data)
+        }
+        let count = snapshot["returned_entries"] as? Int ?? 0
+        let dropped = snapshot["dropped_entries"] as? Int ?? 0
+        let evicted = snapshot["evicted_entries"] as? Int ?? 0
+        let filtered = snapshot["filtered_entries"] as? Int ?? 0
+        status = snapshot["error"] as? String ??
+            ((snapshot["stream_started"] as? Bool == true ? "Stream started" : "Stream requested") +
+             " · \(count) buffered · \(filtered) filtered · \(dropped) dropped · \(evicted) evicted")
+        if !levels.contains(level) { level = "All" }
+    }
+
     private func refresh() async {
         guard !busy else { return }
         busy = true
@@ -262,7 +370,6 @@ struct LocalDiagnosticConsoleView: View {
             apply(snapshot, source: "Current process")
         } catch {
             status = "OSLog read failed: " + error.localizedDescription
-            live = false
         }
     }
 
