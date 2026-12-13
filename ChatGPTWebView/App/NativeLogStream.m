@@ -28,6 +28,13 @@ typedef struct {
 - (uint64_t)threadID;
 - (uint64_t)traceID;
 - (uint64_t)activityID;
+- (uint64_t)machTimestamp;
+- (uint64_t)parentActivityID;
+- (uint64_t)processUniqueID;
+- (BOOL)persisted;
+- (NSString *)processImagePath;
+- (NSString *)senderImagePath;
+- (NSUUID *)processImageUUID;
 @end
 typedef void *CPStream;
 typedef bool (^CPEntryBlock)(CPStreamEntry *, int);
@@ -193,6 +200,24 @@ NSDictionary<NSString *, id> *CPLogStreamStart(NSDictionary *options, NSString *
                         @"activityID": [NSString stringWithFormat:@"%llu", (unsigned long long)event.activityID],
                         @"eventMessage": body
                     };
+                    // Optional fields from Antoine's CodableEntry schema.
+                    // Missing selectors do not fabricate values or prevent
+                    // basic streaming on another supported OS version.
+                    NSMutableDictionary *full = [record mutableCopy];
+                    if ([event respondsToSelector:@selector(machTimestamp)])
+                        full[@"machTimestamp"] = [NSString stringWithFormat:@"%llu", (unsigned long long)event.machTimestamp];
+                    if ([event respondsToSelector:@selector(parentActivityID)])
+                        full[@"parentActivityID"] = [NSString stringWithFormat:@"%llu", (unsigned long long)event.parentActivityID];
+                    if ([event respondsToSelector:@selector(processUniqueID)])
+                        full[@"processUniqueID"] = [NSString stringWithFormat:@"%llu", (unsigned long long)event.processUniqueID];
+                    if ([event respondsToSelector:@selector(persisted)]) full[@"persisted"] = @(event.persisted);
+                    if ([event respondsToSelector:@selector(processImagePath)] && event.processImagePath)
+                        full[@"processImagePath"] = event.processImagePath;
+                    if ([event respondsToSelector:@selector(senderImagePath)] && event.senderImagePath)
+                        full[@"senderImagePath"] = event.senderImagePath;
+                    if ([event respondsToSelector:@selector(processImageUUID)] && event.processImageUUID)
+                        full[@"processImageUUID"] = event.processImageUUID.UUIDString;
+                    record = [full copy];
                 } @catch (NSException *exception) {
                     buffer.failure = [NSString stringWithFormat:@"OSActivityLogMessageEvent failed: %@", exception.name];
                     buffer.accepting = NO;
