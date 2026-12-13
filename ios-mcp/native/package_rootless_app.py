@@ -107,7 +107,29 @@ def verify_native(path):
 
 
 def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    result = hashlib.sha256()
+    if path.is_symlink():
+        result.update(b"L\0" + path.readlink().as_posix().encode())
+        return result.hexdigest()
+    if path.is_file():
+        with path.open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                result.update(chunk)
+        return result.hexdigest()
+    if not path.is_dir():
+        raise ValueError(f"Cannot fingerprint native code path: {path}")
+    for item in sorted(path.rglob("*"), key=lambda entry: entry.relative_to(path).as_posix()):
+        relative = item.relative_to(path).as_posix().encode()
+        if item.is_symlink():
+            result.update(b"L\0" + relative + b"\0" + item.readlink().as_posix().encode() + b"\0")
+        elif item.is_dir():
+            result.update(b"D\0" + relative + b"\0")
+        elif item.is_file():
+            result.update(b"F\0" + relative + b"\0")
+            with item.open("rb") as source:
+                for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                    result.update(chunk)
+    return result.hexdigest()
 
 
 def ensure_signed(path, app, fish_manifest, repairs):
@@ -131,7 +153,7 @@ def ensure_signed(path, app, fish_manifest, repairs):
                 print("error: codesign diagnostic: " + line, file=sys.stderr, flush=True)
         raise RuntimeError("Embedded signature verification failed: " + str(path))
     relative = path.relative_to(app).as_posix()
-    before = digest(path) if path.is_file() else None
+    before = digest(path)
     if display.returncode == 0:
         entry = fish_manifest.get("files", {}).get(relative.removeprefix("NativeFish/"))
         if not relative.startswith("NativeFish/") or not entry or entry.get("sha256") != before:
@@ -151,10 +173,9 @@ def ensure_signed(path, app, fish_manifest, repairs):
         print(f"Signing unsigned embedded code: {relative}", flush=True)
     subprocess.run(["codesign", "--force", "--sign", "-", str(path)], check=True)
     subprocess.run(["codesign", "--verify", "--strict", str(path)], check=True)
-    if before is not None:
-        repairs[relative] = {"source_sha256": before, "signed_sha256": digest(path)}
+    repairs[relative] = {"source_sha256": before, "signed_sha256": digest(path)}
 
-def sign_embedded_code(app, executable):
+def sign_embedded_code(app, executable, manifest_name="rootless-signing-manifest.json"):
     # Framework executables are signed as part of their framework bundle.
     # Handle other Mach-O files, including Python extension modules, first.
     # Do not sign scripts, resources, symlink aliases, or recovery archives.
@@ -201,7 +222,7 @@ def sign_embedded_code(app, executable):
         ensure_signed(path, app, fish_manifest, repairs)
     for framework in frameworks:
         ensure_signed(framework, app, fish_manifest, repairs)
-    (app / "rootless-signing-manifest.json").write_text(json.dumps(
+    (app / manifest_name).write_text(json.dumps(
         {"re_signed_files": repairs}, indent=2, sort_keys=True) + "\n")
 
     # Verify the exact binary named in the device crash, as well as every

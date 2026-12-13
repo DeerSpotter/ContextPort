@@ -19,20 +19,29 @@ if [[ -n "${CONTEXTPORT_FISH_SOURCE_IPA:-}" ]]; then
 else
     echo "Fish runtime not supplied at packaging; verified local import remains available."
 fi
+# Sign and validate every nested Mach-O before the app signature is created. This includes
+# Python.framework and its extension modules, which dyld will refuse to load unsigned.
+python3 - "$here" "$app" <<'PY'
+import pathlib, plistlib, sys
+native = pathlib.Path(sys.argv[1]).resolve()
+app = pathlib.Path(sys.argv[2]).resolve()
+sys.path.insert(0, str(native))
+from package_rootless_app import sign_embedded_code
+info = plistlib.loads((app / "Info.plist").read_bytes())
+executable = (app / info["CFBundleExecutable"]).resolve()
+sign_embedded_code(app, executable, "ipa-signing-manifest.json")
+PY
+
 mode=${2:-privileged}
 case "$mode" in
   unsigned)
-    echo "Leaving the archived app executable and frameworks unchanged for installer signing."
+    echo "Leaving the archived app executable unsigned for installer signing."
     ;;
   privileged)
-    # Sign only a standalone copy of the executable. Never re-sign the bundle or its frameworks.
-    executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")
-    staging=$(mktemp -d)
-    trap 'rm -rf "$staging"' EXIT
-    cp "$app/$executable" "$staging/$executable"
-    codesign --force --sign - --identifier "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" --entitlements "$here/app.plist" "$staging/$executable"
-    codesign --verify "$staging/$executable"
-    cp "$staging/$executable" "$app/$executable"
+    # Apply the entitlement profile to the main app executable and seal the
+    # bundle only after every nested Mach-O has a valid standalone signature.
+    codesign --force --sign - --identifier "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" --entitlements "$here/app.plist" "$app"
+    codesign --verify --deep --strict "$app"
     ;;
   *) echo "error: Unknown signing mode $mode" >&2; exit 1 ;;
 esac

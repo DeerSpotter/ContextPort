@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       signing_mode:
-        description: Privileged includes the configured filesystem entitlements. Unsigned preserves the archived app executable for troubleshooting.
+        description: Privileged includes the configured filesystem, process-inspection and system-log entitlements. Unsigned preserves the archived app executable for installer signing.
         required: true
         type: choice
         default: privileged
