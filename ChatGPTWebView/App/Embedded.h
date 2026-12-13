@@ -48,3 +48,6 @@ NSDictionary<NSString *, id> * _Nonnull CPProcessExecutableMetadata(int pid);
 
 // OS-permitted process resource and descriptor metadata; no foreign task attachment.
 NSDictionary<NSString *, id> * _Nonnull CPProcessResources(int pid, BOOL details);
+
+// Explicit local read-only runtime metadata; OS authorization is required.
+NSDictionary<NSString *, id> * _Nonnull CPProcessRuntimeMetadata(int pid);
