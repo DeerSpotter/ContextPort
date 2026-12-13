@@ -762,7 +762,8 @@ private struct AgentDelegationDetail: View {
                 }
                 if task.phase == .handedOff {
                     Section("Result") {
-                        Text(agent.provider == .customAPI
+                        let usesCustomAPI = center.agents.first(where: { $0.id == task.agentID })?.provider == .customAPI
+                        Text(usesCustomAPI
                              ? "This task uses the approved API request once. If delivery becomes uncertain, it is not replayed; inspect provider usage before supplying a reviewed result."
                              : "Bound providers capture a correlated final response when available. If the adapter cannot verify completion, record a reviewed manual result.")
                             .font(.caption)
