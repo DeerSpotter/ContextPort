@@ -89,9 +89,9 @@ private enum LocalConsoleReader {
                     return ""
                 }
                 return ConsoleRow(date: field(["date","timestamp","time"]),
-                    source: field(["process","processName","subsystem","pid"]),
+                    source: field(["process","processName","processImagePath","subsystem","processID","pid"]),
                     category: field(["category","subsystem"]),
-                    level: field(["level","type","logType"]),
+                    level: (fields["type"] as? [String: Any])?["displayText"] as? String ?? field(["messageType","level","logType","type"]),
                     message: String(String(decoding: raw, as: UTF8.self).prefix(12_000)))
             }
             return ConsoleSnapshot(rows: rows, status: "Imported \(name) · showing \(rows.count) of \(entries.count) JSON records; long records limited to 12,000 characters.")
