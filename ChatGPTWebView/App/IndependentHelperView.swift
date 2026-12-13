@@ -158,7 +158,7 @@ struct IndependentHelperView: View {
     var body: some View {
         Form {
             Section("Optional persistent WebDAV service") {
-                Text("TrollStore filesystem browsing needs no package or pairing. For persistent WebDAV only, install the matching package and follow the setup instructions to enable the independent service. Pairing allows local browsing from / within its grants.")
+                Text("ContextPort’s in-app Device MCP, native folder access, protected reader, and terminal launcher are bundled in this app. The separately packaged helper is only for an optional persistent WebDAV service on port 8092. Terminal does not use this helper. Pairing applies only to that independent service.")
                 ForEach(["Rootless", "Rootful"], id: \.self) { kind in
                     if let file = Bundle.main.url(forResource: "ContextPort-Device-MCP-" + kind, withExtension: "deb") {
                         ShareLink("Export " + kind + " package", item: file)
