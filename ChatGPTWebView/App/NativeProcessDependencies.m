@@ -116,12 +116,32 @@ static NSDictionary *CPLinkedImages(NSString *path) {
     return @{@"entries": items, @"truncated": @(limited), @"evidence": @"ARM64 executable load commands; not runtime load state"};
 }
 
-NSDictionary<NSString *, id> *CPProcessDependencies(int pid) {
-    if (pid <= 0) return @{@"error": @"Invalid process ID"};
-    NSMutableDictionary *out = [@{@"pid": @(pid), @"self": @(pid == getpid())} mutableCopy];
+NSDictionary<NSString *, id> *CPProcessExecutableMetadata(int pid) {
+    if (pid <= 0) return @{@"path_error": @"Invalid process ID"};
     NSString *path = nil;
     if (pid == getpid()) {
         path = NSBundle.mainBundle.executablePath;
+    } else {
+        typedef int (*CPPathFn)(int, void *, uint32_t);
+        CPPathFn resolve = (CPPathFn)dlsym(RTLD_DEFAULT, "proc_pidpath");
+        if (!resolve) return @{@"path_error": @"proc_pidpath unavailable"};
+        char buffer[4096] = {0};
+        errno = 0;
+        int length = resolve(pid, buffer, sizeof(buffer));
+        if (length <= 0 || !memchr(buffer, 0, sizeof(buffer)))
+            return @{@"path_error": CPDependencyError(errno ? errno : EIO)};
+        path = [NSString stringWithUTF8String:buffer];
+    }
+    if (path.length && [path hasPrefix:@"/"]) return @{@"executable": path};
+    return @{@"path_error": @"Executable path unavailable"};
+}
+
+NSDictionary<NSString *, id> *CPProcessDependencies(int pid) {
+    if (pid <= 0) return @{@"error": @"Invalid process ID"};
+    NSMutableDictionary *out = [CPProcessExecutableMetadata(pid) mutableCopy];
+    out[@"pid"] = @(pid);
+    out[@"self"] = @(pid == getpid());
+    if (pid == getpid()) {
         NSMutableArray *loaded = [NSMutableArray array];
         uint32_t count = _dyld_image_count();
         for (uint32_t i = 0; i < count && i < 2048; i++) {
@@ -135,24 +155,9 @@ NSDictionary<NSString *, id> *CPProcessDependencies(int pid) {
         out[@"loaded_truncated"] = @(count > 2048);
         out[@"loaded_evidence"] = @"Current process dyld image snapshot; may change during capture";
     } else {
-        // Resolve only an OS-visible executable path, if the existing app
-        // identity is permitted. This API is not available on every iOS SDK.
-        typedef int (*CPPathFn)(int, void *, uint32_t);
-        CPPathFn resolve = (CPPathFn)dlsym(RTLD_DEFAULT, "proc_pidpath");
-        char buffer[4096] = {0};
-        if (!resolve) out[@"path_error"] = @"proc_pidpath unavailable";
-        else {
-            errno = 0;
-            int length = resolve(pid, buffer, sizeof(buffer));
-            if (length > 0 && memchr(buffer, 0, sizeof(buffer)))
-                path = [NSString stringWithUTF8String:buffer];
-            else out[@"path_error"] = CPDependencyError(errno ? errno : EIO);
-        }
         out[@"loaded_evidence"] = @"Other-process runtime loaded images unavailable; no task attachment";
     }
-    if (path.length && [path hasPrefix:@"/"]) {
-        out[@"executable"] = path;
-        out[@"linked"] = CPLinkedImages(path);
-    } else if (!out[@"path_error"]) out[@"path_error"] = @"Executable path unavailable";
+    NSString *path = out[@"executable"];
+    if (path) out[@"linked"] = CPLinkedImages(path);
     return out;
 }
