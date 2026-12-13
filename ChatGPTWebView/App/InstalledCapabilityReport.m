@@ -59,6 +59,20 @@ NSDictionary<NSString *, id> *CPInstalledCapabilityReport(void) {
         @"task_metadata":selfResources[@"task"] ? @"available" : (selfResources[@"task_error"] ?: @"unavailable"),
         @"usage_metadata":selfResources[@"usage"] ? @"available" : (selfResources[@"usage_error"] ?: @"unavailable")
     };
+    // This is a source-defined implementation contract, not a runtime test.
+    // Never classify an absent implementation as a device permission failure.
+    report[@"implementation_contract"] = @{
+        @"network_byte_counters": @{@"state":@"not_implemented", @"reason":@"Signing declaration exists; no per-process NStat collection backend"},
+        @"named_launchd_services": @{@"state":@"not_implemented", @"reason":@"No launchd-wide named port catalog"},
+        @"cross_process_service_graph": @{@"state":@"not_implemented", @"reason":@"No cross-task IPC attribution backend"},
+        @"foreign_runtime_metadata": @{@"state":@"conditional", @"reason":@"Read-only native inspection; requires OS authorization and compatible ABI"},
+        @"process_control": @{@"state":@"intentionally_excluded", @"reason":@"No unrestricted foreign task control"},
+        @"container_free_install": @{@"state":@"intentionally_excluded", @"reason":@"Packaging requires retained app container"},
+        @"indefinite_background_capture": @{@"state":@"intentionally_excluded", @"reason":@"Finite OS background task only"},
+        @"logging": @{@"state":@"implemented_unverified", @"reason":@"Native streaming backend exists; successful event delivery requires an actual capture"},
+        @"external_terminal": @{@"state":@"implemented_unverified", @"reason":@"Native spawn path exists; in-process diagnostics do not prove subprocess execution"}
+    };
+    report[@"diagnostic_rule"] = @"Do not infer a missing entitlement or prescribe installation changes from EPERM alone. Distinguish missing implementation, policy exclusion, missing symbol, failed OS call and untested operation.";
     report[@"logging_probe"] = @"not started; use approved diagnostic capture to verify actual event delivery";
     report[@"subprocess_probe"] = @"not executed; use reviewed terminal command to verify actual execution";
     return report;
