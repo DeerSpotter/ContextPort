@@ -47,7 +47,7 @@ static int parse_integer(const char *text, int minimum, int maximum, int *value)
 
 static int execute(char *directory, int status_fd, char **candidates, int candidate_count,
                    char **arguments, int interactive) {
-    if (fcntl(status_fd, F_SETFD, FD_CLOEXEC) < 0)
+    if (status_fd >= 0 && fcntl(status_fd, F_SETFD, FD_CLOEXEC) < 0)
         return failure(status_fd, CP_TL_STAGE_STATUS_FD, errno, -1);
     if (interactive) {
         if (!isatty(STDIN_FILENO))
@@ -66,7 +66,7 @@ static int execute(char *directory, int status_fd, char **candidates, int candid
         CPTerminalLaunchStatus attempt = {
             .stage = CP_TL_STAGE_EXEC_ATTEMPT, .error = 0, .candidate_index = index
         };
-        int status_error = write_status(status_fd, attempt);
+        int status_error = status_fd >= 0 ? write_status(status_fd, attempt) : 0;
         if (status_error)
             return failure(status_fd, CP_TL_STAGE_STATUS_FD, status_error, index);
         arguments[0] = candidates[index];
@@ -77,7 +77,7 @@ static int execute(char *directory, int status_fd, char **candidates, int candid
         CPTerminalLaunchStatus failed = {
             .stage = CP_TL_STAGE_EXEC, .error = code, .candidate_index = index
         };
-        status_error = write_status(status_fd, failed);
+        status_error = status_fd >= 0 ? write_status(status_fd, failed) : 0;
         if (status_error)
             return failure(status_fd, CP_TL_STAGE_STATUS_FD, status_error, index);
     }
@@ -110,6 +110,12 @@ int main(int argc, char **argv) {
         }
         char *candidate[] = {argv[4]};
         return execute(argv[2], status_fd, candidate, 1, &argv[5], 1);
+    }
+    // Preserve the original PTY invocation used by existing callers:
+    // ContextPortTerminal <working-directory> <program> [arguments...].
+    if (argc >= 3 && argv[1][0] == '/' && argv[2][0] == '/') {
+        char *candidate[] = {argv[2]};
+        return execute(argv[1], -1, candidate, 1, &argv[2], 1);
     }
     fprintf(stderr, "ContextPort terminal: invalid launcher mode\n");
     return 64;
