@@ -237,6 +237,11 @@ private enum CustomAPIChatHistory {
               data.count <= 2_000_000 else { return }
         try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
+
+    static func delete(_ profileID: String) throws {
+        let url = try location(profileID)
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+    }
 }
 
 @MainActor
@@ -355,9 +360,13 @@ struct CustomAPIProviderSettingsView: View {
     @EnvironmentObject private var providers: AIProviderManager
     @ObservedObject private var store = CustomAPIEndpointStore.shared
     var onDone: (() -> Void)? = nil
+    @State private var status = ""
 
     var body: some View {
         List {
+            if !status.isEmpty {
+                Section { Text(status).foregroundStyle(.secondary).textSelection(.enabled) }
+            }
             if !store.storageError.isEmpty {
                 Section { Text(store.storageError).foregroundStyle(.red) }
             }
@@ -406,19 +415,27 @@ struct CustomAPIProviderSettingsView: View {
         do {
             let profile = profiles.addLoginProfile(for: .customAPI)
             let name = "API Provider \(store.endpoints.count + 1)"
-            try store.add(profileID: profile.id, name: name)
+            do {
+                try store.add(profileID: profile.id, name: name)
+            } catch {
+                profiles.removeSavedProfile(profile, for: .customAPI)
+                throw error
+            }
             profiles.updateDetectedDisplayName(name, for: profile.id, providerID: .customAPI)
             providers.setProviderEnabled(.customAPI, enabled: true)
-        } catch { }
+            status = ""
+        } catch { status = error.localizedDescription }
     }
 
     private func remove(_ profileID: String) {
         do {
             try store.remove(profileID: profileID)
+            try CustomAPIChatHistory.delete(profileID)
             if let profile = profiles.profile(withID: profileID, for: .customAPI) {
                 profiles.removeSavedProfile(profile, for: .customAPI)
             }
-        } catch { }
+            status = ""
+        } catch { status = error.localizedDescription }
     }
 }
 
