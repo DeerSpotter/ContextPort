@@ -3,7 +3,7 @@ import Security
 import SwiftUI
 import UIKit
 
-enum CustomAPIFormat: String, CaseIterable, Codable, Identifiable {
+enum CustomAPIFormat: String, CaseIterable, Codable, Hashable, Identifiable {
     case openAIChatCompletions
     case openAIResponses
     case anthropicMessages
@@ -203,7 +203,7 @@ final class CustomAPIEndpointStore: ObservableObject {
 }
 
 struct CustomAPIMessage: Codable, Identifiable, Equatable {
-    enum Role: String, Codable { case user, assistant }
+    enum Role: String, Codable, Hashable { case user, assistant }
     var id: String
     var role: Role
     var content: String
