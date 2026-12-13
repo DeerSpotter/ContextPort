@@ -218,6 +218,12 @@ struct RootView: View {
             .zIndex(6)
         }
         .onAppear { AgentOrchestrator.shared.attach(profiles: profileManager, providers: providerManager) }
+        .onChange(of: companionPhase) { phase in
+            if phase == .background { DiagnosticCapture.shared.backgrounded() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            DiagnosticCapture.shared.validate(conversation: ChatHealth.defaults.string(forKey: ChatHealth.key))
+        }
         .onChange(of: DeviceMCPLauncher.scope(sharedGrant, thread: sharedThread)) { _ in
             Task { await CompanionSession.shared.updateShare() }
         }
