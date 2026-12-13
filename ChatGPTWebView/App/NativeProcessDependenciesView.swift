@@ -98,6 +98,9 @@ struct NativeProcessDependenciesView: View {
             Section("Process identity") {
                 Text("\(name) · PID \(pid)").font(.headline)
                 Button("Refresh dependency evidence") { Task { await refresh() } }.disabled(busy)
+                NavigationLink("CPU, memory, threads, open files & ports") {
+                    NativeProcessResourcesView(pid: pid, name: name)
+                }
                 if busy { ProgressView() }
                 if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled) }
                 if let report {
