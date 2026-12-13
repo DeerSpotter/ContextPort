@@ -288,6 +288,7 @@ struct RootView: View {
         }
         .onChange(of: appModel.toolDraft) { draft in
             guard draft != nil else { return }
+            antoineDocument = nil
             selectedTab = .assistant
             isShowingSettings = false
             isShowingWorkspace = false
