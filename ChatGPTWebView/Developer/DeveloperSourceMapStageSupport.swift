@@ -103,7 +103,7 @@ enum DeveloperSourceMapStageSupport {
     }
 
     static func writeTemporaryMapData(_ data: Data, category: String) -> URL? {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = ContextPortStorage.temporaryURL()
             .appendingPathComponent("ContextPortSourceMapStages", isDirectory: true)
             .appendingPathComponent(category, isDirectory: true)
         do {
@@ -125,7 +125,7 @@ enum DeveloperSourceMapStageSupport {
     }
 
     static func cleanupEmptyTemporaryDirectories() {
-        let root = FileManager.default.temporaryDirectory
+        let root = ContextPortStorage.temporaryURL()
             .appendingPathComponent("ContextPortSourceMapStages", isDirectory: true)
         guard let children = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else {
             return

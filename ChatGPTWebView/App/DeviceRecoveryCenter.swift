@@ -163,7 +163,7 @@ struct DeviceRecoveryCenter: View {
                        "MCP and WebDAV handshake": runtime.embedded_mcp,
                        "Native root directory enumeration": await NativeDeviceFilesystem.rootListingDiagnostic()]
         do {
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let folder = ContextPortStorage.temporaryURL().appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
             defer { try? FileManager.default.removeItem(at: folder) }
             let ledger = CommandReceiptLedger(url: folder.appendingPathComponent("receipts.json"))

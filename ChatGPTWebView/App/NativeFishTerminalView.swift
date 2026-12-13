@@ -34,8 +34,7 @@ final class NativeFishSession: NSObject, ObservableObject, TerminalViewDelegate 
                 result = CPStartRootlessZshTerminal(cols, rows)
             } else {
                 let root = try NativeFishRuntime.verifiedLocation()
-                let home = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
-                                                       appropriateFor: nil, create: true)
+                let home = try ContextPortStorage.documentsDirectory()
                 result = CPStartFishTerminal(root.path, home.path, cols, rows)
             }
             if let error = result["error"] as? String { throw NativeFileError(error) }

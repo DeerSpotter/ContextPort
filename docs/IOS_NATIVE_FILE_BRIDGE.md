@@ -4,7 +4,7 @@ ContextPort starts an authenticated loopback service on launch by default and ch
 
 In Device MCP, authorize a saved ChatGPT conversation. In the chat menu, tap Insert AI Starter Prompt directly below Save Context. This appends the prompt once to the current draft. Review and send it. Device MCP also provides copy and preview actions. The prompt requests diagnostics and then a live listing. The app translates chat operations into local MCP calls and returns correlated results. No token needs to enter chat.
 
-The default share is Documents/AI Files. Selecting a Files folder replaces it for that conversation. Revoking the selection restores the default. Revoking conversation authorization stops automatic chat access. The device browser can also grant its current directory to both protocols. A local client with the session bearer token can read the mounted share. Keep the token private. Service overrides must support mount, shared tools and WebDAV discovery.
+The default share is Documents/ContextPort/AI Files. Selecting a Files folder replaces it for that conversation. Revoking the selection restores the default. Revoking conversation authorization stops automatic chat access. The device browser can also grant its current directory to both protocols. A local client with the session bearer token can read the mounted share. Keep the token private. Service overrides must support mount, shared tools and WebDAV discovery.
 
 ## Native request format
 

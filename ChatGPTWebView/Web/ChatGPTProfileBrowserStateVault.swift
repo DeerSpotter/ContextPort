@@ -30,8 +30,7 @@ final class ChatGPTProfileBrowserStateVault {
     init(fileManager: FileManager = .default) {
         self.fileManager = fileManager
 
-        let baseURL = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fileManager.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let baseURL = ContextPortStorage.applicationSupportURL(fileManager: fileManager)
         directoryURL = baseURL
             .appendingPathComponent("ChatGPTWebView", isDirectory: true)
             .appendingPathComponent("ProfileBrowserState", isDirectory: true)

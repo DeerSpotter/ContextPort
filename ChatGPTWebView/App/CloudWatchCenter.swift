@@ -129,8 +129,7 @@ final class CloudWatchCenter: ObservableObject {
     private init() { reload() }
 
     static func location() throws -> URL {
-        try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-            appropriateFor: nil, create: true).appendingPathComponent("CloudWatches-v1.json")
+        try ContextPortStorage.applicationSupportDirectory().appendingPathComponent("CloudWatches-v1.json")
     }
     private func reload() {
         do {

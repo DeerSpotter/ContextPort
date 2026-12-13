@@ -57,7 +57,7 @@ enum ReviewedDeviceChange {
             backupName = backup.lastPathComponent
             UserDefaults.standard.set(backup.lastPathComponent, forKey: "device.lastBackup")
         }
-        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let temp = ContextPortStorage.temporaryURL().appendingPathComponent(UUID().uuidString)
         let fd = open(temp.path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw NativeFileError.posix() }
         let payload = FileHandle(fileDescriptor: fd, closeOnDealloc: true)

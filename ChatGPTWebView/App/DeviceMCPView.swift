@@ -143,7 +143,7 @@ struct DeviceMCPView: View {
                 NavigationLink("Pending file change") { PendingWriteView() }
                 NavigationLink("Optional persistent WebDAV") { IndependentHelperView() }
                 NavigationLink("Browse with app permissions") { DeviceDirectory(url: URL(fileURLWithPath: "/", isDirectory: true)) }
-                Text("Authorized chats start in Documents/AI Files. Select another folder to replace it. The conversation may list and read files in that folder without repeated prompts. Contents are sent to the chat provider. Do not select folders containing secrets or unrelated private files.")
+                Text("Authorized chats start in Documents/ContextPort/AI Files. Select another folder to replace it. The conversation may list and read files in that folder without repeated prompts. Contents are sent to the chat provider. Do not select folders containing secrets or unrelated private files.")
                 if let grant = ContextPortFileGrant.load(nativeGrant), grant.conversation == healthThread {
                     Label(grant.name, systemImage: "folder")
                     Button("Revoke folder access", role: .destructive) {
@@ -160,7 +160,7 @@ struct DeviceMCPView: View {
             }
             Section("Automatic ChatGPT reports") {
                 AutomaticChatAuthorizationControl()
-                Text("A new saved chat starts in Documents/AI Files. File changes and tool execution still require local approval.")
+                Text("A new saved chat starts in Documents/ContextPort/AI Files. File changes and tool execution still require local approval.")
                 if !healthThread.isEmpty {
                     Text("Active conversation " + String(healthThread.split(separator: "|").last ?? ""))
                 }
@@ -499,15 +499,14 @@ enum DeviceMCPLauncher {
                         return (identifier, grant.name)
                     }
                     let files = FileManager.default
-                    let folder = try files.url(for: .documentDirectory, in: .userDomainMask,
-                        appropriateFor: nil, create: true).appendingPathComponent("AI Files", isDirectory: true)
+                    let folder = try ContextPortStorage.documentsDirectory(fileManager: files).appendingPathComponent("AI Files", isDirectory: true)
                     try files.createDirectory(at: folder, withIntermediateDirectories: true)
                     let fd = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
                     guard fd >= 0 else { throw NativeFileError.posix() }
                     defer { Darwin.close(fd) }
                     try publish(fd, identifier)
                     mounted = true
-                    return (identifier, "Documents/AI Files")
+                    return (identifier, "Documents/ContextPort/AI Files")
                 })
             }
         }
@@ -577,8 +576,7 @@ enum DeviceMCPLauncher {
         guard let script = Bundle.main.path(forResource: "file_service", ofType: "py") else {
             throw DeviceMCPError(message: diagnostics())
         }
-        let folder = try files.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                   appropriateFor: nil, create: true)
+        let folder = try ContextPortStorage.applicationSupportDirectory(fileManager: files)
             .resolvingSymlinksInPath().appendingPathComponent("Device MCP", isDirectory: true)
         try files.createDirectory(at: folder, withIntermediateDirectories: true)
         let sample = folder.appendingPathComponent("hello.txt")

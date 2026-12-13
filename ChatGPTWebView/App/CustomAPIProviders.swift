@@ -218,8 +218,7 @@ struct CustomAPIMessage: Codable, Identifiable, Equatable {
 private enum CustomAPIChatHistory {
     static func location(_ profileID: String) throws -> URL {
         guard UUID(uuidString: profileID) != nil else { throw NativeFileError("Invalid API profile ID.") }
-        let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-            appropriateFor: nil, create: true).appendingPathComponent("CustomAPIChats", isDirectory: true)
+        let root = try ContextPortStorage.applicationSupportDirectory().appendingPathComponent("CustomAPIChats", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root.appendingPathComponent(profileID + ".json")
     }

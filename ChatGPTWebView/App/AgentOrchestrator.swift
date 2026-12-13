@@ -66,8 +66,7 @@ final class AgentOrchestrator: ObservableObject {
         self.providers = providers
     }
     private static func storageURL() throws -> URL {
-        let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                appropriateFor: nil, create: true)
+        let root = try ContextPortStorage.applicationSupportDirectory()
         return root.appendingPathComponent("ContextPortAgents-v1.json")
     }
     private init() {

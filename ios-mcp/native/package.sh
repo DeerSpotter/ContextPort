@@ -52,7 +52,6 @@ if sys.argv[5] == "privileged":
     app = pathlib.Path(sys.argv[3])
     executable = plistlib.loads((app / "Info.plist").read_bytes())["CFBundleExecutable"]
     targets.append(("app", str(app / executable)))
-    bundle_id = plistlib.loads((app / "Info.plist").read_bytes())["CFBundleIdentifier"]
 for name, target in targets:
     expected = plistlib.loads((pathlib.Path(sys.argv[1]) / (name + ".plist")).read_bytes())
     result = subprocess.run(["codesign", "--display", "--entitlements", "-", "--xml", target],
@@ -67,9 +66,11 @@ for name, target in targets:
             raise ValueError("expected a plist dictionary")
     except Exception as error:
         raise SystemExit(f"error: invalid signed entitlements for {target}: {error!r}; output starts with {result.stdout[:240]!r}") from error
-    if name == "app" and (actual.get("com.apple.private.security.no-container") or
-                          actual.get("com.apple.private.security.container-required") != bundle_id):
-        raise SystemExit(f"error: app signature must retain the data container for {bundle_id}")
+    if name == "app":
+        if actual.get("com.apple.private.security.no-container") is not True:
+            raise SystemExit("error: app signature is missing com.apple.private.security.no-container=true")
+        if "com.apple.private.security.container-required" in actual:
+            raise SystemExit("error: app signature must not require an MCM data container")
     for key, value in expected.items():
         if actual.get(key) != value:
             raise SystemExit(f"error: {name} signature missing or changed entitlement {key}")

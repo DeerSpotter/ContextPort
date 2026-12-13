@@ -98,7 +98,7 @@ struct AIFilePermissionControls: View {
             Button("Revoke chat and reset shared folder", role: .destructive) {
                 ChatHealth.revokeAutomaticRequests()
             }.disabled(!automaticRequests)
-            Text("Shared folder " + (ContextPortFileGrant.load(grant)?.name ?? "Documents/AI Files"))
+            Text("Shared folder " + (ContextPortFileGrant.load(grant)?.name ?? "Documents/ContextPort/AI Files"))
             Text("Chat reads return file contents to the provider. Each change needs approval below. Protected changes require the separate helper switch. Replacement and deletion also require their individual device switches. Local WebDAV and MCP token holders retain read access until you revoke the folder or stop the service.")
             NavigationLink("Review pending file change") { PendingWriteView() }
             NavigationLink("Review custom tool request") { CustomToolReviewView() }
@@ -250,8 +250,7 @@ struct DevicePermissions: View {
 enum DeviceFiles {
     static let fm = FileManager.default
     static func backups() throws -> URL {
-        let base = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                              appropriateFor: nil, create: true)
+        let base = try ContextPortStorage.applicationSupportDirectory(fileManager: fm)
         let folder = base.appendingPathComponent("DeviceBackups", isDirectory: true)
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
@@ -274,7 +273,7 @@ enum DeviceFiles {
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         guard info.isRegularFile == true, info.isSymbolicLink != true else { throw CocoaError(.fileReadUnsupportedScheme) }
-        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let folder = ContextPortStorage.temporaryURL(fileManager: fm).appendingPathComponent(UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: folder, withIntermediateDirectories: false)
         let copy = folder.appendingPathComponent(url.lastPathComponent)
         try fm.copyItem(at: url, to: copy)
@@ -425,7 +424,7 @@ struct LocalFileEditor: View {
                     }
                     if removing { return (try DeviceFiles.change(target, nil, ""), nil) }
                     guard expected != nil, bytes.count <= 1_048_576 else { throw NativeFileError("Invalid edit size.") }
-                    let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                    let temp = ContextPortStorage.temporaryURL().appendingPathComponent(UUID().uuidString)
                     try bytes.write(to: temp, options: .atomic)
                     defer { try? FileManager.default.removeItem(at: temp) }
                     let hash = try DeviceFiles.hash(temp)

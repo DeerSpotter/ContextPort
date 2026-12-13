@@ -141,7 +141,7 @@ enum ChatHealth {
     static func checkRuntime() async -> RuntimeCheck {
         var native = "passed"
         do {
-            let folder = FileManager.default.temporaryDirectory
+            let folder = ContextPortStorage.temporaryURL()
                 .appendingPathComponent("ContextPort-runtime-" + UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
             defer { try? FileManager.default.removeItem(at: folder) }

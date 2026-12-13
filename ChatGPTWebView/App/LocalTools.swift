@@ -7,8 +7,7 @@ struct LocalTools: Codable {
     var previous: [String: String] = [:]
 
     static func location() throws -> URL {
-        try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                    appropriateFor: nil, create: true).appendingPathComponent("LocalTools-v1.json")
+        try ContextPortStorage.applicationSupportDirectory().appendingPathComponent("LocalTools-v1.json")
     }
 
     static func load() throws -> Self {

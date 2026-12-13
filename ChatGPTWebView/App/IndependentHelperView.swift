@@ -88,7 +88,7 @@ private enum HelperAPI {
     static func native(_ path: [String], listing: Bool) async throws -> URL {
         try await Task.detached {
             let absolute = "/" + path.joined(separator: "/")
-            let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let output = ContextPortStorage.temporaryURL().appendingPathComponent(UUID().uuidString)
             guard FileManager.default.createFile(atPath: output.path, contents: nil,
                 attributes: [.posixPermissions: 0o600]) else {
                 throw HelperFailure(message: "Cannot create temporary reader output")
@@ -333,7 +333,7 @@ private struct HelperDirectory: View {
                             Task {
                                 do {
                                     let file = try await HelperAPI.fetch(path + [item.name], key: key, listing: false)
-                                    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                                    let folder = ContextPortStorage.temporaryURL().appendingPathComponent(UUID().uuidString)
                                     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
                                     let target = folder.appendingPathComponent(item.name)
                                     try FileManager.default.moveItem(at: file, to: target)

@@ -243,10 +243,13 @@ def separate_identity(app, info, executable, work):
     entitlements = plistlib.loads(signed.stdout) if signed.stdout.strip() else {}
     if not isinstance(entitlements, dict):
         raise ValueError("Invalid existing application entitlements")
-    for key in ("application-identifier", "com.apple.private.security.container-required"):
-        value = entitlements.get(key)
-        if isinstance(value, str) and value.endswith(ORIGINAL_ID):
-            entitlements[key] = value.removesuffix(ORIGINAL_ID) + ROOTLESS_ID
+    if entitlements.get("com.apple.private.security.no-container") is not True:
+        raise ValueError("Application signature must request com.apple.private.security.no-container=true")
+    if "com.apple.private.security.container-required" in entitlements:
+        raise ValueError("Application signature must not require an MCM data container")
+    value = entitlements.get("application-identifier")
+    if isinstance(value, str) and value.endswith(ORIGINAL_ID):
+        entitlements["application-identifier"] = value.removesuffix(ORIGINAL_ID) + ROOTLESS_ID
     if "keychain-access-groups" in entitlements:
         entitlements["keychain-access-groups"] = [
             value.removesuffix(ORIGINAL_ID) + ROOTLESS_ID
@@ -272,6 +275,15 @@ def separate_identity(app, info, executable, work):
         args += ["--entitlements", str(entitlements_file)]
     subprocess.run(args + [str(app)], check=True)
     subprocess.run(["codesign", "--verify", str(app)], check=True)
+    verify = subprocess.run(
+        ["codesign", "--display", "--entitlements", "-", "--xml", str(app / info["CFBundleExecutable"])],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
+    )
+    signed_entitlements = plistlib.loads(verify.stdout) if verify.stdout.strip() else {}
+    if signed_entitlements.get("com.apple.private.security.no-container") is not True:
+        raise ValueError("Rootless signature lost com.apple.private.security.no-container=true")
+    if "com.apple.private.security.container-required" in signed_entitlements:
+        raise ValueError("Rootless signature unexpectedly requires an MCM data container")
 
 
 def main():

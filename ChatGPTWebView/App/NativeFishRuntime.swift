@@ -18,8 +18,7 @@ enum NativeFishRuntime {
         "hostinfo", "vm_stat", "lsmp", "sc_usage", "chown"
     ]
     static func location() throws -> URL {
-        try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                    appropriateFor: nil, create: true)
+        try ContextPortStorage.applicationSupportDirectory()
             .appendingPathComponent("NativeFish-3.5.1-b6-v2", isDirectory: true)
     }
     private static func sha(_ data: Data) -> String {

@@ -210,7 +210,7 @@ final class DeveloperLiveInterceptorMemoryArchiveBuilder {
         generatedAt: Date,
         fingerprint: String
     ) throws -> URL {
-        let exportRoot = fileManager.temporaryDirectory
+        let exportRoot = ContextPortStorage.temporaryURL(fileManager: fileManager)
             .appendingPathComponent("ContextPortLiveInterceptorExports", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try fileManager.createDirectory(at: exportRoot, withIntermediateDirectories: true)

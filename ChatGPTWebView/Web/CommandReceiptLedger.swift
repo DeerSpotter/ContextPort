@@ -25,8 +25,7 @@ struct CommandReceiptLedger {
     let url: URL
 
     static func deviceLedger() throws -> Self {
-        let directory = try FileManager.default.url(for: .applicationSupportDirectory,
-            in: .userDomainMask, appropriateFor: nil, create: true)
+        let directory = try ContextPortStorage.applicationSupportDirectory()
         return Self(url: directory.appendingPathComponent("CommandReceipts-v1.json"))
     }
 

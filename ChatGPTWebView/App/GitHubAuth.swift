@@ -478,7 +478,7 @@ enum GitHubActionsClient {
             throw NativeFileError("Downloaded artifact is empty or exceeds the 512 MiB limit.")
         }
         let safeName = "ContextPort-Build-\(run.id).zip"
-        let destination = FileManager.default.temporaryDirectory.appendingPathComponent(safeName)
+        let destination = ContextPortStorage.temporaryURL().appendingPathComponent(safeName)
         try? FileManager.default.removeItem(at: destination)
         try FileManager.default.moveItem(at: temporaryURL, to: destination)
         return destination

@@ -84,7 +84,7 @@ static NSDictionary<NSString *, id> *CPStartLocalPTY(NSString *root, NSString *h
 
     NSString *path = fish ? [NSString stringWithFormat:@"PATH=%@/bin:%@/usr/bin:%@/usr/sbin:/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin", root, root, root] : @"PATH=/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:/usr/bin:/bin:/usr/sbin:/sbin";
     NSString *homeEnv = [@"HOME=" stringByAppendingString:home];
-    NSString *tmpEnv = [@"TMPDIR=" stringByAppendingString:NSTemporaryDirectory()];
+    NSString *tmpEnv = [@"TMPDIR=" stringByAppendingString:CPContextPortTemporaryPath()];
     NSString *termInfo = [@"TERMINFO=" stringByAppendingString:[root stringByAppendingPathComponent:@"share/terminfo"]];
     NSString *shellEnv = [@"SHELL=" stringByAppendingString:shell];
     NSString *statusString = [NSString stringWithFormat:@"%d", statusFD];

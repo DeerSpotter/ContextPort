@@ -2,6 +2,10 @@
 #import <WebKit/WebKit.h>
 NS_ASSUME_NONNULL_BEGIN
 NSDictionary<NSString *, NSString *> *CPInvoke(NSString *source, NSString *mode, NSString *value, NSString *grants);
+NSString *CPContextPortApplicationSupportPath(void);
+NSString *CPContextPortDocumentsPath(void);
+NSString *CPContextPortCachesPath(void);
+NSString *CPContextPortTemporaryPath(void);
 NS_ASSUME_NONNULL_END
 
 // Returns a POSIX error code. Output is written only to the caller's descriptor.

@@ -822,7 +822,7 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
             name = "Download" + name
         }
 
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let folder = ContextPortStorage.temporaryURL().appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let destination = folder.appendingPathComponent(name, isDirectory: false)
@@ -841,8 +841,7 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
         defer { try? files.removeItem(at: temporaryFile.deletingLastPathComponent()) }
 
         do {
-            let documents = try files.url(for: .documentDirectory, in: .userDomainMask,
-                                          appropriateFor: nil, create: true)
+            let documents = try ContextPortStorage.documentsDirectory(fileManager: files)
             let folder = documents.appendingPathComponent("Downloads", isDirectory: true)
             try files.createDirectory(at: folder, withIntermediateDirectories: true)
             let savedFile = try moveDownload(temporaryFile, to: folder)

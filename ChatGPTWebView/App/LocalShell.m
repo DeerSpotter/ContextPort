@@ -126,8 +126,8 @@ static NSDictionary<NSString *, id> *CPRunShell(NSString *command, NSString *dir
     NSString *search = fish ? [NSString stringWithFormat:@"%@/bin:%@/usr/bin:%@/usr/sbin:%@",runtime,runtime,runtime,base] : base;
     NSString *pathEnv = [@"PATH=" stringByAppendingString:search];
     NSString *cwdEnv = [@"CP_WORKDIR=" stringByAppendingString:directory];
-    NSString *homeEnv = [@"HOME=" stringByAppendingString:NSHomeDirectory()];
-    NSString *tmpEnv = [@"TMPDIR=" stringByAppendingString:NSTemporaryDirectory()];
+    NSString *homeEnv = [@"HOME=" stringByAppendingString:CPContextPortDocumentsPath()];
+    NSString *tmpEnv = [@"TMPDIR=" stringByAppendingString:CPContextPortTemporaryPath()];
     char *env[] = {(char *)pathEnv.UTF8String, (char *)cwdEnv.UTF8String, (char *)homeEnv.UTF8String,
                    (char *)tmpEnv.UTF8String, "LANG=C.UTF-8", "TERM=dumb", NULL};
     NSArray<NSString *> *targetArguments;

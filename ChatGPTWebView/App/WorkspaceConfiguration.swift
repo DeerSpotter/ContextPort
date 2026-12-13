@@ -101,8 +101,7 @@ struct WorkspaceConfigurationStore: Codable, Equatable {
     private(set) var revision = 0
 
     static func location() throws -> URL {
-        try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-            appropriateFor: nil, create: true).appendingPathComponent("WorkspaceConfiguration-v1.json")
+        try ContextPortStorage.applicationSupportDirectory().appendingPathComponent("WorkspaceConfiguration-v1.json")
     }
 
     static func load(from url: URL) throws -> Self {
