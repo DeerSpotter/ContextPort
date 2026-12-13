@@ -83,61 +83,9 @@ struct NativeProcessExplorerView: View {
 
     var body: some View {
         List {
-            Section("Live process snapshot") {
-                Button("Refresh processes") { Task { await refresh() } }.disabled(busy)
-                Toggle("Live resource sampling", isOn: $live)
-                Stepper("Refresh every \(interval)s", value: $interval, in: 2...10)
-                Picker("Sort by", selection: $sort) {
-                    ForEach(Sort.allCases) { Text($0.rawValue).tag($0) }
-                }
-                Toggle("Descending order", isOn: $descending)
-                NavigationLink("Service inventory") { NativeServiceInventoryView() }
-                NavigationLink("Installed IPA capabilities") { InstalledCapabilityView() }
-                NavigationLink("ContextPort dependencies & services") {
-                    NativeProcessDependenciesView(pid: Int(ProcessInfo.processInfo.processIdentifier), name: "ContextPort",
-                        parent: report?.entries.first { $0.pid == Int(ProcessInfo.processInfo.processIdentifier) }?.parent_pid,
-                        children: (report?.entries ?? []).filter { $0.parent_pid == Int(ProcessInfo.processInfo.processIdentifier) }.map { "\($0.name) · PID \($0.pid)" })
-                }
-                if busy { ProgressView() }
-                if !failure.isEmpty { Text(verbatim: failure).foregroundColor(.red).textSelection(.enabled) }
-                if let report {
-                    Text("\(report.visible_count) visible processes · UID \(report.effective_uid)")
-                    Text(report.coverage).font(.caption)
-                    Text(coverage).font(.caption)
-                    if let rss = report.self_peak_rss_bytes {
-                        Text("ContextPort peak memory: " + ByteCountFormatter.string(fromByteCount: rss, countStyle: .memory))
-                    }
-                    if let cpu = report.self_cpu_seconds { Text("ContextPort cumulative CPU seconds: " + String(format: "%.2f", cpu)) }
-                    Text("CPU uses two samples of the same process identity. Missing metrics are not zero. Process appearance and disappearance are changes in visibility, not guaranteed launch or termination events.").font(.caption)
-                }
-            }
+            snapshotSection
             if let report {
-                Section("Processes") {
-                    ForEach(entries) { item in
-                        NavigationLink {
-                            NativeProcessDependenciesView(pid: item.pid, name: item.name, parent: item.parent_pid,
-                                children: report.entries.filter { $0.parent_pid == item.pid }.map { "\($0.name) · PID \($0.pid)" })
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(verbatim: item.name).font(.headline)
-                                Text("PID \(item.pid) · parent \(item.parent_pid) · UID \(item.uid) · state \(item.state_code)").font(.caption)
-                                if let m = metrics[item.pid] {
-                                    Text("CPU " + (m.cpuPercent.map { String(format: "%.1f%%", $0) } ?? "—") +
-                                         " · RSS " + ProcessResourceReader.bytes(m.resident) +
-                                         " · Threads " + (m.threads.map { String($0) } ?? "—"))
-                                        .font(.caption.monospacedDigit())
-                                    if let failure = m.failure { Text(verbatim: failure).font(.caption2).foregroundStyle(.secondary) }
-                                } else { Text("Resource sample unavailable").font(.caption2) }
-                                if started.contains(item.pid) { Text("Newly visible").font(.caption2).foregroundStyle(.green) }
-                            }
-                        }
-                    }
-                }
-                if !disappeared.isEmpty {
-                    Section("No longer visible since previous refresh") {
-                        ForEach(disappeared) { item in Text("\(item.name) · PID \(item.pid)").foregroundStyle(.secondary) }
-                    }
-                }
+                processSections(report: report)
             }
         }
         .navigationTitle("Process Explorer")
@@ -153,6 +101,128 @@ struct NativeProcessExplorerView: View {
                 await refresh()
             }
         }
+    }
+
+    @ViewBuilder
+    private var snapshotSection: some View {
+        Section("Live process snapshot") {
+            Button("Refresh processes") { Task { await refresh() } }.disabled(busy)
+            Toggle("Live resource sampling", isOn: $live)
+            Stepper("Refresh every \(interval)s", value: $interval, in: 2...10)
+            Picker("Sort by", selection: $sort) {
+                ForEach(Sort.allCases) { Text($0.rawValue).tag($0) }
+            }
+            Toggle("Descending order", isOn: $descending)
+            NavigationLink("Service inventory") { NativeServiceInventoryView() }
+            NavigationLink("Installed IPA capabilities") { InstalledCapabilityView() }
+            contextPortDependenciesLink
+            if busy { ProgressView() }
+            if !failure.isEmpty { Text(verbatim: failure).foregroundColor(.red).textSelection(.enabled) }
+            if let report { snapshotSummary(report) }
+        }
+    }
+
+    @ViewBuilder
+    private func snapshotSummary(_ report: NativeProcessExplorer.Report) -> some View {
+        Text("\(report.visible_count) visible processes · UID \(report.effective_uid)")
+        Text(report.coverage).font(.caption)
+        Text(coverage).font(.caption)
+        if let rss = report.self_peak_rss_bytes {
+            Text("ContextPort peak memory: " + ByteCountFormatter.string(fromByteCount: rss, countStyle: .memory))
+        }
+        if let cpu = report.self_cpu_seconds {
+            Text("ContextPort cumulative CPU seconds: " + String(format: "%.2f", cpu))
+        }
+        Text("CPU uses two samples of the same process identity. Missing metrics are not zero. Process appearance and disappearance are changes in visibility, not guaranteed launch or termination events.")
+            .font(.caption)
+    }
+
+    private var processID: Int {
+        Int(ProcessInfo.processInfo.processIdentifier)
+    }
+
+    private var processParentPID: Int? {
+        report?.entries.first(where: { $0.pid == processID })?.parent_pid
+    }
+
+    private var processChildren: [String] {
+        childLabels(for: processID, entries: report?.entries ?? [])
+    }
+
+    private var contextPortDependenciesLink: some View {
+        NavigationLink("ContextPort dependencies & services") {
+            NativeProcessDependenciesView(
+                pid: processID,
+                name: "ContextPort",
+                parent: processParentPID,
+                children: processChildren
+            )
+        }
+    }
+
+    private func childLabels(for pid: Int, entries: [NativeProcessExplorer.Entry]) -> [String] {
+        entries.compactMap { entry in
+            guard entry.parent_pid == pid else { return nil }
+            return "\(entry.name) · PID \(entry.pid)"
+        }
+    }
+
+    @ViewBuilder
+    private func processSections(report: NativeProcessExplorer.Report) -> some View {
+        Section("Processes") {
+            ForEach(entries) { item in
+                processRow(item, report: report)
+            }
+        }
+        if !disappeared.isEmpty {
+            Section("No longer visible since previous refresh") {
+                ForEach(disappeared) { item in
+                    Text("\(item.name) · PID \(item.pid)").foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func processRow(_ item: NativeProcessExplorer.Entry,
+                            report: NativeProcessExplorer.Report) -> some View {
+        NavigationLink {
+            NativeProcessDependenciesView(
+                pid: item.pid,
+                name: item.name,
+                parent: item.parent_pid,
+                children: childLabels(for: item.pid, entries: report.entries)
+            )
+        } label: {
+            processRowContent(item)
+        }
+    }
+
+    @ViewBuilder
+    private func processRowContent(_ item: NativeProcessExplorer.Entry) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: item.name).font(.headline)
+            Text("PID \(item.pid) · parent \(item.parent_pid) · UID \(item.uid) · state \(item.state_code)")
+                .font(.caption)
+            if let metric = metrics[item.pid] {
+                resourceSummary(metric)
+                if let failure = metric.failure {
+                    Text(verbatim: failure).font(.caption2).foregroundStyle(.secondary)
+                }
+            } else {
+                Text("Resource sample unavailable").font(.caption2)
+            }
+            if started.contains(item.pid) {
+                Text("Newly visible").font(.caption2).foregroundStyle(.green)
+            }
+        }
+    }
+
+    private func resourceSummary(_ metric: ProcessResourceReader.Metric) -> some View {
+        let cpu = metric.cpuPercent.map { String(format: "%.1f%%", $0) } ?? "—"
+        let rss = ProcessResourceReader.bytes(metric.resident)
+        let threads = metric.threads.map { String($0) } ?? "—"
+        return Text("CPU \(cpu) · RSS \(rss) · Threads \(threads)")
+            .font(.caption.monospacedDigit())
     }
 
     private func refresh() async {
