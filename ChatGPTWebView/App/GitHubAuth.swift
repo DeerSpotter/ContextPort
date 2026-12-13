@@ -10,7 +10,7 @@ struct GitHubDevicePrompt: Equatable {
     let expiresAt: Date
 }
 
-private struct GitHubStoredCredential: Codable {
+fileprivate struct GitHubStoredCredential: Codable {
     let clientID: String
     let login: String
     let accessToken: String
@@ -27,7 +27,7 @@ private enum GitHubAppDeviceFlow {
 
     static func start(clientID: String) async throws -> GitHubDevicePrompt {
         try validate(clientID: clientID)
-        let response = try await postTokenEndpoint([
+        let response = try await postTokenEndpoint(deviceCodeURL, values: [
             "client_id": clientID,
             "scope": "offline_access"
         ])
@@ -61,7 +61,7 @@ private enum GitHubAppDeviceFlow {
             try await Task.sleep(nanoseconds: UInt64(interval) * 1_000_000_000)
             try Task.checkCancellation()
             guard Date() < prompt.expiresAt else { break }
-            let response = try await postTokenEndpoint([
+            let response = try await postTokenEndpoint(accessTokenURL, values: [
                 "client_id": clientID,
                 "device_code": prompt.deviceCode,
                 "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
@@ -94,7 +94,7 @@ private enum GitHubAppDeviceFlow {
               previous.refreshTokenExpiresAt.map({ $0 > Date() }) ?? true else {
             throw NativeFileError("GitHub sign-in expired. Sign in again.")
         }
-        let response = try await postTokenEndpoint([
+        let response = try await postTokenEndpoint(accessTokenURL, values: [
             "client_id": previous.clientID,
             "grant_type": "refresh_token",
             "refresh_token": refresh
@@ -102,10 +102,14 @@ private enum GitHubAppDeviceFlow {
         if response["error"] != nil {
             throw NativeFileError("GitHub token refresh failed. Sign in again.")
         }
-        return try await makeCredential(response, clientID: previous.clientID)
+        return try await makeCredential(response, clientID: previous.clientID, preserving: previous)
     }
 
-    private static func makeCredential(_ response: [String: Any], clientID: String) async throws -> GitHubStoredCredential {
+    private static func makeCredential(
+        _ response: [String: Any],
+        clientID: String,
+        preserving previous: GitHubStoredCredential? = nil
+    ) async throws -> GitHubStoredCredential {
         guard let accessToken = response["access_token"] as? String,
               !accessToken.isEmpty, accessToken.utf8.count <= 8192,
               accessToken.unicodeScalars.allSatisfy({ $0.value >= 33 && $0.value <= 126 }),
@@ -115,9 +119,11 @@ private enum GitHubAppDeviceFlow {
         let login = try await authenticatedLogin(accessToken)
         let now = Date()
         let accessExpiry = expiry(response["expires_in"], from: now)
-        let refreshExpiry = expiry(response["refresh_token_expires_in"], from: now)
-        let refresh = response["refresh_token"] as? String
-        guard (refresh?.utf8.count ?? 0) <= 8192 else {
+        let refreshExpiry = expiry(response["refresh_token_expires_in"], from: now) ?? previous?.refreshTokenExpiresAt
+        let returnedRefresh = response["refresh_token"] as? String
+        let refresh = returnedRefresh?.isEmpty == false ? returnedRefresh : previous?.refreshToken
+        guard (refresh?.utf8.count ?? 0) <= 8192,
+              refresh?.unicodeScalars.allSatisfy({ $0.value >= 33 && $0.value <= 126 }) ?? true else {
             throw NativeFileError("GitHub refresh token exceeds its storage limit.")
         }
         return GitHubStoredCredential(
@@ -150,11 +156,8 @@ private enum GitHubAppDeviceFlow {
         return login
     }
 
-    private static func postTokenEndpoint(_ values: [String: String]) async throws -> [String: Any] {
-        var request = URLRequest(url: accessTokenURL, timeoutInterval: 20)
-        if values["device_code"] == nil {
-            request.url = values["scope"] == nil ? accessTokenURL : deviceCodeURL
-        }
+    private static func postTokenEndpoint(_ endpoint: URL, values: [String: String]) async throws -> [String: Any] {
+        var request = URLRequest(url: endpoint, timeoutInterval: 20)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -223,7 +226,7 @@ final class GitHubAuthStore: ObservableObject {
         credential?.clientID == clientID.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    func save(_ value: GitHubStoredCredential) throws {
+    fileprivate func save(_ value: GitHubStoredCredential) throws {
         let data = try JSONEncoder().encode(value)
         guard data.count <= 32768 else { throw NativeFileError("GitHub credential record exceeds its storage limit.") }
         var status = SecItemUpdate(key as CFDictionary, [kSecValueData as String: data] as CFDictionary)
@@ -320,7 +323,7 @@ struct GitHubAccountSection: View {
                 Text("Enter this code on GitHub:").font(.caption)
                 Text(prompt.userCode).font(.largeTitle.monospaced()).textSelection(.enabled)
                 Link("Open GitHub to enter the code", destination: prompt.verificationURL)
-                Text("Return here after approving. This code expires in 15 minutes.").font(.caption)
+                Text("The code expires " + prompt.expiresAt.formatted(date: .omitted, time: .shortened) + ". Return here after approving.").font(.caption)
                 Button("Cancel sign-in", role: .cancel) { cancelSignIn() }
             } else {
                 Button(authorizing ? "Waiting for GitHub approval…" : "Sign in with GitHub") {
@@ -446,7 +449,7 @@ enum GitHubActionsClient {
         let archiveURL = URL(string: "https://api.github.com/repos/\(repository)/actions/artifacts/\(artifact.id)/zip")!
         var archiveRequest = apiRequest(url: archiveURL, token: token)
         archiveRequest.httpMethod = "GET"
-        let (_, archiveResponse) = try await perform(archiveRequest, limit: 64 * 1024, allowRedirect: true)
+        let (_, archiveResponse) = try await perform(archiveRequest, limit: 64 * 1024)
         guard let archiveHTTP = archiveResponse as? HTTPURLResponse,
               archiveHTTP.statusCode == 302,
               let location = archiveHTTP.value(forHTTPHeaderField: "Location"),
@@ -489,15 +492,14 @@ enum GitHubActionsClient {
         return request
     }
 
-    private static func perform(_ request: URLRequest, limit: Int, allowRedirect: Bool = false) async throws -> (Data, URLResponse) {
+    private static func perform(_ request: URLRequest, limit: Int) async throws -> (Data, URLResponse) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = request.timeoutInterval
         configuration.timeoutIntervalForResource = 120
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
-        let delegate: URLSessionTaskDelegate? = allowRedirect ? nil : EndpointNoRedirect()
-        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        let session = URLSession(configuration: configuration, delegate: EndpointNoRedirect(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         let (data, response) = try await session.data(for: request)
         guard data.count <= limit else { throw NativeFileError("GitHub API response exceeds its size limit.") }
