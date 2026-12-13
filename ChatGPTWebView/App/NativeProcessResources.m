@@ -6,6 +6,8 @@
 #import <sys/sysctl.h>
 #import <sys/proc.h>
 #import <netdb.h>
+#import <arpa/inet.h>
+#import <sys/un.h>
 #import <fcntl.h>
 #import <dlfcn.h>
 #import <unistd.h>
@@ -79,6 +81,34 @@ static NSString *CPSocketAddress(int fd, BOOL peer) {
                     NI_NUMERICHOST | NI_NUMERICSERV) != 0) return nil;
     return [NSString stringWithFormat:@"%s:%s",host,service];
 }
+#if CP_HAS_PROC_INFO
+static void CPDescribeSocket(struct socket_info *sock, NSMutableDictionary *row) {
+    row[@"family"] = @(sock->soi_family);
+    row[@"protocol"] = @(sock->soi_protocol);
+    row[@"socket_type"] = @(sock->soi_type);
+    row[@"socket_kind"] = @(sock->soi_kind);
+    const struct in_sockinfo *ip = NULL;
+    if (sock->soi_kind == SOCKINFO_TCP) {
+        ip = &sock->soi_proto.pri_tcp.tcpsi_ini;
+        row[@"tcp_state"] = @(sock->soi_proto.pri_tcp.tcpsi_state);
+    } else if (sock->soi_kind == SOCKINFO_IN) {
+        ip = &sock->soi_proto.pri_in;
+    }
+    if (ip) {
+        char local[INET6_ADDRSTRLEN], peer[INET6_ADDRSTRLEN];
+        int family = (ip->insi_vflag & INI_IPV6) && !(ip->insi_vflag & INI_IPV4) ? AF_INET6 : AF_INET;
+        const void *l = family == AF_INET6 ? (const void *)&ip->insi_laddr.ina_6 : (const void *)&ip->insi_laddr.ina_46.i46a_addr4;
+        const void *p = family == AF_INET6 ? (const void *)&ip->insi_faddr.ina_6 : (const void *)&ip->insi_faddr.ina_46.i46a_addr4;
+        if (inet_ntop(family,l,local,sizeof(local))) row[@"local"] = [NSString stringWithFormat:@"%s:%u",local,ntohs((uint16_t)ip->insi_lport)];
+        if (inet_ntop(family,p,peer,sizeof(peer))) row[@"peer"] = [NSString stringWithFormat:@"%s:%u",peer,ntohs((uint16_t)ip->insi_fport)];
+    } else if (sock->soi_kind == SOCKINFO_UN) {
+        row[@"local"] = CPText(sock->soi_proto.pri_un.unsi_addr.ua_sun.sun_path,sizeof(sock->soi_proto.pri_un.unsi_addr.ua_sun.sun_path));
+        row[@"peer"] = CPText(sock->soi_proto.pri_un.unsi_caddr.ua_sun.sun_path,sizeof(sock->soi_proto.pri_un.unsi_caddr.ua_sun.sun_path));
+    } else if (sock->soi_kind == SOCKINFO_KERN_CTL) {
+        row[@"kernel_control"] = CPText(sock->soi_proto.pri_kern_ctl.kcsi_name,sizeof(sock->soi_proto.pri_kern_ctl.kcsi_name));
+    }
+}
+#endif
 static NSDictionary *CPSelfPorts(void) {
     mach_port_name_array_t names = NULL;
     mach_port_type_array_t types = NULL;
@@ -121,6 +151,7 @@ NSDictionary<NSString *, id> *CPProcessResources(int pid, BOOL details) {
                 @"start_token": [NSString stringWithFormat:@"%llu",(unsigned long long)r.start]};
         } else out[@"usage_error"] = CPDiagnosticError(@"proc_pid_rusage",errno ?: EIO);
     } else out[@"usage_error"] = @"proc_pid_rusage symbol unavailable";
+    if (details && pid == getpid()) out[@"ports"] = CPSelfPorts();
     if (!info) { out[@"task_error"] = @"proc_pidinfo symbol unavailable"; return out; }
     CPTaskInfo t = {0};
     errno = 0;
@@ -192,10 +223,7 @@ NSDictionary<NSString *, id> *CPProcessResources(int pid, BOOL details) {
                     errno = 0;
                     int n = fdinfo(pid,fd,PROC_PIDFDSOCKETINFO,&sock,sizeof(sock));
                     if (n == sizeof(sock)) {
-                        row[@"family"] = @(sock.psi.soi_family);
-                        row[@"protocol"] = @(sock.psi.soi_protocol);
-                        row[@"socket_type"] = @(sock.psi.soi_type);
-                        row[@"socket_kind"] = @(sock.psi.soi_kind);
+                        CPDescribeSocket(&sock.psi,row);
                     } else row[@"error"] = CPDiagnosticError(@"PROC_PIDFDSOCKETINFO",errno ?: EIO);
                 } else if (fds[i].type == 1 || fds[i].type == 2) row[@"error"] = @"proc_pidfdinfo unavailable";
 #else
@@ -207,7 +235,6 @@ NSDictionary<NSString *, id> *CPProcessResources(int pid, BOOL details) {
         out[@"descriptors"] = entries;
         out[@"descriptors_truncated"] = @(size == sizeof(fds) || entries.count < size / sizeof(CPFD));
     } else out[@"descriptors_error"] = CPDiagnosticError(@"PROC_PIDLISTFDS",errno ?: EIO);
-    if (pid == getpid()) out[@"ports"] = CPSelfPorts();
-    else out[@"ports"] = @{@"error": @"Foreign Mach namespace not accessible through the current read-only metadata interface."};
+    if (pid != getpid()) out[@"ports"] = @{@"error": @"For foreign Mach rights, use the explicit runtime metadata inspection button."};
     return out;
 }
