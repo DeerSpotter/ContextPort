@@ -117,6 +117,7 @@ private enum LocalConsoleReader {
 @MainActor
 struct LocalDiagnosticConsoleView: View {
     var initialImport: URL? = nil
+    var initialPID: Int? = nil
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var appModel: AppModel
     @ObservedObject private var remoteCapture = DiagnosticCapture.shared
@@ -224,7 +225,13 @@ struct LocalDiagnosticConsoleView: View {
             }
         }
         .navigationTitle("Diagnostic Console")
-        .onAppear { visible = true }
+        .onAppear {
+            visible = true
+            if let initialPID, streamToken == nil {
+                localOptions.scope = .pid
+                pidText = String(initialPID)
+            }
+        }
         .task(id: initialImport) {
             if let initialImport, !initialImportConsumed {
                 initialImportConsumed = true
