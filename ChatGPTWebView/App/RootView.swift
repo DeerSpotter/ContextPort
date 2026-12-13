@@ -137,8 +137,8 @@ struct RootView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.bottom, 34)
-            .allowsHitTesting(!isShowingSettings && !isShowingWorkspace)
-            .accessibilityHidden(isShowingSettings || isShowingWorkspace)
+            .allowsHitTesting(!isShowingSettings && !isShowingWorkspace && !isShowingCustomAPISettings)
+            .accessibilityHidden(isShowingSettings || isShowingWorkspace || isShowingCustomAPISettings)
 
             if isShowingProfiles {
                 Color.black.opacity(0.001)
