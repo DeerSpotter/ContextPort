@@ -1,10 +1,15 @@
 import SwiftUI
 
+@MainActor
 struct ContextPortToolsView: View {
     @EnvironmentObject private var appModel: AppModel
     @AppStorage("ContextPortToolLinks") private var savedLinks = Data()
     @AppStorage("ContextPortBuildBranch") private var branch = "feature/ios-mcp-file-access"
+    @AppStorage("ContextPortGitHubAppClientID") private var githubClientID = ""
+    @ObservedObject private var githubAuth = GitHubAuthStore.shared
     @State private var credential = ""
+    @State private var downloadedArchive: URL?
+    @State private var downloadingArchive = false
     @State private var status = ""
     @State private var requesting = false
     @State private var confirming = false
@@ -19,6 +24,11 @@ struct ContextPortToolsView: View {
 
     private var shortcuts: [Shortcut] {
         (try? JSONDecoder().decode([Shortcut].self, from: savedLinks)) ?? []
+    }
+
+    private var hasActionsCredential: Bool {
+        githubAuth.isConnected(using: githubClientID) ||
+        !credential.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var toolURL: URL? {
@@ -36,24 +46,38 @@ struct ContextPortToolsView: View {
             Section("Device") {
                 NavigationLink("Device MCP and Console") { DeviceMCPView() }
             }
+            GitHubAccountSection()
             Section("ContextPort IPA") {
                 TextField("Git branch", text: $branch)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                    .disabled(requesting)
-                SecureField("GitHub token with Actions write access", text: $credential)
+                    .disabled(requesting || downloadingArchive)
+                Text("One-time GitHub token fallback. Sign in above to reuse secure Keychain credentials.")
+                    .font(.caption)
+                SecureField("Optional GitHub token fallback", text: $credential)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .disabled(requesting || downloadingArchive)
                 Button(requesting ? "Requesting build…" : "Start Release Build") {
                     confirming = true
                 }
-                .disabled(requesting || credential.isEmpty || branch.isEmpty)
-                .confirmationDialog("Build an unsigned IPA from " + branch + "?", isPresented: $confirming) {
+                .disabled(requesting || downloadingArchive || !hasActionsCredential || branch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .confirmationDialog("Start a ContextPort IPA build from " + branch + "?", isPresented: $confirming) {
                     Button("Start Build") { dispatchBuild() }
                 }
-                Link("View Builds", destination: URL(string: "https://github.com/DeerSpotter/ContextPort/actions/workflows/build-source-ios16-ipa.yml")!)
+                Button(downloadingArchive ? "Downloading build ZIP…" : "Download Latest Successful Build ZIP") {
+                    downloadLatestBuildArchive()
+                }
+                .disabled(requesting || downloadingArchive || !hasActionsCredential || branch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if downloadingArchive { ProgressView() }
+                if let downloadedArchive {
+                    ShareLink(item: downloadedArchive) {
+                        Label("Save or Share Build ZIP", systemImage: "square.and.arrow.up")
+                    }
+                }
+                Link("Open ContextPort Build Runs", destination: URL(string: "https://github.com/DeerSpotter/ContextPort/actions/workflows/build-source-ios16-ipa.yml")!)
                 if !status.isEmpty {
-                    Text(status)
+                    Text(status).textSelection(.enabled)
                     Button("Prepare Status for Chat") { appModel.toolDraft = status }
                         .disabled(appModel.toolDraft != nil)
                 }
@@ -94,34 +118,50 @@ struct ContextPortToolsView: View {
         }
     }
 
+    private func actionsToken(fallback: String) async throws -> String {
+        if githubAuth.isConnected(using: githubClientID) {
+            return try await githubAuth.accessToken(clientID: githubClientID)
+        }
+        guard !fallback.isEmpty else {
+            throw NativeFileError("Sign in with GitHub or enter a one-time Actions token.")
+        }
+        return fallback
+    }
+
     private func dispatchBuild() {
-        guard !requesting else { return }
+        guard !requesting && !downloadingArchive else { return }
         requesting = true
         status = ""
+        downloadedArchive = nil
         let ref = branch.trimmingCharacters(in: .whitespacesAndNewlines)
-        let token = credential.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = credential.trimmingCharacters(in: .whitespacesAndNewlines)
         credential = ""
         Task { @MainActor in
             defer { requesting = false }
             do {
-                let endpoint = URL(string: "https://api.github.com/repos/DeerSpotter/ContextPort/actions/workflows/build-source-ios16-ipa.yml/dispatches")!
-                var request = URLRequest(url: endpoint, timeoutInterval: 20)
-                request.httpMethod = "POST"
-                request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-                request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                request.httpBody = try JSONEncoder().encode(["ref": ref])
-                let session = URLSession(configuration: .ephemeral)
-                defer { session.finishTasksAndInvalidate() }
-                let (data, response) = try await session.data(for: request)
-                guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-                if (200..<300).contains(http.statusCode) {
-                    status = "GitHub accepted the ContextPort IPA build for " + ref + ". Open View Builds for progress."
-                } else {
-                    let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-                    let reason = payload?["message"] as? String ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
-                    status = "GitHub HTTP " + String(http.statusCode) + " — " + reason
-                }
+                let token = try await actionsToken(fallback: fallback)
+                try await GitHubActionsClient.dispatchBuild(ref: ref, token: token)
+                status = "GitHub accepted the ContextPort IPA build for " + ref + ". Open ContextPort Build Runs for progress."
+            } catch {
+                status = error.localizedDescription
+            }
+        }
+    }
+
+    private func downloadLatestBuildArchive() {
+        guard !requesting && !downloadingArchive else { return }
+        downloadingArchive = true
+        status = ""
+        downloadedArchive = nil
+        let ref = branch.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = credential.trimmingCharacters(in: .whitespacesAndNewlines)
+        credential = ""
+        Task { @MainActor in
+            defer { downloadingArchive = false }
+            do {
+                let token = try await actionsToken(fallback: fallback)
+                downloadedArchive = try await GitHubActionsClient.downloadLatestBuildArchive(ref: ref, token: token)
+                status = "Downloaded the latest successful build ZIP for " + ref + ". Tap Save or Share Build ZIP to save it to Files."
             } catch {
                 status = error.localizedDescription
             }
