@@ -40,6 +40,7 @@ struct NativeProcessExplorerView: View {
         List {
             Section("Live process snapshot") {
                 Button("Refresh processes") { Task { await refresh() } }.disabled(busy)
+                NavigationLink("Service inventory") { NativeServiceInventoryView() }
                 NavigationLink("ContextPort dependencies & services") {
                     NativeProcessDependenciesView(pid: Int(ProcessInfo.processInfo.processIdentifier), name: "ContextPort",
                         parent: report?.entries.first { $0.pid == Int(ProcessInfo.processInfo.processIdentifier) }?.parent_pid,
