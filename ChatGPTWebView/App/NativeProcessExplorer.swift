@@ -92,6 +92,7 @@ struct NativeProcessExplorerView: View {
                 }
                 Toggle("Descending order", isOn: $descending)
                 NavigationLink("Service inventory") { NativeServiceInventoryView() }
+                NavigationLink("Installed IPA capabilities") { InstalledCapabilityView() }
                 NavigationLink("ContextPort dependencies & services") {
                     NativeProcessDependenciesView(pid: Int(ProcessInfo.processInfo.processIdentifier), name: "ContextPort",
                         parent: report?.entries.first { $0.pid == Int(ProcessInfo.processInfo.processIdentifier) }?.parent_pid,
