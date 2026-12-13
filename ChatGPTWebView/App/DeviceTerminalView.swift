@@ -23,7 +23,7 @@ struct DeviceTerminalView: View {
                 Toggle("Enable local terminal", isOn: $enabled).disabled(busy)
                 Toggle("Allow chat-proposed shell commands", isOn: $chatProposals).disabled(busy)
                 Text("Chat proposals appear in the native approval popup. You approve the exact command and its output returning to that chat.").font(.caption)
-                Text("Commands run with ContextPort’s existing app permissions (UID \(geteuid())). Shell launch may be blocked by iOS. Python uses the bundled interpreter. All modes use ordinary app permissions. Commands can change files; only enter code you trust.").font(.caption)
+                Text("Shells run through ContextPort’s signed terminal helper as UID \(geteuid()); this does not silently become root. The helper reports whether it or the shell was denied. Python uses the bundled interpreter. Commands can change files; only use input you trust.").font(.caption)
                 Picker("Interpreter", selection: $mode) {
                     Text("Fish").tag("fish")
                     Text("sh").tag("sh")

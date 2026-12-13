@@ -9,7 +9,7 @@ test -x "$reader"
 codesign --verify "$reader"
 launcher="$app/helpers/ContextPortTerminal"
 xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -O2 -Wall -Wextra "$here/TerminalLauncher.c" -o "$launcher"
-codesign --force --sign - "$launcher"
+codesign --force --sign - --entitlements "$here/terminal.plist" "$launcher"
 test -x "$launcher"
 codesign --verify "$launcher"
 # Optional user-owned build input. CI without this input keeps local import.
@@ -45,10 +45,10 @@ case "$mode" in
     ;;
   *) echo "error: Unknown signing mode $mode" >&2; exit 1 ;;
 esac
-python3 - "$here" "$reader" "$app" "$mode" <<'PY'
+python3 - "$here" "$reader" "$app" "$launcher" "$mode" <<'PY'
 import pathlib, plistlib, subprocess, sys
-targets = [("reader", sys.argv[2])]
-if sys.argv[4] == "privileged":
+targets = [("reader", sys.argv[2]), ("terminal", sys.argv[4])]
+if sys.argv[5] == "privileged":
     app = pathlib.Path(sys.argv[3])
     executable = plistlib.loads((app / "Info.plist").read_bytes())["CFBundleExecutable"]
     targets.append(("app", str(app / executable)))

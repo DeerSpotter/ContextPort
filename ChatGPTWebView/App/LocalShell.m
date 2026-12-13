@@ -1,4 +1,5 @@
 #import "Embedded.h"
+#import "../../ios-mcp/native/TerminalLaunchProtocol.h"
 #import <spawn.h>
 #import <sys/wait.h>
 #import <sys/types.h>
@@ -26,7 +27,7 @@ static NSDictionary *CPShellError(NSString *stage, int code) {
         @"failure_stage": stage, @"errno": @(code), @"subprocess_started": @NO};
 }
 
-// No persona override, privileged helper or network endpoint. sudo is a distinct OS-authenticated path.
+// Commands use a separately signed terminal helper with the app user identity. No persona override. sudo remains a distinct OS-authenticated path.
 // mode: 0 = ordinary command; 1 = sudo validation only; 2 = already authenticated sudo command; 3 = invalidate sudo validation cache.
 static NSDictionary<NSString *, id> *CPRunShell(NSString *command, NSString *directory, NSString *interpreter, NSString *runtime, int mode, NSString *password) {
     BOOL fish = [interpreter isEqualToString:@"fish"];
@@ -70,12 +71,31 @@ static NSDictionary<NSString *, id> *CPRunShell(NSString *command, NSString *dir
         close(input[1]); input[1] = -1;
         if (writeError) { close(input[0]); close(out[0]); close(out[1]); return CPShellError(@"write sudo authentication input", writeError); }
     }
+    int occupied[] = {out[0], out[1], input[0], input[1]};
+    int launchStatus[2] = {-1, -1};
+    int statusFD = -1;
+    int pipeError = CPCreateTerminalLaunchPipe(launchStatus, &statusFD, occupied,
+                                                sizeof(occupied) / sizeof(occupied[0]));
+    if (pipeError) {
+        if (input[0] >= 0) close(input[0]);
+        close(out[0]); close(out[1]);
+        return CPShellError(@"create terminal launch-status pipe", pipeError);
+    }
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attr;
     int rc = posix_spawn_file_actions_init(&actions);
-    if (rc) { if (input[0] >= 0) close(input[0]); close(out[0]); close(out[1]); return CPShellError(@"spawn actions", rc); }
+    if (rc) {
+        if (input[0] >= 0) close(input[0]);
+        close(launchStatus[0]); close(launchStatus[1]); close(out[0]); close(out[1]);
+        return CPShellError(@"spawn actions", rc);
+    }
     rc = posix_spawnattr_init(&attr);
-    if (rc) { posix_spawn_file_actions_destroy(&actions); if (input[0] >= 0) close(input[0]); close(out[0]); close(out[1]); return CPShellError(@"spawn attributes", rc); }
+    if (rc) {
+        posix_spawn_file_actions_destroy(&actions);
+        if (input[0] >= 0) close(input[0]);
+        close(launchStatus[0]); close(launchStatus[1]); close(out[0]); close(out[1]);
+        return CPShellError(@"spawn attributes", rc);
+    }
     short flags = POSIX_SPAWN_SETPGROUP;
 #ifdef POSIX_SPAWN_CLOEXEC_DEFAULT
     flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
@@ -88,6 +108,9 @@ static NSDictionary<NSString *, id> *CPRunShell(NSString *command, NSString *dir
     if (!rc) rc = posix_spawn_file_actions_adddup2(&actions, out[1], STDERR_FILENO);
     if (!rc) rc = posix_spawn_file_actions_addclose(&actions, out[0]);
     if (!rc) rc = posix_spawn_file_actions_addclose(&actions, out[1]);
+    if (!rc) rc = posix_spawn_file_actions_addclose(&actions, launchStatus[0]);
+    if (!rc) rc = posix_spawn_file_actions_adddup2(&actions, launchStatus[1], statusFD);
+    if (!rc) rc = posix_spawn_file_actions_addclose(&actions, launchStatus[1]);
     // The directory is data, never shell source. Run the command in the
     // first process so a successful launch cannot trigger a second attempt.
     NSString *prefix = fish ? @"cd -- \"$CP_WORKDIR\"; or exit 125; set -e CP_WORKDIR\n"
@@ -107,41 +130,81 @@ static NSDictionary<NSString *, id> *CPRunShell(NSString *command, NSString *dir
     NSString *tmpEnv = [@"TMPDIR=" stringByAppendingString:NSTemporaryDirectory()];
     char *env[] = {(char *)pathEnv.UTF8String, (char *)cwdEnv.UTF8String, (char *)homeEnv.UTF8String,
                    (char *)tmpEnv.UTF8String, "LANG=C.UTF-8", "TERM=dumb", NULL};
+    NSArray<NSString *> *targetArguments;
+    if (mode == 1) targetArguments = @[@"-S", @"-v"];
+    else if (mode == 2) targetArguments = @[@"-n", @"-u", @"root", @"--", @"/var/jb/usr/bin/zsh", @"-f", @"-c", script, @"contextport", directory];
+    else if (mode == 3) targetArguments = @[@"-k"];
+    else targetArguments = @[@"-c", script];
+
+    NSString *launcher = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"helpers/ContextPortTerminal"];
+    NSMutableArray<NSString *> *spawnArguments = [NSMutableArray arrayWithObjects:
+        launcher, @"--exec-search", directory, [NSString stringWithFormat:@"%d", statusFD],
+        [NSString stringWithFormat:@"%lu", (unsigned long)paths.count], nil];
+    [spawnArguments addObjectsFromArray:paths];
+    [spawnArguments addObject:@"--"];
+    [spawnArguments addObject:paths.firstObject];
+    [spawnArguments addObjectsFromArray:targetArguments];
+    char **argv = calloc(spawnArguments.count + 1, sizeof(char *));
+    if (!argv) rc = ENOMEM;
+    for (NSUInteger i = 0; !rc && i < spawnArguments.count; ++i) {
+        const char *value = spawnArguments[i].UTF8String;
+        if (!value) rc = EILSEQ;
+        else argv[i] = (char *)value;
+    }
+
     pid_t pid = -1;
-    NSString *selected = nil;
+    NSString *spawnFailureStage = @"configure terminal helper spawn";
     NSMutableArray *failures = [NSMutableArray array];
     NSMutableArray *attempts = [NSMutableArray array];
     if (!rc) {
-        for (NSString *path in paths) {
-            char *shell = (char *)path.fileSystemRepresentation;
-            char *args[] = {shell, "-c", (char *)script.UTF8String, NULL};
-            char *validateArgs[] = {shell, "-S", "-v", NULL};
-            char *invalidateArgs[] = {shell, "-k", NULL};
-            char *sudoArgs[] = {shell, "-n", "-u", "root", "--", "/var/jb/usr/bin/zsh", "-f", "-c", (char *)script.UTF8String, "contextport", (char *)directory.UTF8String, NULL};
-            rc = posix_spawn(&pid, shell, &actions, &attr, mode == 1 ? validateArgs : mode == 2 ? sudoArgs : mode == 3 ? invalidateArgs : args, env);
-            [attempts addObject:@{@"executable":path, @"posix_spawn_result":@(rc),
-                @"message": rc ? [NSString stringWithUTF8String:strerror(rc)] : @"spawn accepted"}];
-            if (!rc) { selected = path; break; }
-            [failures addObject:[NSString stringWithFormat:@"posix_spawn %@: %s (errno %d)",path,strerror(rc),rc]];
-            if (rc != ENOENT && rc != EACCES && rc != EPERM && rc != ENOTDIR) break;
-        }
+        spawnFailureStage = @"posix_spawn helper";
+        rc = posix_spawn(&pid, launcher.fileSystemRepresentation, &actions, &attr, argv, env);
     }
+    [attempts addObject:@{@"launcher":launcher, @"target_candidates":paths,
+        @"posix_spawn_result":@(rc), @"message":rc ? [NSString stringWithUTF8String:strerror(rc)] : @"launcher spawned"}];
+    free(argv);
     posix_spawnattr_destroy(&attr);
     posix_spawn_file_actions_destroy(&actions);
     if (input[0] >= 0) close(input[0]);
     close(out[1]);
+    close(launchStatus[1]);
     if (rc) {
-        close(out[0]);
-        if (!failures.count) return CPShellError(@"Configure command spawn", rc);
-        return @{@"error":[failures componentsJoinedByString:@"; "], @"failure_stage":@"posix_spawn",
-            @"errno":@(rc), @"subprocess_started":@NO, @"launch_attempts":attempts,
-            @"parent_uid":@(getuid()), @"parent_euid":@(geteuid()),
-            @"interpreter":interpreter,
-            @"cause_status":@"OS returned this error; the specific policy or signature cause is not established"};
+        close(out[0]); close(launchStatus[0]);
+        NSString *message = [NSString stringWithFormat:@"%@ %@: %s (errno %d)",
+            spawnFailureStage, launcher, strerror(rc), rc];
+        [failures addObject:message];
+        return @{@"error":message, @"failure_stage":spawnFailureStage,
+            @"errno":@(rc), @"subprocess_started":@NO, @"launcher_started":@NO,
+            @"launch_errors":failures, @"launch_attempts":attempts,
+            @"parent_uid":@(getuid()), @"parent_euid":@(geteuid()), @"interpreter":interpreter,
+            @"cause_status":@"The OS denied or rejected the signed terminal helper launch."};
+    }
+
+    CPTerminalLaunchStatus launchResult = {0};
+    int launchError = CPReadTerminalLaunchStatus(launchStatus[0], &launchResult, 5000);
+    close(launchStatus[0]);
+    BOOL targetExecConfirmed = launchError == 0;
+    NSString *launchFailureStage = nil;
+    NSString *targetPath = nil;
+    if (launchResult.candidate_index >= 0 &&
+        (NSUInteger)launchResult.candidate_index < paths.count)
+        targetPath = paths[(NSUInteger)launchResult.candidate_index];
+    if (!targetExecConfirmed) {
+        launchFailureStage = launchError == ETIMEDOUT || launchError == EPROTO ?
+            @"exec confirmation" : (launchResult.stage > CP_TL_STAGE_NONE ?
+            [NSString stringWithUTF8String:CPTerminalLaunchStageName(launchResult.stage)] : @"exec confirmation");
+        int reportedError = launchResult.error > 0 ? launchResult.error : launchError;
+        launchError = reportedError;
+        [failures addObject:[NSString stringWithFormat:@"%@ %@: %s (errno %d)",
+            launchFailureStage, targetPath ?: launcher, strerror(launchError), launchError]];
+        if (launchError == ETIMEDOUT) {
+            if (kill(-pid, SIGKILL) != 0 && errno != ESRCH)
+                [failures addObject:[NSString stringWithFormat:@"kill terminal helper: %s (errno %d)", strerror(errno), errno]];
+        }
     }
 
     NSMutableData *captured = [NSMutableData data];
-    BOOL truncated = NO, timedOut = NO, exited = NO;
+    BOOL truncated = NO, timedOut = launchError == ETIMEDOUT, exited = NO;
     int status = 0, readError = 0, waitError = 0, terminationError = 0;
     const NSUInteger cap = 65536;
     NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 20;
@@ -192,10 +255,20 @@ static NSDictionary<NSString *, id> *CPRunShell(NSString *command, NSString *dir
     close(out[0]);
     NSString *output = [[NSString alloc] initWithData:captured encoding:NSUTF8StringEncoding];
     if (!output) output = [[NSString alloc] initWithData:captured encoding:NSISOLatin1StringEncoding] ?: @"";
-    NSMutableDictionary *report = [@{@"interpreter":interpreter, @"executable":selected, @"launch_errors":failures, @"launch_attempts":attempts, @"subprocess_started":@YES, @"parent_uid":@(getuid()), @"parent_euid":@(geteuid()), @"output":output, @"pid":@(pid), @"timed_out":@(timedOut), @"truncated":@(truncated)} mutableCopy];
+    NSMutableDictionary *report = [@{@"interpreter":interpreter, @"executable":targetExecConfirmed ? (targetPath ?: @"") : @"",
+        @"launcher":launcher, @"target_candidates":paths, @"launch_errors":failures, @"launch_attempts":attempts,
+        @"launcher_started":@YES, @"target_exec_confirmed":@(targetExecConfirmed),
+        @"subprocess_started":@(targetExecConfirmed), @"parent_uid":@(getuid()), @"parent_euid":@(geteuid()),
+        @"output":output, @"pid":@(pid), @"timed_out":@(timedOut), @"truncated":@(truncated)} mutableCopy];
     report[@"exit_confirmed"] = @(exited);
     if (exited && WIFEXITED(status)) report[@"exit_code"] = @(WEXITSTATUS(status));
     if (exited && WIFSIGNALED(status)) report[@"signal"] = @(WTERMSIG(status));
+    if (!targetExecConfirmed) {
+        report[@"failure_stage"] = launchFailureStage ?: @"exec confirmation";
+        report[@"errno"] = @(launchError);
+        report[@"error"] = [NSString stringWithFormat:@"Terminal target launch %@: %s (errno %d)",
+            targetPath ?: launcher, strerror(launchError), launchError];
+    }
     if (readError || waitError) report[@"error"] = [NSString stringWithFormat:@"Output/wait error: %s (errno %d)", strerror(readError ?: waitError), readError ?: waitError];
     if (terminationError) report[@"termination_error"] = [NSString stringWithFormat:@"Signal failed: %s (errno %d)", strerror(terminationError), terminationError];
     if (!exited && !waitError) { report[@"execution_uncertain"] = @YES; report[@"error"] = @"Process exit unconfirmed; do not retry automatically."; }
