@@ -75,9 +75,16 @@ struct NativeProcessResourcesView: View {
     @State private var failure = ""
     @State private var filter = ""
     @State private var visible = false
+    @State private var runtimeData = Data()
+    @State private var runtimeBusy = false
+    @State private var confirmRuntime = false
 
     private var report: [String: Any] {
         (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+    }
+
+    private var runtime: [String: Any] {
+        (try? JSONSerialization.jsonObject(with: runtimeData)) as? [String: Any] ?? [:]
     }
 
     var body: some View {
@@ -106,8 +113,19 @@ struct NativeProcessResourcesView: View {
                 recordsSection("Mach ports", records: ports["entries"] as? [[String: Any]], key: "name", error: ports["error"] as? String, truncated: ports["truncated"] as? Bool)
                 if let evidence = ports["evidence"] as? String { Text(evidence).font(.caption) }
             }
+            Section("OS-authorized runtime metadata") {
+                Button("Inspect loaded modules & Mach namespace") { confirmRuntime = true }.disabled(runtimeBusy)
+                if runtimeBusy { ProgressView() }
+                if let error = runtime["error"] as? String { Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled) }
+                Text("One selected process; local metadata only. If iOS denies the read-only inspection, the actual error is shown.").font(.caption)
+            }
+            if !runtimeData.isEmpty {
+                recordsSection("Runtime loaded modules", records: runtime["loaded_images"] as? [[String: Any]], key: "path", error: runtime["loaded_error"] as? String, truncated: runtime["loaded_truncated"] as? Bool)
+                recordsSection("Runtime Mach rights", records: runtime["ports"] as? [[String: Any]], key: "name", error: runtime["ports_error"] as? String, truncated: runtime["ports_truncated"] as? Bool)
+                Text("Mach names are process-local and cannot be matched numerically across tasks. Rights alone do not prove active communication.").font(.caption)
+            }
             Section("Coverage") {
-                Text("Only metadata allowed by iOS is read. Foreign port rights, socket endpoints and loaded modules may be unavailable. Per-process network byte counters and launchd service names are not supplied by this reader. No process termination, memory reads, packet capture or permission changes.")
+                Text("Only metadata allowed by iOS is read. Foreign port rights, socket endpoints and loaded modules may be unavailable. Per-process network byte counters and launchd service names are not supplied by this reader. No process termination, arbitrary memory inspection, packet capture or permission changes.")
                     .font(.caption)
             }
         }
@@ -122,7 +140,11 @@ struct NativeProcessResourcesView: View {
                 await refresh()
             }
         }
-        .onDisappear { visible = false; live = false; data = Data(); metric = nil }
+        .confirmationDialog("Inspect this process using OS read-only authorization?", isPresented: $confirmRuntime, titleVisibility: .visible) {
+            Button("Inspect selected PID") { Task { await inspectRuntime() } }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Returns loaded module names and Mach port rights only. No task control or raw kernel addresses. Results stay in this view.") }
+        .onDisappear { visible = false; live = false; data = Data(); runtimeData = Data(); metric = nil }
     }
 
     private func dictionarySection(_ title: String, values: [String: Any]?, error: String?) -> some View {
@@ -158,6 +180,19 @@ struct NativeProcessResourcesView: View {
     private func matches(_ value: String) -> Bool {
         filter.isEmpty || value.localizedCaseInsensitiveContains(filter)
     }
+    private func inspectRuntime() async {
+        guard !runtimeBusy, visible, scene == .active, let nativePID = Int32(exactly: pid) else { return }
+        runtimeBusy = true
+        runtimeData = Data()
+        defer { runtimeBusy = false }
+        do {
+            let result = try await Task.detached(priority: .utility) {
+                try JSONSerialization.data(withJSONObject: CPProcessRuntimeMetadata(nativePID), options: [.sortedKeys])
+            }.value
+            guard visible, scene == .active, !Task.isCancelled else { return }
+            runtimeData = result
+        } catch { failure = error.localizedDescription }
+    }
     private func refresh() async {
         guard !busy, visible, scene == .active else { return }
         busy = true; failure = ""
@@ -169,7 +204,7 @@ struct NativeProcessResourcesView: View {
                 if let error = raw["error"] as? String { throw NativeFileError(error) }
                 let next = ProcessResourceReader.Metric(raw: raw, previous: metric)
                 if let old = metric?.identity, let new = next.identity, old != new {
-                    data = Data(); metric = nil; live = false
+                    data = Data(); runtimeData = Data(); metric = nil; live = false
                     throw NativeFileError("PID was reused by another process. Return to the process list and select it again.")
                 }
                 metric = next
