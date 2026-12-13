@@ -32,6 +32,7 @@ final class DiagnosticCapture: ObservableObject {
     private var timer: Task<Void, Never>?
     private var health: Task<Void, Never>?
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    var diagnosticBackgroundLeaseActive: Bool { backgroundTask != .invalid }
     private var expiryTask: Task<Void, Never>?
     private var delivering = false
 
