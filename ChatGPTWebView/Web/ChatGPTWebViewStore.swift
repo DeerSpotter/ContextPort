@@ -613,6 +613,7 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
     private weak var mainWebView: WKWebView?
     private weak var observedCookieStore: WKHTTPCookieStore?
     private var authPopupWebViews: [ObjectIdentifier: WKWebView] = [:]
+    private var recentWebContentProcessRecoveries: [Date] = []
     private var grokAuthInProgress = false
     private var grokAuthLeftProvider = false
     private var grokAuthBridgeReloadRequested = false
@@ -691,6 +692,67 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
         }
 
         navigationDidFinishHandler?(webView)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        let isMainWebView = webView === mainWebView
+        DeveloperLiveInterceptorModel.native(
+            "webview",
+            "content_process_terminated",
+            detail: "provider=\(provider.id.rawValue); main=\(isMainWebView)"
+        )
+
+        guard isMainWebView,
+              !isAuthPopup(webView),
+              provider.id != .customAPI,
+              webView.url?.scheme?.lowercased() == "https" else {
+            return
+        }
+
+        let now = Date()
+        recentWebContentProcessRecoveries.removeAll {
+            now.timeIntervalSince($0) >= 60
+        }
+        guard recentWebContentProcessRecoveries.count < 2 else {
+            DeveloperLiveInterceptorModel.native(
+                "webview",
+                "content_process_recovery_suppressed",
+                detail: "provider=\(provider.id.rawValue); retry_limit=2; window_seconds=60"
+            )
+            return
+        }
+
+        recentWebContentProcessRecoveries.append(now)
+        DeveloperLiveInterceptorModel.native(
+            "webview",
+            "content_process_recovery_started",
+            detail: "provider=\(provider.id.rawValue); attempt=\(recentWebContentProcessRecoveries.count); window_seconds=60"
+        )
+        webView.reload()
+    }
+
+    func webView(_ webView: WKWebView,
+                 didFailProvisionalNavigation navigation: WKNavigation!,
+                 withError error: Error) {
+        recordNavigationFailure("provisional", webView: webView, error: error)
+    }
+
+    func webView(_ webView: WKWebView,
+                 didFail navigation: WKNavigation!,
+                 withError error: Error) {
+        recordNavigationFailure("committed", webView: webView, error: error)
+    }
+
+    private func recordNavigationFailure(_ stage: String, webView: WKWebView, error: Error) {
+        guard !isAuthPopup(webView) else { return }
+        let nativeError = error as NSError
+        guard nativeError.code != NSURLErrorCancelled else { return }
+
+        DeveloperLiveInterceptorModel.native(
+            "webview",
+            "navigation_failed",
+            detail: "phase=\(stage); provider=\(provider.id.rawValue); domain=\(nativeError.domain); code=\(nativeError.code)"
+        )
     }
 
     func webView(_ webView: WKWebView,
