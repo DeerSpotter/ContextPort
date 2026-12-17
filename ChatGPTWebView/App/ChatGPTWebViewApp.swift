@@ -16,9 +16,12 @@ struct ChatGPTWebViewApp: App {
         _updateChecker = StateObject(wrappedValue: AppUpdateChecker())
         _providerManager = StateObject(wrappedValue: AIProviderManager())
         _profileManager = StateObject(wrappedValue: ChatGPTProfileManager())
-        _profileSessionPool = StateObject(wrappedValue: ChatGPTProfileSessionPool())
+        let performanceSettings = ChatPerformanceSettings()
+        let sessionPool = ChatGPTProfileSessionPool()
+        sessionPool.updateChatPerformanceConfiguration(performanceSettings.configuration)
+        _profileSessionPool = StateObject(wrappedValue: sessionPool)
         _memoryLaunchSettings = StateObject(wrappedValue: MemoryLaunchSettings())
-        _chatPerformanceSettings = StateObject(wrappedValue: ChatPerformanceSettings())
+        _chatPerformanceSettings = StateObject(wrappedValue: performanceSettings)
     }
 
     var body: some Scene {

@@ -24,6 +24,7 @@ final class ChatGPTWebViewStore: ObservableObject {
     private let browserStateVault: ChatGPTProfileBrowserStateVault
     private let onDetectedDisplayName: (String, String) -> Void
     private var didPrepareInitialLoad = false
+    private var initialLoadTask: Task<Void, Never>?
     private var didDetectDisplayName = false
     private var explicitLogoutDetected = false
     private var typingPriorityActive = false
@@ -41,6 +42,7 @@ final class ChatGPTWebViewStore: ObservableObject {
     init(
         provider: AIProvider = AIProviderID.chatGPT.provider,
         initialURL: URL? = nil,
+        preferredCheckpointURL: URL? = nil,
         profile: ChatGPTProfile = ChatGPTProfile(
             id: ChatGPTProfile.primaryID,
             displayName: "Current User",
@@ -83,10 +85,17 @@ final class ChatGPTWebViewStore: ObservableObject {
                 allowedHostSuffixes: provider.authenticatedHostSuffixes
             )
             : nil
-        self.initialURL = restoredURL ?? initialURL ?? provider.startURL
+        self.initialURL = preferredCheckpointURL ?? restoredURL ?? initialURL ?? provider.startURL
 
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = profile.kind == .primary ? .default() : .nonPersistent()
+        // iOS 16's default persistent WebKit store follows the system-managed
+        // app container. Container-free packages have our own stable storage
+        // and must use the same isolated WebKit session strategy as saved
+        // profiles. The existing cookie/keychain and browser-state vaults
+        // continue to persist login state without depending on that container.
+        let usesSystemContainer = !CPContextPortIsContainerFree()
+        configuration.websiteDataStore = profile.kind == .primary && usesSystemContainer
+            ? .default() : .nonPersistent()
         configuration.allowsInlineMediaPlayback = true
         if provider.id == .chatGPT || provider.id == .claude || provider.id == .grok || provider.id == .deepSeek {
             // ChatGPT can dispatch links through window.open after an asynchronous UI action.
@@ -191,22 +200,18 @@ final class ChatGPTWebViewStore: ObservableObject {
             return
         }
         #endif
-        guard webView.url == nil, !webView.isLoading else {
-            return
-        }
-
-        guard !didPrepareInitialLoad else {
-            webView.load(URLRequest(url: startURL))
-            return
-        }
-
+        // UIViewRepresentable.updateUIView may run many times before the
+        // cookie store responds or a provisional navigation has a URL.
+        // Claim initial loading synchronously, before any await.
+        guard !didPrepareInitialLoad, webView.url == nil, !webView.isLoading else { return }
         didPrepareInitialLoad = true
 
         if profile.kind != .guest {
-            Task { @MainActor [weak self] in
+            initialLoadTask = Task { @MainActor [weak self] in
                 guard let self else { return }
+                defer { self.initialLoadTask = nil }
                 await self.restorePersistentProfileCookies()
-                guard self.webView.url == nil, !self.webView.isLoading else { return }
+                guard !Task.isCancelled, self.webView.url == nil, !self.webView.isLoading else { return }
                 self.webView.load(URLRequest(url: self.initialURL))
             }
         } else {
@@ -215,6 +220,7 @@ final class ChatGPTWebViewStore: ObservableObject {
     }
 
     func stopCurrentActivity() {
+        initialLoadTask?.cancel()
         webView.stopLoading()
     }
 
@@ -224,13 +230,20 @@ final class ChatGPTWebViewStore: ObservableObject {
         }
 
         if webView.url == nil {
-            loadIfNeeded()
+            guard initialLoadTask == nil else { return }
+            if didPrepareInitialLoad {
+                webView.load(URLRequest(url: initialURL))
+            } else {
+                loadIfNeeded()
+            }
         } else {
             webView.reload()
         }
     }
 
     func startNewChat() {
+        didPrepareInitialLoad = true
+        initialLoadTask?.cancel()
         if webView.isLoading {
             webView.stopLoading()
         }
@@ -426,6 +439,7 @@ final class ChatGPTWebViewStore: ObservableObject {
             .filter(isProviderCookie)
 
         for cookie in savedCookies where !existingCookieIDs.contains(cookieIdentity(cookie)) {
+            guard !Task.isCancelled else { return }
             await setCookie(cookie)
         }
     }
@@ -668,7 +682,24 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
         inspectClaudeSessionCookie(in: cookieStore)
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        recordNavigationPhase("started", webView: webView)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        recordNavigationPhase("committed", webView: webView)
+    }
+
+    private func recordNavigationPhase(_ phase: String, webView: WKWebView) {
+        guard webView === mainWebView, !isAuthPopup(webView) else { return }
+        DeveloperLiveInterceptorModel.native(
+            "webview", "navigation_\(phase)",
+            detail: "provider=\(provider.id.rawValue); persistent_store=\(webView.configuration.websiteDataStore.isPersistent); scheme=\(webView.url?.scheme ?? "pending")"
+        )
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        recordNavigationPhase("finished", webView: webView)
         if provider.id == .grok {
             updateGrokAuthState(for: webView.url)
 

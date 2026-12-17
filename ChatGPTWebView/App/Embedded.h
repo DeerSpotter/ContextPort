@@ -6,6 +6,7 @@ NSString *CPContextPortApplicationSupportPath(void);
 NSString *CPContextPortDocumentsPath(void);
 NSString *CPContextPortCachesPath(void);
 NSString *CPContextPortTemporaryPath(void);
+BOOL CPContextPortIsContainerFree(void);
 NS_ASSUME_NONNULL_END
 
 // Returns a POSIX error code. Output is written only to the caller's descriptor.

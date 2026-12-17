@@ -5,13 +5,9 @@ extension ChatGPTWebViewStore {
     func hardRefreshCurrentSession() async {
         let targetURL = webView.url ?? provider.startURL
 
-        await persistProfileSession()
-        webView.stopLoading()
-
-        if let blankURL = URL(string: "about:blank") {
-            webView.load(URLRequest(url: blankURL))
-            try? await Task.sleep(nanoseconds: 250_000_000)
-        }
+        // A hard refresh must work when page JavaScript is stalled. Do not
+        // await a DOM snapshot or navigate through an intermediate blank page.
+        stopCurrentActivity()
 
         let request = URLRequest(
             url: targetURL,
@@ -22,6 +18,7 @@ extension ChatGPTWebViewStore {
 
         var observedLoading = webView.isLoading
         for _ in 0..<120 {
+            guard !Task.isCancelled else { return }
             try? await Task.sleep(nanoseconds: 250_000_000)
             observedLoading = observedLoading || webView.isLoading
             if observedLoading && !webView.isLoading {

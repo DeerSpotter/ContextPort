@@ -130,6 +130,11 @@ final class DeveloperLiveInterceptorModel: ObservableObject {
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
         let settings = UserDefaults.standard
         Self.native("app", "capture_started", detail: "version=\(version); build=\(build); os=\(ProcessInfo.processInfo.operatingSystemVersionString); loaded_webviews=\(sessions.count); auto_start=\(ChatHealth.enabled); saved_chat_authorized=\(!(settings.string(forKey: ChatHealth.key) ?? "").isEmpty); folder_grant_present=\(!(settings.data(forKey: ContextPortFileGrant.key) ?? Data()).isEmpty); mcp_sample_verified=\(CompanionSession.shared.sampleVerified)")
+        for session in sessions {
+            Self.native("webview", "store_mode",
+                        detail: "persistent_store=\(session.webView.configuration.websiteDataStore.isPersistent); container_free=\(CPContextPortIsContainerFree())",
+                        sessionID: session.id)
+        }
         status = "Listening across \(sessions.count) loaded provider session\(sessions.count == 1 ? "" : "s")..."
 
         pollTask?.cancel()
