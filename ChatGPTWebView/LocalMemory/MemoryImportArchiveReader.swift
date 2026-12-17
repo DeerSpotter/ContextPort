@@ -87,7 +87,7 @@ final class MemoryImportArchiveReader {
     }
 
     func importArchive(at archiveURL: URL) throws -> MemoryImportResult {
-        let importRoot = fileManager.temporaryDirectory
+        let importRoot = ContextPortStorage.temporaryURL(fileManager: fileManager)
             .appendingPathComponent("ContextPortMemoryImports", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try fileManager.createDirectory(at: importRoot, withIntermediateDirectories: true)
@@ -252,8 +252,7 @@ private final class MemoryImportVaultWriter {
 
     init(fileManager: FileManager) {
         self.fileManager = fileManager
-        let support = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fileManager.temporaryDirectory
+        let support = ContextPortStorage.applicationSupportURL(fileManager: fileManager)
         let root = support.appendingPathComponent("LocalMemoryVault", isDirectory: true)
         self.pdfs = root.appendingPathComponent("PDFs", isDirectory: true)
         self.markdown = root.appendingPathComponent("Markdown", isDirectory: true)

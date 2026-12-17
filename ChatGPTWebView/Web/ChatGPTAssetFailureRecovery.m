@@ -9,37 +9,14 @@ static const void *CPAssetRecoveryRepairingKey = &CPAssetRecoveryRepairingKey;
 static const void *CPAssetRecoveryFailedURLsKey = &CPAssetRecoveryFailedURLsKey;
 
 @interface WKWebView (ContextPortAssetFailureRecovery)
-- (WKNavigation *)cp_assetRecovery_loadRequest:(NSURLRequest *)request;
-- (WKNavigation *)cp_assetRecovery_reload;
+- (void)cp_scheduleAssetFailureProbeForURL:(NSURL *)url;
+- (void)cp_installAssetFailureMonitorIfNeeded;
 @end
 
 @implementation WKWebView (ContextPortAssetFailureRecovery)
 
-+ (void)load {
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        Method originalLoad = class_getInstanceMethod(self, @selector(loadRequest:));
-        Method replacementLoad = class_getInstanceMethod(self, @selector(cp_assetRecovery_loadRequest:));
-        method_exchangeImplementations(originalLoad, replacementLoad);
-
-        Method originalReload = class_getInstanceMethod(self, @selector(reload));
-        Method replacementReload = class_getInstanceMethod(self, @selector(cp_assetRecovery_reload));
-        method_exchangeImplementations(originalReload, replacementReload);
-    });
-}
-
-- (WKNavigation *)cp_assetRecovery_loadRequest:(NSURLRequest *)request {
-    [self cp_installAssetFailureMonitorIfNeeded];
-    WKNavigation *navigation = [self cp_assetRecovery_loadRequest:request];
-    [self cp_scheduleAssetFailureProbeForURL:request.URL];
-    return navigation;
-}
-
-- (WKNavigation *)cp_assetRecovery_reload {
-    [self cp_installAssetFailureMonitorIfNeeded];
-    WKNavigation *navigation = [self cp_assetRecovery_reload];
+- (void)cp_assetNavigationCommitted:(NSNotification *)note {
     [self cp_scheduleAssetFailureProbeForURL:self.URL];
-    return navigation;
 }
 
 - (BOOL)cp_isChatGPTAssetRecoveryURL:(NSURL *)url {

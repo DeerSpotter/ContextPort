@@ -173,6 +173,7 @@ final class AIProfileManager: ObservableObject {
             return
         }
 
+        AgentOrchestrator.shared.revokeForSessionEnd(slot: profile.storageID(for: providerID))
         mutateState(for: providerID) { state in
             state.savedProfiles.removeAll { $0.id == profile.id }
             if state.activeProfileID == profile.id {

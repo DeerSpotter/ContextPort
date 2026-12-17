@@ -19,7 +19,7 @@ static NSString *CPJavaScriptBoolean(BOOL value) {
 }
 
 @interface WKWebView (ContextPortTemporaryChatDefault)
-- (void)cp_temporaryChatDefault_didMoveToWindow;
+- (void)cp_registerTemporaryChatDefault;
 @end
 
 @implementation WKWebView (ContextPortTemporaryChatDefault)
@@ -29,15 +29,16 @@ static NSString *CPJavaScriptBoolean(BOOL value) {
     dispatch_once(&onceToken, ^{
         CPTemporaryChatWebViews = [NSHashTable weakObjectsHashTable];
 
-        Method originalMove = class_getInstanceMethod(self, @selector(didMoveToWindow));
-        Method replacementMove = class_getInstanceMethod(self, @selector(cp_temporaryChatDefault_didMoveToWindow));
-        method_exchangeImplementations(originalMove, replacementMove);
+        __block BOOL previous = CPStartChatGPTChatsAsTemporaryEnabled();
 
         [[NSNotificationCenter defaultCenter]
             addObserverForName:NSUserDefaultsDidChangeNotification
             object:nil
             queue:[NSOperationQueue mainQueue]
             usingBlock:^(__unused NSNotification *notification) {
+                BOOL current = CPStartChatGPTChatsAsTemporaryEnabled();
+                if (previous == current) return;
+                previous = current;
                 NSString *enabled = CPJavaScriptBoolean(CPStartChatGPTChatsAsTemporaryEnabled());
                 NSString *update = [NSString stringWithFormat:
                     @"window.__contextPortTemporaryChatDefault?.setEnabled(%@)",
@@ -51,8 +52,7 @@ static NSString *CPJavaScriptBoolean(BOOL value) {
     });
 }
 
-- (void)cp_temporaryChatDefault_didMoveToWindow {
-    [self cp_temporaryChatDefault_didMoveToWindow];
+- (void)cp_registerTemporaryChatDefault {
     [CPTemporaryChatWebViews addObject:self];
     [self cp_installTemporaryChatDefaultIfNeeded];
 }
@@ -86,15 +86,6 @@ static NSString *CPJavaScriptBoolean(BOOL value) {
          "};"
          "const schedule=()=>{if(state.scheduled)return;state.scheduled=true;requestAnimationFrame(evaluate)};"
          "state.setEnabled=enabled=>{state.enabled=Boolean(enabled);if(state.enabled)schedule()};"
-         "const wrapHistoryMethod=name=>{"
-           "const original=history[name];"
-           "if(typeof original!=='function'||original.__contextPortTemporaryChatWrapped)return;"
-           "const wrapped=function(){const result=original.apply(this,arguments);schedule();return result};"
-           "wrapped.__contextPortTemporaryChatWrapped=true;"
-           "history[name]=wrapped;"
-         "};"
-         "wrapHistoryMethod('pushState');"
-         "wrapHistoryMethod('replaceState');"
          "addEventListener('popstate',schedule);"
          "addEventListener('pageshow',schedule);"
          "if(window.navigation?.addEventListener)window.navigation.addEventListener('navigatesuccess',schedule);"

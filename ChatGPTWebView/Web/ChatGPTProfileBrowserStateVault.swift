@@ -30,8 +30,7 @@ final class ChatGPTProfileBrowserStateVault {
     init(fileManager: FileManager = .default) {
         self.fileManager = fileManager
 
-        let baseURL = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fileManager.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let baseURL = ContextPortStorage.applicationSupportURL(fileManager: fileManager)
         directoryURL = baseURL
             .appendingPathComponent("ChatGPTWebView", isDirectory: true)
             .appendingPathComponent("ProfileBrowserState", isDirectory: true)
@@ -148,6 +147,13 @@ final class ChatGPTProfileBrowserStateVault {
           try {
             const values = statesByOrigin[window.location.origin];
             if (!values) return;
+            // sessionStorage is local to this top-level WebView and origin.
+            // Restore a saved snapshot once, then let the site's own writes
+            // and deletions survive subsequent document navigations.
+            const restoreMarker = '__contextport_browser_state_restored_v2';
+            try {
+              if (window.sessionStorage.getItem(restoreMarker) === '1') return;
+            } catch (_) {}
             for (const [key, value] of Object.entries(values)) {
               try {
                 if (overwriteExistingValues || window.localStorage.getItem(key) === null) {
@@ -155,6 +161,7 @@ final class ChatGPTProfileBrowserStateVault {
                 }
               } catch (_) {}
             }
+            try { window.sessionStorage.setItem(restoreMarker, '1'); } catch (_) {}
           } catch (_) {}
         })();
         """

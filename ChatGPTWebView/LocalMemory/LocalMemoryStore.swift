@@ -34,13 +34,13 @@ final class LocalMemoryStore {
 
     init(fileManager: FileManager = .default) {
         self.fm = fileManager
-        let support = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? fileManager.temporaryDirectory
+        let support = ContextPortStorage.applicationSupportURL(fileManager: fileManager)
         self.root = support.appendingPathComponent("LocalMemoryVault", isDirectory: true)
         self.pdfs = root.appendingPathComponent("PDFs", isDirectory: true)
         self.markdown = root.appendingPathComponent("Markdown", isDirectory: true)
         self.index = root.appendingPathComponent("entries.json")
 
-        let documents = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first ?? fileManager.temporaryDirectory
+        let documents = ContextPortStorage.documentsURL(fileManager: fileManager)
         self.visibleRoot = documents.appendingPathComponent("ChatGPT Memory", isDirectory: true)
         self.visiblePDFs = visibleRoot.appendingPathComponent("PDFs", isDirectory: true)
         self.visibleMarkdown = visibleRoot.appendingPathComponent("Markdown", isDirectory: true)

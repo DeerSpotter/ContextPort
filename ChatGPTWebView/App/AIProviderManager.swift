@@ -23,7 +23,9 @@ final class AIProviderManager: ObservableObject {
         let defaults = UserDefaults.standard
         let storedEnabled = defaults.stringArray(forKey: Self.enabledProvidersKey) ?? []
         let decodedEnabled = Set(storedEnabled.compactMap(AIProviderID.init(rawValue:)))
-        var enabledIDs = decodedEnabled.isEmpty ? Set(AIProviderID.allCases) : decodedEnabled
+        var enabledIDs = decodedEnabled.isEmpty
+            ? Set(AIProviderID.allCases.filter { $0 != .customAPI })
+            : decodedEnabled
 
         if !defaults.bool(forKey: Self.deepSeekProviderMigrationKey) {
             let legacyAllProviders: Set<AIProviderID> = [.chatGPT, .claude, .gemini, .grok]

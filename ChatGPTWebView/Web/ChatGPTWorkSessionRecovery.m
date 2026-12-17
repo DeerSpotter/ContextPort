@@ -7,35 +7,13 @@ static const void *CPWorkRecoveryBannerKey = &CPWorkRecoveryBannerKey;
 static const void *CPWorkRecoveryReloadingKey = &CPWorkRecoveryReloadingKey;
 
 @interface WKWebView (ContextPortWorkRecovery)
-- (WKNavigation *)cp_workRecovery_loadRequest:(NSURLRequest *)request;
-- (WKNavigation *)cp_workRecovery_reload;
+- (void)cp_scheduleWorkRecoveryForURL:(NSURL *)url;
 @end
 
 @implementation WKWebView (ContextPortWorkRecovery)
 
-+ (void)load {
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        Method originalLoad = class_getInstanceMethod(self, @selector(loadRequest:));
-        Method replacementLoad = class_getInstanceMethod(self, @selector(cp_workRecovery_loadRequest:));
-        method_exchangeImplementations(originalLoad, replacementLoad);
-
-        Method originalReload = class_getInstanceMethod(self, @selector(reload));
-        Method replacementReload = class_getInstanceMethod(self, @selector(cp_workRecovery_reload));
-        method_exchangeImplementations(originalReload, replacementReload);
-    });
-}
-
-- (WKNavigation *)cp_workRecovery_loadRequest:(NSURLRequest *)request {
-    WKNavigation *navigation = [self cp_workRecovery_loadRequest:request];
-    [self cp_scheduleWorkRecoveryForURL:request.URL];
-    return navigation;
-}
-
-- (WKNavigation *)cp_workRecovery_reload {
-    WKNavigation *navigation = [self cp_workRecovery_reload];
+- (void)cp_workNavigationCommitted:(NSNotification *)note {
     [self cp_scheduleWorkRecoveryForURL:self.URL];
-    return navigation;
 }
 
 - (void)cp_scheduleWorkRecoveryForURL:(NSURL *)url {
@@ -49,6 +27,7 @@ static const void *CPWorkRecoveryReloadingKey = &CPWorkRecoveryReloadingKey;
     objc_setAssociatedObject(self, CPWorkRecoveryGenerationKey, @(nextGeneration), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [self cp_removeWorkRecoveryBanner];
 
+    [self cp_checkResponsiveness:nextGeneration];
     __weak WKWebView *weakWebView = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         WKWebView *webView = weakWebView;
@@ -62,7 +41,7 @@ static const void *CPWorkRecoveryReloadingKey = &CPWorkRecoveryReloadingKey;
             "const visible = e => { if (!e) return false; const r=e.getBoundingClientRect(); const s=getComputedStyle(e); return r.width>0 && r.height>0 && s.visibility!=='hidden' && s.display!=='none'; };"
             "const composer=[...document.querySelectorAll('textarea,[contenteditable=\"true\"],input[type=\"text\"]')].some(visible);"
             "const workControls=[...document.querySelectorAll('button,a,[role=\"button\"]')].some(e => visible(e) && /work|new|create|start/i.test((e.innerText||e.textContent||e.getAttribute('aria-label')||'')));"
-            "return JSON.stringify({ready:document.readyState,composer,workControls,text:(document.body?.innerText||'').length});"
+            "return JSON.stringify({ready:document.readyState,composer,workControls,text:(document.body?.textContent||'').length});"
         "})()";
 
         [webView evaluateJavaScript:probe completionHandler:^(id result, NSError *error) {
@@ -91,6 +70,31 @@ static const void *CPWorkRecoveryReloadingKey = &CPWorkRecoveryReloadingKey;
     });
 }
 
+- (void)cp_checkResponsiveness:(NSInteger)generation {
+    __weak WKWebView *weakView = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        WKWebView *view = weakView;
+        if (!view || [objc_getAssociatedObject(view, CPWorkRecoveryGenerationKey) integerValue] != generation) return;
+        if (![view cp_isChatGPTURL:view.URL]) return;
+        if (!view.window || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+            [view cp_checkResponsiveness:generation];
+            return;
+        }
+        __block BOOL returned = NO;
+        [view evaluateJavaScript:@"1" inFrame:nil inContentWorld:WKContentWorld.defaultClientWorld
+            completionHandler:^(id value, NSError *error) {
+                returned = YES;
+                [weakView cp_checkResponsiveness:generation];
+            }];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            WKWebView *current = weakView;
+            if (returned || !current.window || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+            if ([objc_getAssociatedObject(current, CPWorkRecoveryGenerationKey) integerValue] == generation &&
+                [current cp_isChatGPTURL:current.URL]) [current cp_showWorkRecoveryBanner];
+        });
+    });
+}
+
 - (BOOL)cp_isChatGPTURL:(NSURL *)url {
     NSString *host = url.host.lowercaseString;
     if (host.length == 0) return NO;
@@ -115,7 +119,7 @@ static const void *CPWorkRecoveryReloadingKey = &CPWorkRecoveryReloadingKey;
     label.translatesAutoresizingMaskIntoConstraints = NO;
     label.numberOfLines = 2;
     label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
-    label.text = @"The ChatGPT Work session is taking too long to initialize. Reload the page without clearing your login or Memory.";
+    label.text = @"ChatGPT is slow to respond. Reloading may discard unsent text. Check the chat before sending again.";
 
     UIButton *reloadButton = [UIButton buttonWithType:UIButtonTypeSystem];
     reloadButton.translatesAutoresizingMaskIntoConstraints = NO;
