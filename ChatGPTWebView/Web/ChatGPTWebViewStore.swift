@@ -230,7 +230,7 @@ final class ChatGPTWebViewStore: ObservableObject {
         }
 
         if webView.url == nil {
-            guard initialLoadTask == nil else { return }
+            initialLoadTask?.cancel()
             if didPrepareInitialLoad {
                 webView.load(URLRequest(url: initialURL))
             } else {
@@ -386,17 +386,17 @@ final class ChatGPTWebViewStore: ObservableObject {
         let captureGeneration = sessionMutationGeneration
 
         if profile.kind != .guest {
-            let cookies = await providerCookies()
-            guard captureGeneration == sessionMutationGeneration, !explicitLogoutDetected else {
-                return
-            }
-
-            let browserState = await captureCurrentBrowserState()
+            guard let cookies = await providerCookies() else { return }
             guard captureGeneration == sessionMutationGeneration, !explicitLogoutDetected else {
                 return
             }
 
             cookieVault.save(cookies, profileID: storageProfileID)
+            let browserState = await captureCurrentBrowserState()
+            guard captureGeneration == sessionMutationGeneration, !explicitLogoutDetected else {
+                return
+            }
+
             if let browserState {
                 browserStateVault.save(
                     origin: browserState.origin,
@@ -433,19 +433,28 @@ final class ChatGPTWebViewStore: ObservableObject {
             return
         }
 
-        let existingCookies = await providerCookies()
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
+        guard let existingCookies = await providerCookies(), !Task.isCancelled else { return }
         let existingCookieIDs = Set(existingCookies.map(cookieIdentity))
         let savedCookies = cookieVault.load(profileID: storageProfileID)
             .filter(isProviderCookie)
 
         for cookie in savedCookies where !existingCookieIDs.contains(cookieIdentity(cookie)) {
             guard !Task.isCancelled else { return }
-            await setCookie(cookie)
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { return }
+            let saved: Bool? = await boundedWebKit("cookie_write", seconds: remaining) { finish in
+                self.webView.configuration.websiteDataStore.httpCookieStore.setCookie(cookie) { finish(true) }
+            }
+            if saved == nil { return }
         }
     }
 
-    private func providerCookies() async -> [HTTPCookie] {
-        await allCookies().filter(isProviderCookie)
+    private func providerCookies() async -> [HTTPCookie]? {
+        let cookies: [HTTPCookie]? = await boundedWebKit("cookie_read") { finish in
+            self.webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { finish($0) }
+        }
+        return cookies?.filter(isProviderCookie)
     }
 
     private func isProviderCookie(_ cookie: HTTPCookie) -> Bool {
@@ -490,19 +499,22 @@ final class ChatGPTWebViewStore: ObservableObject {
         return try? JSONDecoder().decode(CapturedBrowserState.self, from: data)
     }
 
-    private func allCookies() async -> [HTTPCookie] {
+    // WebKit callbacks arrive on main. A late callback must never resume a timed-out task twice.
+    private func boundedWebKit<T>(_ operation: String, seconds: TimeInterval = 5,
+                                  start: (@escaping (T?) -> Void) -> Void) async -> T? {
         await withCheckedContinuation { continuation in
-            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
-                continuation.resume(returning: cookies)
+            var pending = true
+            let finish: (T?) -> Void = { value in
+                guard pending else { return }
+                pending = false
+                continuation.resume(returning: value)
             }
-        }
-    }
-
-    private func setCookie(_ cookie: HTTPCookie) async {
-        await withCheckedContinuation { continuation in
-            webView.configuration.websiteDataStore.httpCookieStore.setCookie(cookie) {
-                continuation.resume()
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+                guard pending else { return }
+                finish(nil)
+                DeveloperLiveInterceptorModel.native("webview", "callback_timeout", detail: operation)
             }
+            start(finish)
         }
     }
 
@@ -566,9 +578,12 @@ final class ChatGPTWebViewStore: ObservableObject {
     }
 
     private func evaluateJavaScript(_ script: String) async -> Any? {
-        await withCheckedContinuation { continuation in
-            webView.evaluateJavaScript(script) { value, _ in
-                continuation.resume(returning: value)
+        await boundedWebKit("profile_script") { finish in
+            self.webView.evaluateJavaScript(script) { value, error in
+                if let error {
+                    DeveloperLiveInterceptorModel.native("webview", "profile_script_error", detail: String((error as NSError).code))
+                }
+                finish(value)
             }
         }
     }
@@ -688,6 +703,9 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         recordNavigationPhase("committed", webView: webView)
+        if webView === mainWebView, provider.id == .chatGPT, !isAuthPopup(webView) {
+            NotificationCenter.default.post(name: Notification.Name("CPChatNavigationCommitted"), object: webView)
+        }
     }
 
     private func recordNavigationPhase(_ phase: String, webView: WKWebView) {

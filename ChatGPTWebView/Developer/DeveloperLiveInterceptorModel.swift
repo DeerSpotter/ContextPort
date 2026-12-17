@@ -135,7 +135,7 @@ final class DeveloperLiveInterceptorModel: ObservableObject {
                         detail: "persistent_store=\(session.webView.configuration.websiteDataStore.isPersistent); container_free=\(CPContextPortIsContainerFree())",
                         sessionID: session.id)
         }
-        status = "Listening across \(sessions.count) loaded provider session\(sessions.count == 1 ? "" : "s")..."
+        status = "Passive timing only · No browser bodies · Listening across \(sessions.count) loaded provider session\(sessions.count == 1 ? "" : "s")..."
 
         pollTask?.cancel()
         pollTask = Task { @MainActor [weak self] in
@@ -159,7 +159,7 @@ final class DeveloperLiveInterceptorModel: ObservableObject {
         let sessions = self.sessions
         Task { @MainActor in
             for session in sessions {
-                try? await session.webView.evaluateJavaScript(DeveloperLiveInterceptorScript.disable)
+                _ = try? await ChatHealth.boundedRead(session.webView, script: DeveloperLiveInterceptorScript.disable, arguments: [:], seconds: 3)
             }
         }
     }
@@ -185,11 +185,8 @@ final class DeveloperLiveInterceptorModel: ObservableObject {
         for session in sessions {
             guard !Task.isCancelled, isCapturing else { return }
             do {
-                let raw = try await session.webView.evaluateJavaScript(
-                    DeveloperLiveInterceptorScript.installAndDrain(
-                        captureBodyPreviews: captureBodyPreviews
-                    )
-                )
+                let raw = try await ChatHealth.boundedRead(session.webView,
+                    script: DeveloperLiveInterceptorScript.installAndDrain, arguments: [:], seconds: 3)
                 guard !Task.isCancelled, isCapturing else { return }
                 guard let json = raw as? String,
                       let data = json.data(using: .utf8) else { continue }
@@ -234,7 +231,7 @@ final class DeveloperLiveInterceptorModel: ObservableObject {
         }
 
         if capturedThisCycle > 0 {
-            status = "Listening · \(events.count) retained event\(events.count == 1 ? "" : "s")"
+            status = "Passive timing only · No browser bodies · \(events.count) retained event\(events.count == 1 ? "" : "s")"
         }
     }
 

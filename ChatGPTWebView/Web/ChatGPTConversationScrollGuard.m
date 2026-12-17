@@ -2,6 +2,13 @@
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 
+@interface WKWebView (CPChatLifecycle)
+- (void)cp_registerTemporaryChatDefault;
+- (void)cp_installAssetFailureMonitorIfNeeded;
+- (void)cp_workNavigationCommitted:(NSNotification *)note;
+- (void)cp_assetNavigationCommitted:(NSNotification *)note;
+@end
+
 static const void *CPConversationScrollGuardInstalledKey = &CPConversationScrollGuardInstalledKey;
 
 @interface WKWebView (ContextPortConversationScrollGuard)
@@ -11,6 +18,12 @@ static const void *CPConversationScrollGuardInstalledKey = &CPConversationScroll
 @implementation WKWebView (ContextPortConversationScrollGuard)
 
 void CPInstallConversationScrollGuard(WKWebView *webView) {
+    if ([objc_getAssociatedObject(webView, CPConversationScrollGuardInstalledKey) boolValue]) return;
+    [webView cp_registerTemporaryChatDefault];
+    [webView cp_installAssetFailureMonitorIfNeeded];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:webView selector:@selector(cp_workNavigationCommitted:) name:@"CPChatNavigationCommitted" object:webView];
+    [center addObserver:webView selector:@selector(cp_assetNavigationCommitted:) name:@"CPChatNavigationCommitted" object:webView];
     [webView cp_installConversationScrollGuardIfNeeded];
 }
 
@@ -62,7 +75,7 @@ void CPInstallConversationScrollGuard(WKWebView *webView) {
         "const observe=()=>{const root=document.documentElement;if(!root){setTimeout(observe,0);return}guard.observer.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['aria-hidden','aria-modal','data-state','open','style','class','role','data-testid','hidden']})};"
         "window.__contextPortConversationScrollGuard=guard;"
         "observe();"
-        "guard.timer=setInterval(evaluate,200);"
+        "for(const name of ['resize','pageshow','transitionend','animationend','focusout'])window.addEventListener(name,schedule,true);document.addEventListener('visibilitychange',schedule);"
         "evaluate();"
     "})()";
 
