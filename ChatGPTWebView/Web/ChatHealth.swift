@@ -59,7 +59,9 @@ enum ChatHealth {
     static let defaults = UserDefaults.standard
 
     static let automaticRequestsKey = "device.automaticRequests"
+    private static var watcherDisabled: Bool { defaults.bool(forKey: WatcherScrollPause.disabledKey) }
     static var enabled: Bool {
+        !watcherDisabled &&
         ((defaults.object(forKey: "device.autoStart") as? Bool) ?? true) &&
         ((defaults.object(forKey: automaticRequestsKey) as? Bool) ?? true)
     }
@@ -536,7 +538,7 @@ enum ChatHealth {
         var observedForeground = foregroundGeneration
         var wasPresenting = false
         var previousStreaming = "unknown"
-        while !Task.isCancelled {
+        while !Task.isCancelled && !watcherDisabled {
             let presenting = canPresent()
             if observedForeground != foregroundGeneration || (presenting && !wasPresenting) {
                 previous = ""
@@ -881,6 +883,7 @@ enum ChatHealth {
                          canPresent: @escaping () -> Bool = { true },
                          observed: DOMCommandProbe? = nil,
                          onProgress: ((String) -> Void)? = nil) async -> String {
+        guard !watcherDisabled else { return "Command watcher disabled in Settings." }
         let started = Date()
         var correlation: String?
         func trace(_ phase: String, _ detail: String, distinct: Bool = false) {
@@ -898,7 +901,7 @@ enum ChatHealth {
                 catch { return "Command scan cancelled." }
             }
         }
-        guard !Task.isCancelled else { return "Command scan cancelled." }
+        guard !Task.isCancelled, !watcherDisabled else { return "Command scan cancelled." }
         guard !scanning else {
             if manual { trace("busy", "Executor still busy after bounded wait.") }
             return "Automatic scan is still busy. Tap Scan Last Command again."

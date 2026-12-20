@@ -9,6 +9,17 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
     static let shared = WatcherScrollPause()
     nonisolated static let defaultsKey = "device.watcherScrollIdleSeconds"
     nonisolated static let waitDefaultsKey = "device.watcherScrollPreCountdownSeconds"
+    nonisolated static let disabledKey = "device.commandWatcherDisabled"
+    @Published var disabled = UserDefaults.standard.bool(forKey: WatcherScrollPause.disabledKey) {
+        didSet {
+            UserDefaults.standard.set(disabled, forKey: Self.disabledKey)
+            if disabled {
+                clearActive()
+                manualPauseStarted = nil
+                manuallyPaused = false
+            }
+        }
+    }
     private static let handler = "contextPortWatcherScrollActivity"
     @Published private(set) var remainingSeconds = 0
     @Published private(set) var scrolling = false
@@ -33,7 +44,7 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
     }
 
     private var automaticPauseActive: Bool { Self.delay > 0 && (scrolling || waiting || remainingSeconds > 0) }
-    var isPaused: Bool { manuallyPaused || automaticPauseActive }
+    var isPaused: Bool { disabled || manuallyPaused || automaticPauseActive }
     var status: String {
         if manuallyPaused { return "Watcher manually paused — swipe up or tap play" }
         if scrolling { return "Watcher paused — scrolling" }
@@ -42,11 +53,11 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
     }
 
     func permits(_ web: WKWebView) -> Bool {
-        !manuallyPaused && (activeWeb !== web || !automaticPauseActive)
+        !disabled && !manuallyPaused && (activeWeb !== web || !automaticPauseActive)
     }
 
     func activate(_ web: WKWebView) {
-        guard activeWeb !== web else { return }
+        guard !disabled, activeWeb !== web else { return }
         reset()
         activeWeb = web
     }
@@ -96,13 +107,14 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
     }
 
     func install(on controller: WKUserContentController) {
+        guard !disabled else { return }
         controller.add(self, contentWorld: .defaultClient, name: Self.handler)
         controller.addUserScript(WKUserScript(source: Self.script, injectionTime: .atDocumentStart,
                                               forMainFrameOnly: true, in: .defaultClient))
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == Self.handler, message.frameInfo.isMainFrame,
+        guard !disabled, message.name == Self.handler, message.frameInfo.isMainFrame,
               message.frameInfo.securityOrigin.host == "chatgpt.com",
               let web = message.webView, activeWeb === web, web.window != nil,
               web.url?.host == "chatgpt.com", let event = message.body as? String,
@@ -210,9 +222,14 @@ final class WatcherScrollPause: NSObject, ObservableObject, WKScriptMessageHandl
 }
 
 struct WatcherScrollPauseControls: View {
+    @ObservedObject private var watcher = WatcherScrollPause.shared
     @AppStorage(WatcherScrollPause.defaultsKey) private var seconds = 5
     @AppStorage(WatcherScrollPause.waitDefaultsKey) private var waitSeconds = 15
     var body: some View {
+        Toggle("Disable Command Watcher", isOn: $watcher.disabled)
+            .accessibilityIdentifier("disableCommandWatcher")
+        Text("Stops automatic and manual scans. After changing this switch, fully close and reopen ContextPort so every chat loads with the correct scroll listeners. Existing permissions and saved chats are preserved.")
+            .font(.caption).foregroundStyle(.secondary)
         Stepper(value: $waitSeconds, in: 0...120) {
             HStack {
                 Text("Wait before countdown")
@@ -220,7 +237,7 @@ struct WatcherScrollPauseControls: View {
                 Text("\(waitSeconds)s").foregroundStyle(.secondary)
             }
         }
-        .disabled(seconds == 0)
+        .disabled(watcher.disabled || seconds == 0)
         .accessibilityIdentifier("contextPortWatcherPreCountdownWait")
         Stepper(value: $seconds, in: 0...30) {
             HStack {
@@ -229,6 +246,7 @@ struct WatcherScrollPauseControls: View {
                 Text(seconds == 0 ? "Off" : "\(seconds)s").foregroundStyle(.secondary)
             }
         }
+        .disabled(watcher.disabled)
         .accessibilityIdentifier("contextPortWatcherScrollDelay")
         Text("After scrolling stops, wait for the selected idle interval before starting the resume countdown. Any new scroll restarts both stages. Set the wait to zero for an immediate countdown; set the countdown to zero to disable scroll pausing.")
             .font(.caption).foregroundStyle(.secondary)

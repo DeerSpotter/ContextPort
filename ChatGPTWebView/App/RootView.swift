@@ -484,6 +484,7 @@ private struct ChatActionRibbonControl: View {
                     } label: {
                         Label("Scan Last Command", systemImage: "text.magnifyingglass")
                     }
+                    .disabled(watcherPause.disabled)
 
                     Button {
                         bridge.request(.refresh)
@@ -529,10 +530,12 @@ private struct ChatActionRibbonControl: View {
             Label(watcherPause.manuallyPaused ? "Resume Watcher" : "Pause Watcher",
                   systemImage: watcherPause.manuallyPaused ? "play.circle" : "pause.circle")
         }
+        .disabled(watcherPause.disabled)
         .accessibilityIdentifier("contextPortRibbonWatcherPause")
     }
 
     private func toggleWatcherPause() {
+        guard !watcherPause.disabled else { return }
         if watcherPause.manuallyPaused { watcherPause.resumeManually() }
         else { watcherPause.pauseManually() }
     }

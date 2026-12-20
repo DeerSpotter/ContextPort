@@ -26,7 +26,7 @@ struct AIChatTabView: View {
     @ObservedObject private var scrollPause = WatcherScrollPause.shared
     @ObservedObject private var fileReview = PendingWriteReview.shared
     @ObservedObject private var customReview = CustomToolRegistry.shared
-    private var canPresentCommand: Bool { scenePhase == .active && isChatActive && !devicePanel }
+    private var canPresentCommand: Bool { !scrollPause.disabled && scenePhase == .active && isChatActive && !devicePanel }
     @AppStorage("device.healthThread") private var healthThread = ""
     @AppStorage("device.nativeFileGrant") private var nativeFileGrant = Data()
     @AppStorage("device.autoStart") private var automaticCompanion = true
@@ -63,13 +63,15 @@ struct AIChatTabView: View {
         SecureChatGPTWebView(store: webViewStore)
             .id(activeSessionID + recoveryID.uuidString)
             .onReceive(NotificationCenter.default.publisher(for: ChatHealth.authorize)) { _ in
+                guard !scrollPause.disabled else { return }
                 ChatHealth.bind(webViewStore.webView, activeSessionID)
             }
             // The monitor activates the current route itself. Do not restart
             // it simply because activation changed the active chat or folder.
             // Do not cancel a claimed request merely because iOS suspends the scene.
             // The shared presentation gate pauses scanning and delivery until active.
-            .task(id: [activeSessionID, recoveryID.uuidString, String(automaticCompanion && automaticRequests)]) {
+            .task(id: [activeSessionID, recoveryID.uuidString, String(automaticCompanion && automaticRequests), String(scrollPause.disabled)]) {
+                guard !scrollPause.disabled else { return }
                 guard provider.id == .chatGPT else { ChatHealth.monitorStatus("Unsupported provider."); return }
                 guard automaticCompanion && automaticRequests else {
                     WatcherActivity.shared.clear(profile: activeSessionID)
@@ -92,6 +94,18 @@ struct AIChatTabView: View {
                 handlePendingMemoryStart()
                 acceptToolDraft()
                 syncRibbonReadiness()
+            }
+            .onChange(of: scrollPause.disabled) { disabled in
+                commandPresentation.visible = canPresentCommand
+                if disabled {
+                    resetWatcherReport()
+                    manualScanTask?.cancel()
+                    WatcherActivity.shared.clear(profile: activeSessionID)
+                    actionBridge.scanStatus = "Command watcher disabled in Settings."
+                } else if provider.id == .chatGPT {
+                    scrollPause.activate(webViewStore.webView)
+                    actionBridge.scanStatus = ""
+                }
             }
             .onChange(of: activeSessionID) { _ in
                 if provider.id == .chatGPT { scrollPause.activate(webViewStore.webView) }
@@ -136,10 +150,10 @@ struct AIChatTabView: View {
                 syncRibbonReadiness()
             }
             .onChange(of: scenePhase) { newPhase in
-                commandPresentation.visible = newPhase == .active && isChatActive && !devicePanel
+                commandPresentation.visible = !scrollPause.disabled && newPhase == .active && isChatActive && !devicePanel
                 DeveloperLiveInterceptorModel.native("app", "scene_phase", detail: String(describing: newPhase))
                 if newPhase == .active {
-                    ChatHealth.noteForegroundResume()
+                    if !scrollPause.disabled { ChatHealth.noteForegroundResume() }
                     return
                 }
                 guard newPhase == .inactive || newPhase == .background else { return }
@@ -154,7 +168,7 @@ struct AIChatTabView: View {
             // Reserve only the compact header. The expanded watcher floats
             // over the page, so dragging never changes the WebView layout.
             .safeAreaInset(edge: .top, spacing: 0) {
-                if !devicePanel {
+                if !scrollPause.disabled && !devicePanel {
                     Color.clear.frame(height: WatcherDrawer.headerHeight)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
@@ -168,7 +182,7 @@ struct AIChatTabView: View {
                 .allowsHitTesting(false)
             }
             .overlay(alignment: .top) {
-                if !devicePanel {
+                if !scrollPause.disabled && !devicePanel {
                         WatcherDrawer(
                             scope: provider.id == .chatGPT && !healthThread.isEmpty &&
                                 ChatHealth.thread(webViewStore.webView, activeSessionID) == healthThread ? healthThread : nil,
@@ -400,6 +414,7 @@ struct AIChatTabView: View {
             webViewStore.scrollCurrentConversationToBottom()
             appModel.statusMessage = "Scrolled \(provider.displayName) to the bottom."
         case .scanLatestCommand:
+            guard !scrollPause.disabled else { return }
             DeveloperLiveInterceptorModel.native("ribbon", "scan_last_command", detail: "User tapped Scan Last Command.", sessionID: activeSessionID)
             guard provider.id == .chatGPT else {
                 actionBridge.scanStatus = "Command scanning currently supports ChatGPT."
