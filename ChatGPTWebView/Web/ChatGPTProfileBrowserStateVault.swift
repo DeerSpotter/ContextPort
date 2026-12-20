@@ -131,7 +131,15 @@ final class ChatGPTProfileBrowserStateVault {
         let state = load(profileID: profileID)
         guard state.sessionStatus != .loggedOut else { return nil }
 
-        let states = state.origins.mapValues(\.localStorage)
+        // Old snapshots may contain multi-megabyte remote evaluations. Do not
+        // prefill the new WebKit store with a stale copy or stale eviction index.
+        var states = state.origins.mapValues(\.localStorage)
+        if let saved = states["https://chatgpt.com"] {
+            states["https://chatgpt.com"] = saved.filter { entry in
+                !entry.key.hasPrefix("statsig.cached.evaluations.") &&
+                    entry.key != "statsig.last_modified_time.evaluations"
+            }
+        }
         guard !states.isEmpty,
               let data = try? JSONEncoder().encode(states),
               let json = String(data: data, encoding: .utf8) else {
@@ -154,12 +162,21 @@ final class ChatGPTProfileBrowserStateVault {
             try {
               if (window.sessionStorage.getItem(restoreMarker) === '1') return;
             } catch (_) {}
+            let restored = true;
             for (const [key, value] of Object.entries(values)) {
               try {
                 if (overwriteExistingValues || window.localStorage.getItem(key) === null) {
                   window.localStorage.setItem(key, value);
                 }
-              } catch (_) {}
+              } catch (error) {
+                restored = false;
+                console.warn('ContextPort storage restore failed', error.name);
+                if (error.name === 'QuotaExceededError') break;
+              }
+            }
+            if (!restored) {
+              window.__contextPortIncompleteProfileRestore = true;
+              return;
             }
             try { window.sessionStorage.setItem(restoreMarker, '1'); } catch (_) {}
           } catch (_) {}

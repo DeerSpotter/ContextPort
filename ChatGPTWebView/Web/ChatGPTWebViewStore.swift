@@ -505,15 +505,21 @@ final class ChatGPTWebViewStore: ObservableObject {
     private func captureCurrentBrowserState() async -> CapturedBrowserState? {
         let script = #"""
         (() => {
-          const values = {};
+          if (window.__contextPortIncompleteProfileRestore) return null;
+          const values = Object.create(null);
+          const chat = location.origin === 'https://chatgpt.com';
           try {
             for (let index = 0; index < window.localStorage.length; index++) {
               const key = window.localStorage.key(index);
               if (key === null) continue;
+              if (chat && (key.startsWith('statsig.cached.evaluations.') ||
+                  key === 'statsig.last_modified_time.evaluations')) continue;
               const value = window.localStorage.getItem(key);
               if (value !== null) values[key] = value;
             }
-          } catch (_) {}
+          } catch (error) {
+            throw new Error('Storage snapshot failed: ' + error.name);
+          }
 
           return JSON.stringify({
             origin: window.location.origin || '',
