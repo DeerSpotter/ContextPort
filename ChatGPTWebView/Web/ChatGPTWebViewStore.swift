@@ -774,6 +774,9 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
             return
         }
 
+        if provider.id == .chatGPT, webView === mainWebView {
+            NotificationCenter.default.post(name: Notification.Name("CPChatDocumentReady"), object: webView)
+        }
         navigationDidFinishHandler?(webView)
     }
 
