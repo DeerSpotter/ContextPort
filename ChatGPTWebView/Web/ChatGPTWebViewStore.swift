@@ -114,6 +114,9 @@ final class ChatGPTWebViewStore: ObservableObject {
         #endif
 
         if provider.id == .chatGPT {
+            configuration.userContentController.addUserScript(WKUserScript(
+                source: DeveloperLiveInterceptorScript.scriptHealth, injectionTime: .atDocumentStart,
+                forMainFrameOnly: true, in: .defaultClient))
             WatcherScrollPause.shared.install(on: configuration.userContentController)
         }
         if isPersistentProfile {

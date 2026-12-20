@@ -34,7 +34,7 @@ static const void *CPAssetRecoveryFailedURLsKey = &CPAssetRecoveryFailedURLsKey;
         "const normalize=value=>{try{return new URL(String(value||''),location.href).href}catch(_){return ''}};"
         "const isChatGPTAsset=value=>{"
             "const url=normalize(value);if(!url)return false;"
-            "try{const parsed=new URL(url);return /(^|\\.)chatgpt\\.com$/.test(parsed.hostname)&&/\\/cdn\\/assets\\/[^/?#]+\\.js(?:$|[?#])/.test(parsed.href)}catch(_){return false}"
+            "try{const parsed=new URL(url);return parsed.origin==='https://chatgpt.com'&&!parsed.username&&!parsed.password&&parsed.pathname.startsWith('/cdn/assets/')&&parsed.pathname.split('/').pop().length>3&&['.js','.mjs'].some(ext=>parsed.pathname.endsWith(ext))}catch(_){return false}"
         "};"
         "const record=(value,kind,message)=>{"
             "const url=normalize(value);if(!isChatGPTAsset(url))return;"
@@ -55,13 +55,13 @@ static const void *CPAssetRecoveryFailedURLsKey = &CPAssetRecoveryFailedURLsKey;
                 "return;"
             "}"
             "const message=String(event.message||'');"
-            "const match=message.match(/https:\\/\\/chatgpt\\.com\\/cdn\\/assets\\/[^\\s\"'<>]+\\.js(?:[?#][^\\s\"'<>]*)?/i);"
+            "const match=message.match(/https:\\/\\/chatgpt\\.com\\/cdn\\/assets\\/[^\\s\"'<>]+\\.m?js(?:[?#][^\\s\"'<>]*)?/i);"
             "if(match)record(match[0],'script',message);"
         "},true);"
         "addEventListener('unhandledrejection',event=>{"
             "const reason=event.reason;const message=String(reason?.message||reason||'');"
             "if(!/module|import|fetch/i.test(message))return;"
-            "const match=message.match(/https:\\/\\/chatgpt\\.com\\/cdn\\/assets\\/[^\\s\"'<>]+\\.js(?:[?#][^\\s\"'<>]*)?/i);"
+            "const match=message.match(/https:\\/\\/chatgpt\\.com\\/cdn\\/assets\\/[^\\s\"'<>]+\\.m?js(?:[?#][^\\s\"'<>]*)?/i);"
             "if(match)record(match[0],'promise',message);"
         "});"
     "})()";
@@ -100,7 +100,7 @@ static const void *CPAssetRecoveryFailedURLsKey = &CPAssetRecoveryFailedURLsKey;
             "const composer=[...document.querySelectorAll('textarea,[contenteditable=\"true\"],input[type=\"text\"]')].some(visible);"
             "const turns=document.querySelectorAll('[data-message-author-role],section[data-testid^=conversation-turn-],[data-testid*=conversation-turn]').length;"
             "const failures=Array.isArray(window.__contextPortAssetFailureMonitor?.failures)?window.__contextPortAssetFailureMonitor.failures.slice(-8):[];"
-            "return JSON.stringify({ready:document.readyState,composer,turns,text:(document.body?.innerText||'').length,failures});"
+            "return JSON.stringify({ready:document.readyState,composer,turns,text:(document.body?.textContent||'').length,failures});"
         "})()";
 
         [webView evaluateJavaScript:probe completionHandler:^(id result, NSError *error) {
