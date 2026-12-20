@@ -176,6 +176,26 @@ final class ChatGPTProfileSessionPool: NSObject, ObservableObject {
         return store
     }
 
+    func rebuildChatView(profile: ChatGPTProfile,
+                         onName: @escaping (String, String) -> Void) -> ChatGPTWebViewStore? {
+        let key = AIProfileSessionKey(providerID: .chatGPT, profileID: profile.id)
+        guard let old = stores[key] else { return nil }
+        let provider = old.provider
+        let current = old.webView.url
+        let target = current.flatMap { provider.isAuthenticatedContentURL($0) ? $0 : nil } ?? provider.startURL
+        let replacement = ChatGPTWebViewStore(provider: provider, preferredCheckpointURL: target,
+            recoveryDataStore: old.webView.configuration.websiteDataStore,
+            profile: profile, onDetectedDisplayName: onName)
+        replacement.updateChatPerformanceConfiguration(chatPerformanceConfiguration)
+        replacement.updateLatestExchangeConfiguration(chatPerformanceConfiguration)
+        replacement.updateChatGPTMobileWebFallback(chatPerformanceConfiguration.chatGPTMobileWebFallbackEnabled)
+        old.retireForRecovery()
+        stores[key] = replacement
+        replacement.loadRecoveryPage(target)
+        DeveloperLiveInterceptorModel.native("webview", "view_replaced", detail: "manual refresh; retained profile store")
+        return replacement
+    }
+
     func updateChatPerformanceConfiguration(_ configuration: ChatPerformanceConfiguration) {
         guard chatPerformanceConfiguration != configuration else {
             return

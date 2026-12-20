@@ -43,6 +43,7 @@ final class ChatGPTWebViewStore: ObservableObject {
         provider: AIProvider = AIProviderID.chatGPT.provider,
         initialURL: URL? = nil,
         preferredCheckpointURL: URL? = nil,
+        recoveryDataStore: WKWebsiteDataStore? = nil,
         profile: ChatGPTProfile = ChatGPTProfile(
             id: ChatGPTProfile.primaryID,
             displayName: "Current User",
@@ -96,6 +97,10 @@ final class ChatGPTWebViewStore: ObservableObject {
         let usesSystemContainer = !CPContextPortIsContainerFree()
         configuration.websiteDataStore = profile.kind == .primary && usesSystemContainer
             ? .default() : .nonPersistent()
+        if let recoveryDataStore {
+            configuration.websiteDataStore = recoveryDataStore
+            configuration.processPool = WKProcessPool()
+        }
         configuration.allowsInlineMediaPlayback = true
         if provider.id == .chatGPT || provider.id == .claude || provider.id == .grok || provider.id == .deepSeek {
             // ChatGPT can dispatch links through window.open after an asynchronous UI action.
@@ -124,7 +129,7 @@ final class ChatGPTWebViewStore: ObservableObject {
                 )
             )
 
-            if shouldRestorePersistentSession,
+            if recoveryDataStore == nil, shouldRestorePersistentSession,
                let restoreScript = browserStateVault.documentStartRestoreScript(
                 profileID: storageProfileID,
                 overwriteExistingValues: profile.kind == .saved
@@ -212,11 +217,24 @@ final class ChatGPTWebViewStore: ObservableObject {
                 defer { self.initialLoadTask = nil }
                 await self.restorePersistentProfileCookies()
                 guard !Task.isCancelled, self.webView.url == nil, !self.webView.isLoading else { return }
-                self.webView.load(URLRequest(url: self.initialURL))
+                self.webView.load(URLRequest(url: self.preparedChatURL(self.initialURL)))
             }
         } else {
-            webView.load(URLRequest(url: initialURL))
+            webView.load(URLRequest(url: preparedChatURL(initialURL)))
         }
+    }
+
+    func retireForRecovery() {
+        sessionMutationGeneration += 1
+        delayedCaptureTask?.cancel()
+        stopCurrentActivity()
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+    }
+
+    func loadRecoveryPage(_ url: URL) {
+        didPrepareInitialLoad = true
+        webView.load(URLRequest(url: preparedChatURL(url), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60))
     }
 
     func stopCurrentActivity() {
@@ -232,7 +250,7 @@ final class ChatGPTWebViewStore: ObservableObject {
         if webView.url == nil {
             initialLoadTask?.cancel()
             if didPrepareInitialLoad {
-                webView.load(URLRequest(url: initialURL))
+                webView.load(URLRequest(url: preparedChatURL(initialURL)))
             } else {
                 loadIfNeeded()
             }

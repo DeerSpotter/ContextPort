@@ -3,6 +3,7 @@ import WebKit
 
 private final class ChatGPTMobileFallbackState: NSObject {
     var isEnabled = false
+    var nativeBaseURL: String?
     var isScriptInstalled = false
     var bridge: ChatGPTMobileFallbackScriptBridge?
 }
@@ -53,6 +54,20 @@ private final class ChatGPTMobileFallbackRegistry {
 extension ChatGPTWebViewStore {
     static let chatGPTMobileFallbackReadyMessageName = "contextPortChatGPTMobileFallbackReady"
 
+    func preparedChatURL(_ url: URL) -> URL {
+        guard provider.id == .chatGPT, url.scheme == "https",
+              let host = url.host?.lowercased(), host == "chatgpt.com" || host.hasSuffix(".chatgpt.com"),
+              url.deletingLastPathComponent().lastPathComponent == "c",
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        let state = ChatGPTMobileFallbackRegistry.shared.state(for: self)
+        var items = parts.queryItems ?? []
+        guard state.isEnabled, !items.contains(where: { $0.name == "mweb_fallback" }) else { return url }
+        items.append(URLQueryItem(name: "mweb_fallback", value: "1"))
+        parts.queryItems = items
+        state.nativeBaseURL = url.absoluteString
+        return parts.url ?? url
+    }
+
     func updateChatGPTMobileWebFallback(_ isEnabled: Bool) {
         guard provider.id == .chatGPT else { return }
 
@@ -66,6 +81,8 @@ extension ChatGPTWebViewStore {
         guard provider.id == .chatGPT else { return }
 
         let state = ChatGPTMobileFallbackRegistry.shared.state(for: self)
+        let baseData = try? JSONEncoder().encode(state.nativeBaseURL ?? "")
+        let baseLiteral = baseData.flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
         let enabledLiteral = state.isEnabled ? "true" : "false"
         let script = #"""
         (() => {
@@ -116,7 +133,7 @@ extension ChatGPTWebViewStore {
             return false;
           }
 
-          if (ownedURL === currentBaseURL && currentURL.searchParams.get('mweb_fallback') === '1') {
+          if ((ownedURL === currentBaseURL || currentBaseURL === \#(baseLiteral)) && currentURL.searchParams.get('mweb_fallback') === '1') {
             try {
               sessionStorage.removeItem(ownedURLKey);
             } catch (_) {}
@@ -140,13 +157,6 @@ extension ChatGPTWebViewStore {
         controller.add(bridge, name: Self.chatGPTMobileFallbackReadyMessageName)
         controller.addUserScript(
             WKUserScript(
-                source: Self.chatGPTMobileFallbackDocumentStartScript,
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: true
-            )
-        )
-        controller.addUserScript(
-            WKUserScript(
                 source: Self.chatGPTMobileFallbackReadyScript,
                 injectionTime: .atDocumentEnd,
                 forMainFrameOnly: true
@@ -156,43 +166,6 @@ extension ChatGPTWebViewStore {
         state.bridge = bridge
         state.isScriptInstalled = true
     }
-
-    private static let chatGPTMobileFallbackDocumentStartScript = #"""
-    (() => {
-      const enabledKey = 'contextport_chatgpt_mweb_fallback_enabled';
-      const ownedURLKey = 'contextport_chatgpt_mweb_fallback_owned_url';
-
-      let enabled = false;
-      try {
-        enabled = localStorage.getItem(enabledKey) === 'true';
-      } catch (_) {}
-      if (!enabled) return;
-
-      let url;
-      try {
-        url = new URL(location.href);
-      } catch (_) {
-        return;
-      }
-
-      const host = url.hostname.toLowerCase();
-      if (host !== 'chatgpt.com' && !host.endsWith('.chatgpt.com')) return;
-
-      const components = url.pathname.split('/').filter(Boolean);
-      const conversationIndex = components.indexOf('c');
-      if (conversationIndex < 0 || conversationIndex >= components.length - 1) return;
-      if (url.searchParams.has('mweb_fallback')) return;
-
-      const ownedURL = new URL(url.toString());
-      ownedURL.searchParams.delete('mweb_fallback');
-      try {
-        sessionStorage.setItem(ownedURLKey, ownedURL.toString());
-      } catch (_) {}
-
-      url.searchParams.set('mweb_fallback', '1');
-      location.replace(url.toString());
-    })();
-    """#
 
     private static let chatGPTMobileFallbackReadyScript = #"""
     (() => {

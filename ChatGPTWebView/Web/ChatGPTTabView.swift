@@ -1,3 +1,4 @@
+import WebKit
 import SwiftUI
 import UIKit
 
@@ -40,6 +41,7 @@ struct AIChatTabView: View {
     @State private var isSavingContext = false
     @State private var isPastingContext = false
     @State private var isAttachingFiles = false
+    @State private var recoveryID = UUID()
     @State private var isHardRefreshing = false
     @State private var isKeyboardVisible = false
     @State private var isShowingSaveContextOptions = false
@@ -58,7 +60,7 @@ struct AIChatTabView: View {
 
     var body: some View {
         SecureChatGPTWebView(store: webViewStore)
-            .id(activeSessionID)
+            .id(activeSessionID + recoveryID.uuidString)
             .onReceive(NotificationCenter.default.publisher(for: ChatHealth.authorize)) { _ in
                 ChatHealth.bind(webViewStore.webView, activeSessionID)
             }
@@ -66,7 +68,7 @@ struct AIChatTabView: View {
             // it simply because activation changed the active chat or folder.
             // Do not cancel a claimed request merely because iOS suspends the scene.
             // The shared presentation gate pauses scanning and delivery until active.
-            .task(id: [activeSessionID, String(automaticCompanion && automaticRequests)]) {
+            .task(id: [activeSessionID, recoveryID.uuidString, String(automaticCompanion && automaticRequests)]) {
                 guard provider.id == .chatGPT else { ChatHealth.monitorStatus("Unsupported provider."); return }
                 guard automaticCompanion && automaticRequests else {
                     WatcherActivity.shared.clear(profile: activeSessionID)
@@ -732,6 +734,38 @@ struct AIChatTabView: View {
         appModel.statusMessage = "Hard refreshing \(provider.displayName)..."
 
         Task { @MainActor in
+            if provider.id == .chatGPT {
+                let session = activeSessionID
+                defer { isHardRefreshing = false }
+                guard let fresh = sessionPool.rebuildChatView(profile: activeProfile, onName: { id, name in
+                    profileManager.updateDetectedDisplayName(name, for: id, providerID: .chatGPT)
+                }) else {
+                    appModel.statusMessage = "Could not recreate the ChatGPT view."
+                    return
+                }
+                recoveryID = UUID()
+                scrollPause.activate(fresh.webView)
+                let deadline = ProcessInfo.processInfo.systemUptime + 25
+                while ProcessInfo.processInfo.systemUptime < deadline {
+                    try? await Task.sleep(nanoseconds: 600_000_000)
+                    guard !Task.isCancelled, session == activeSessionID, fresh === webViewStore else { return }
+                    guard !fresh.webView.isLoading, fresh.webView.url != nil else { continue }
+                    let probe = "return !!document.querySelector('#prompt-textarea, textarea, [contenteditable=true], [data-message-author-role]');"
+                    do {
+                        let ready = try await ChatHealth.boundedRead(fresh.webView, script: probe, arguments: [:], seconds: 2)
+                        if ready as? Bool == true {
+                            appModel.statusMessage = "ChatGPT responded after refresh."
+                            DeveloperLiveInterceptorModel.native("webview", "refresh_dom_ready", detail: "composer or message present")
+                            return
+                        }
+                    } catch {
+                        DeveloperLiveInterceptorModel.native("webview", "refresh_probe_failed", detail: String((error as NSError).code))
+                    }
+                }
+                appModel.statusMessage = "ChatGPT did not show a composer or message within 25 seconds."
+                DeveloperLiveInterceptorModel.native("webview", "refresh_timeout", detail: "no confirmed chat UI")
+                return
+            }
             await webViewStore.hardRefreshCurrentSession()
             isHardRefreshing = false
             appModel.statusMessage = "Hard refresh completed for \(provider.displayName)."
