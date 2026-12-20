@@ -109,6 +109,13 @@ final class DeveloperLiveInterceptorModel: ObservableObject {
         return "\(value.domain) code=\(value.code)"
     }
 
+    static func replaceCapturedView(_ old: WKWebView, with replacement: WKWebView) {
+        guard let capture = activeCapture, capture.isCapturing,
+              let index = capture.sessions.firstIndex(where: { $0.webView === old }) else { return }
+        let session = capture.sessions[index]
+        capture.sessions[index] = DeveloperWebViewSession(id: session.id, title: session.title, webView: replacement)
+    }
+
     private var sessions: [DeveloperWebViewSession] = []
     private var pollTask: Task<Void, Never>?
     private var captureBodyPreviews = false
@@ -157,6 +164,7 @@ final class DeveloperLiveInterceptorModel: ObservableObject {
         pollTask = nil
 
         let sessions = self.sessions
+        self.sessions.removeAll()
         Task { @MainActor in
             for session in sessions {
                 _ = try? await ChatHealth.boundedRead(session.webView, script: DeveloperLiveInterceptorScript.disable, arguments: [:], seconds: 3)
@@ -184,6 +192,7 @@ final class DeveloperLiveInterceptorModel: ObservableObject {
 
         for session in sessions {
             guard !Task.isCancelled, isCapturing else { return }
+            guard sessions.contains(where: { $0.webView === session.webView }) else { continue }
             do {
                 if let web = session.webView as? ContextPortChatWebView {
                     Self.native("webview", "input_state",
@@ -193,6 +202,7 @@ final class DeveloperLiveInterceptorModel: ObservableObject {
                 let raw = try await ChatHealth.boundedRead(session.webView,
                     script: DeveloperLiveInterceptorScript.installAndDrain, arguments: [:], seconds: 3)
                 guard !Task.isCancelled, isCapturing else { return }
+                guard sessions.contains(where: { $0.webView === session.webView }) else { continue }
                 guard let json = raw as? String,
                       let data = json.data(using: .utf8) else { continue }
 

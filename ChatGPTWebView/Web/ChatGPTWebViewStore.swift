@@ -7,6 +7,32 @@ import WebKit
 // Observe native hit testing without changing UIKit's result or registering gestures.
 @MainActor
 final class ContextPortChatWebView: WKWebView {
+    private var pendingPresentation: (() -> Void)?
+
+    func whenPresented(_ action: @escaping () -> Void) {
+        pendingPresentation = action
+        startIfPresented()
+    }
+
+    func cancelPendingPresentation() { pendingPresentation = nil }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        startIfPresented()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        startIfPresented()
+    }
+
+    private func startIfPresented() {
+        guard let start = pendingPresentation, window != nil,
+              bounds.width > 1, bounds.height > 1 else { return }
+        pendingPresentation = nil
+        start()
+    }
+
     private(set) var touchHitTests = 0
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let target = super.hitTest(point, with: event)
@@ -204,6 +230,12 @@ final class ChatGPTWebViewStore: ObservableObject {
     }
     #endif
 
+    func loadPresentedChatIfNeeded() {
+        guard !didPrepareInitialLoad else { return }
+        guard let view = webView as? ContextPortChatWebView else { loadIfNeeded(); return }
+        view.whenPresented { [weak self] in self?.loadIfNeeded() }
+    }
+
     func loadIfNeeded() {
         #if DEBUG && targetEnvironment(simulator)
         // Documented offline UI fixture. Exercises the real WebKit delegates; never
@@ -251,10 +283,15 @@ final class ChatGPTWebViewStore: ObservableObject {
 
     func loadRecoveryPage(_ url: URL) {
         didPrepareInitialLoad = true
-        webView.load(URLRequest(url: preparedChatURL(url), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60))
+        let request = URLRequest(url: preparedChatURL(url), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+        guard let view = webView as? ContextPortChatWebView else { webView.load(request); return }
+        view.whenPresented { [weak self] in
+            self?.webView.load(request)
+        }
     }
 
     func stopCurrentActivity() {
+        (webView as? ContextPortChatWebView)?.cancelPendingPresentation()
         initialLoadTask?.cancel()
         webView.stopLoading()
     }

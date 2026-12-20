@@ -6,11 +6,11 @@ struct SecureChatGPTWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         if store.provider.id == .chatGPT { CPAttachChatScrollRecovery(store.webView) }
-        store.loadIfNeeded()
+        store.loadPresentedChatIfNeeded()
         return store.webView
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
-        store.loadIfNeeded()
+        store.loadPresentedChatIfNeeded()
     }
 }

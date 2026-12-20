@@ -191,6 +191,7 @@ final class ChatGPTProfileSessionPool: NSObject, ObservableObject {
         replacement.updateChatGPTMobileWebFallback(chatPerformanceConfiguration.chatGPTMobileWebFallbackEnabled)
         old.retireForRecovery()
         stores[key] = replacement
+        DeveloperLiveInterceptorModel.replaceCapturedView(old.webView, with: replacement.webView)
         replacement.loadRecoveryPage(target)
         DeveloperLiveInterceptorModel.native("webview", "view_replaced", detail: "manual refresh; retained profile store")
         return replacement

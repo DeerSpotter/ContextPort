@@ -772,20 +772,35 @@ struct AIChatTabView: View {
                 while ProcessInfo.processInfo.systemUptime < deadline {
                     try? await Task.sleep(nanoseconds: 600_000_000)
                     guard !Task.isCancelled, session == activeSessionID, fresh === webViewStore else { return }
-                    guard !fresh.webView.isLoading, fresh.webView.url != nil else { continue }
-                    let probe = "return !!document.querySelector('#prompt-textarea, textarea, [contenteditable=true], [data-message-author-role]');"
+                    guard !fresh.webView.isLoading, fresh.webView.url != nil,
+                          fresh.webView.window != nil, fresh.webView.bounds.width > 1,
+                          fresh.webView.bounds.height > 1 else { continue }
+                    let probe = """
+                    if (document.hidden || document.readyState === 'loading') return false;
+                    const visible = el => {
+                      const r = el.getBoundingClientRect();
+                      const x = Math.max(0, r.left), y = Math.max(0, r.top);
+                      const right = Math.min(innerWidth, r.right), bottom = Math.min(innerHeight, r.bottom);
+                      if (right <= x || bottom <= y || el.closest('[inert],[aria-hidden=true]')) return false;
+                      const hit = document.elementFromPoint((x + right)/2, (y + bottom)/2);
+                      return !!hit && el.contains(hit);
+                    };
+                    const composer = [...document.querySelectorAll('#prompt-textarea,textarea:not(:disabled),[contenteditable=true]')].some(visible);
+                    if (!composer) return false;
+                    return !location.pathname.includes('/c/') || !!document.querySelector('[data-message-author-role], [data-testid^="conversation-turn-"]');
+                    """
                     do {
                         let ready = try await ChatHealth.boundedRead(fresh.webView, script: probe, arguments: [:], seconds: 2)
-                        if ready as? Bool == true {
-                            appModel.statusMessage = "ChatGPT responded after refresh."
-                            DeveloperLiveInterceptorModel.native("webview", "refresh_dom_ready", detail: "composer or message present")
+                        if ready as? Bool == true, session == activeSessionID, fresh === webViewStore, fresh.webView.window != nil {
+                            appModel.statusMessage = "ChatGPT controls are visible after refresh."
+                            DeveloperLiveInterceptorModel.native("webview", "refresh_dom_ready", detail: "visible composer passed hit test and route check")
                             return
                         }
                     } catch {
                         DeveloperLiveInterceptorModel.native("webview", "refresh_probe_failed", detail: String((error as NSError).code))
                     }
                 }
-                appModel.statusMessage = "ChatGPT did not show a composer or message within 25 seconds."
+                appModel.statusMessage = "Could not verify visible ChatGPT controls and conversation within 25 seconds."
                 DeveloperLiveInterceptorModel.native("webview", "refresh_timeout", detail: "no confirmed chat UI")
                 return
             }
