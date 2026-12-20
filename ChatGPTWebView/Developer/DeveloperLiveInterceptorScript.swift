@@ -52,6 +52,19 @@ enum DeveloperLiveInterceptorScript {
         state.observer.observe({entryTypes:['resource']});
         window[key] = state;
     }
+    if (location.hostname === 'chatgpt.com' || location.hostname === 'claude.ai') {
+        const now = performance.now();
+        if (!state.nextHealth || now >= state.nextHealth) {
+            state.nextHealth = now + 3000;
+            const nav = performance.getEntriesByType('navigation')[0];
+            const composer = !!document.querySelector('#prompt-textarea,textarea,[contenteditable=true]');
+            const streaming = !!document.querySelector('[data-testid=stop-button],[data-is-streaming=true]');
+            state.record({kind:'health',phase:'page_probe',detail:
+                'ready=' + document.readyState + ' visibility=' + document.visibilityState +
+                ' navigation=' + (nav?.type || 'unknown') + ' ageMs=' + Math.round(now) +
+                ' composer=' + composer + ' streamingMarker=' + streaming});
+        }
+    }
     const health = window.__cpScriptHealth;
     if (health && state.lastCounts !== health.loaded + ':' + health.failed) {
         state.lastCounts = health.loaded + ':' + health.failed;

@@ -703,6 +703,7 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
             cookieStore.add(self)
         }
 
+        DeveloperLiveInterceptorModel.native("webview", "view_attached", detail: "provider=\(provider.id.rawValue)")
         if provider.id == .claude {
             inspectClaudeSessionCookie(in: cookieStore)
         }
@@ -710,6 +711,7 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == Self.profileLogoutMessageName else { return }
+        if provider.id == .claude { claudeSessionCookieSeen = false }
         logoutDetectedHandler?()
     }
 
@@ -1164,6 +1166,7 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
         hostView.addSubview(popupWebView)
 
         let popupID = ObjectIdentifier(popupWebView)
+        if provider.id == .claude { claudeSessionCookieSeen = false }
         authPopupWebViews[popupID] = popupWebView
 
         return popupWebView
@@ -1330,10 +1333,19 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
                 self.claudeSessionCookieSeen = true
 
                 let popups = Array(self.authPopupWebViews.values)
+                // Restoring cookies can precede the first navigation. Only a real
+                // popup needs a handoff. Inline login owns its own redirect.
+                guard !popups.isEmpty else {
+                    DeveloperLiveInterceptorModel.native("webview", "claude_cookie_observed",
+                        detail: "no popup; existing navigation retained")
+                    return
+                }
                 for popup in popups {
                     self.closeAuthPopup(popup)
                 }
 
+                DeveloperLiveInterceptorModel.native("webview", "claude_popup_complete",
+                    detail: "closing auth popup and resuming main session")
                 self.completeProviderAuthentication()
             }
         }
