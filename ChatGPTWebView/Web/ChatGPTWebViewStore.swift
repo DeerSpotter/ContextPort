@@ -126,6 +126,9 @@ final class ChatGPTWebViewStore: ObservableObject {
 
         if provider.id == .chatGPT {
             configuration.userContentController.addUserScript(WKUserScript(
+                source: ChatGPTEvaluationOverflow.source, injectionTime: .atDocumentStart,
+                forMainFrameOnly: true, in: .page))
+            configuration.userContentController.addUserScript(WKUserScript(
                 source: DeveloperLiveInterceptorScript.scriptHealth, injectionTime: .atDocumentStart,
                 forMainFrameOnly: true, in: .defaultClient))
             WatcherScrollPause.shared.install(on: configuration.userContentController)
@@ -1556,4 +1559,123 @@ private final class ContextPortDownloadPreview: QLPreviewController, QLPreviewCo
     func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
         file as NSURL
     }
+}
+
+// Page-world exception restricted to ChatGPT's disposable Statsig evaluations.
+// Session-local, synchronous Map with asynchronous IndexedDB backing. A cold
+// read before hydration can miss. Native key enumeration excludes overflow.
+// No durable login data is handled by this adapter.
+private enum ChatGPTEvaluationOverflow {
+    static let source = #"""
+    (() => {
+      'use strict';
+      if (location.origin !== 'https://chatgpt.com' || window.top !== window) return;
+      let storage;
+      try { storage = window.localStorage; } catch { return; }
+      const prefix = 'statsig.cached.evaluations.';
+      const index = 'statsig.last_modified_time.evaluations';
+      const eligible = key => typeof key === 'string' && (key === index || key.startsWith(prefix));
+      const marker = '__contextport_statsig_overflow_v1';
+      const proto = Storage.prototype;
+      const {getItem, setItem, removeItem, clear} = proto;
+      const memory = new Map();
+      const touched = new Set();
+      let cleared = false, opening;
+      const report = error => console.warn('ContextPort evaluation cache:', error?.name || 'unavailable');
+      function database() {
+        if (!opening) opening = new Promise((resolve, reject) => {
+          const req = indexedDB.open('ContextPort.StatsigOverflow.v1', 1);
+          req.onupgradeneeded = () => req.result.createObjectStore('entries');
+          req.onerror = () => reject(req.error);
+          req.onblocked = () => report({name:'DatabaseBlocked'});
+          req.onsuccess = () => {
+            const db = req.result;
+            db.onversionchange = () => { db.close(); opening = null; };
+            resolve(db);
+          };
+        }).catch(error => { opening = null; throw error; });
+        return opening;
+      }
+      let versions = Object.create(null);
+      try {
+        const saved = JSON.parse(getItem.call(sessionStorage,marker) || '{}');
+        for (const [key,id] of Object.entries(saved)) {
+          if (eligible(key) && typeof id === 'string') versions[key] = id;
+        }
+      } catch (error) { report(error); }
+      function checkpoint() {
+        try {
+          if (Object.keys(versions).length) setItem.call(sessionStorage,marker,JSON.stringify(versions));
+          else removeItem.call(sessionStorage,marker);
+        } catch (error) { report(error); }
+      }
+      function update(key, value) {
+        const old = versions[key];
+        if (value === null && !old) return;
+        const id = value === null ? null : Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+        if (id) versions[key] = id;
+        else delete versions[key];
+        checkpoint();
+        database().then(db => {
+          const tx = db.transaction('entries','readwrite');
+          tx.onabort = () => report(tx.error);
+          const table = tx.objectStore('entries');
+          if (old) table.delete(old);
+          if (id && versions[key] === id) table.put(value,id);
+        }).catch(report);
+      }
+      const pending = Object.entries(versions);
+      if (pending.length) database().then(db => {
+        const table = db.transaction('entries').objectStore('entries');
+        for (const [key,id] of pending) {
+          const req = table.get(id);
+          req.onsuccess = () => {
+            if (cleared || touched.has(key) || versions[key] !== id) return;
+            if (typeof req.result === 'string' && getItem.call(storage,key) === null)
+              memory.set(key,req.result);
+          };
+          req.onerror = () => report(req.error);
+        }
+      }).catch(report);
+      proto.getItem = function(key) {
+        if (this === storage && memory.has(key)) return memory.get(key);
+        return getItem.apply(this,arguments);
+      };
+      proto.setItem = function(key,value) {
+        if (this !== storage || !eligible(key) || arguments.length < 2 || typeof value !== 'string')
+          return setItem.apply(this,arguments);
+        try { setItem.call(storage,key,value); }
+        catch (error) {
+          if (error.name !== 'QuotaExceededError') throw error;
+          // Keep synchronous reads correct even while IndexedDB is opening.
+          memory.set(key,value);
+          touched.add(key);
+          removeItem.call(storage,key);
+          update(key,value);
+          return;
+        }
+        touched.add(key);
+        memory.delete(key);
+        update(key,null);
+      };
+      proto.removeItem = function(key) {
+        const result = removeItem.apply(this,arguments);
+        if (this === storage && eligible(key)) {
+          touched.add(key);
+          memory.delete(key);
+          update(key,null);
+        }
+        return result;
+      };
+      proto.clear = function() {
+        const result = clear.apply(this,arguments);
+        if (this === storage) {
+          cleared = true;
+          memory.clear();
+          for (const key of Object.keys(versions)) update(key,null);
+        }
+        return result;
+      };
+    })();
+    """#
 }
