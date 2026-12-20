@@ -185,6 +185,11 @@ final class DeveloperLiveInterceptorModel: ObservableObject {
         for session in sessions {
             guard !Task.isCancelled, isCapturing else { return }
             do {
+                if let web = session.webView as? ContextPortChatWebView {
+                    Self.native("webview", "input_state",
+                        detail: "hitTests=\(web.touchHitTests) attached=\(web.window != nil) interaction=\(web.isUserInteractionEnabled) loading=\(web.isLoading) progress=\(Int(web.estimatedProgress * 100))",
+                        sessionID: session.id, distinct: true)
+                }
                 let raw = try await ChatHealth.boundedRead(session.webView,
                     script: DeveloperLiveInterceptorScript.installAndDrain, arguments: [:], seconds: 3)
                 guard !Task.isCancelled, isCapturing else { return }

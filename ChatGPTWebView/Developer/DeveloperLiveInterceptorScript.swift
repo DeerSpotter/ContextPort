@@ -27,6 +27,7 @@ enum DeveloperLiveInterceptorScript {
     static let disable = """
     const key = '__cpPassiveResources';
     window[key]?.observer?.disconnect();
+    window[key]?.detachInput?.();
     delete window[key];
     return true;
     """
@@ -41,6 +42,25 @@ enum DeveloperLiveInterceptorScript {
             state.events.push({ ...event, timestamp: Date.now(), id: String(performance.timeOrigin || Date.now()) + '-' + (++state.sequence) });
         };
         state.record = record;
+        if (location.hostname === 'chatgpt.com' || location.hostname === 'claude.ai') {
+            const counts = state.input = {touchstart:0, touchend:0, touchcancel:0, click:0, cancelledClicks:0, errors:0, rejections:0};
+            const observe = e => {
+                if (!e.isTrusted) return;
+                counts[e.type]++;
+                if (e.type === 'click') queueMicrotask(() => { if (e.defaultPrevented) counts.cancelledClicks++; });
+            };
+            const error = e => { if (e.target === window) counts.errors++; };
+            const rejected = () => { counts.rejections++; };
+            const types = ['touchstart','touchend','touchcancel','click'];
+            for (const type of types) window.addEventListener(type,observe,{capture:true,passive:true});
+            window.addEventListener('error',error,true);
+            window.addEventListener('unhandledrejection',rejected,true);
+            state.detachInput = () => {
+                for (const type of types) window.removeEventListener(type,observe,true);
+                window.removeEventListener('error',error,true);
+                window.removeEventListener('unhandledrejection',rejected,true);
+            };
+        }
         record({kind:'navigation',phase:'document',url:location.href,detail:'Passive timing only. Browser body previews unavailable.'});
         state.observer = new PerformanceObserver(list => {
             for (const e of list.getEntries()) {
@@ -59,10 +79,30 @@ enum DeveloperLiveInterceptorScript {
             const nav = performance.getEntriesByType('navigation')[0];
             const composer = !!document.querySelector('#prompt-textarea,textarea,[contenteditable=true]');
             const streaming = !!document.querySelector('[data-testid=stop-button],[data-is-streaming=true]');
+            const turns = document.querySelectorAll('[data-message-author-role]');
+            const last = turns[turns.length - 1];
+            const role = last?.getAttribute('data-message-author-role');
+            const assistant = role === 'assistant';
+            const replyLength = assistant ? (last.textContent || '').length : 0;
+            const progress = turns.length + ':' + role + ':' + replyLength + ':' + streaming;
+            if (state.turnProgress !== progress) {
+                state.turnProgress = progress;
+                state.lastProgressAt = now;
+            }
+            const idle = Math.floor((now - state.lastProgressAt) / 1000);
             state.record({kind:'health',phase:'page_probe',detail:
                 'ready=' + document.readyState + ' visibility=' + document.visibilityState +
                 ' navigation=' + (nav?.type || 'unknown') + ' ageMs=' + Math.round(now) +
-                ' composer=' + composer + ' streamingMarker=' + streaming});
+                ' composer=' + composer + ' streamingMarker=' + streaming +
+                ' turns=' + turns.length + ' lastRole=' + (assistant ? 'assistant' : role === 'user' ? 'user' : 'other') +
+                ' replyChars=' + replyLength + ' unchangedSeconds=' + idle});
+        }
+    }
+    if (state.input) {
+        const detail = JSON.stringify(state.input);
+        if (detail !== state.previousInput) {
+            state.previousInput = detail;
+            state.record({kind:'health',phase:'input_state',detail});
         }
     }
     const health = window.__cpScriptHealth;

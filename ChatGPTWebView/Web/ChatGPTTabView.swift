@@ -41,6 +41,7 @@ struct AIChatTabView: View {
     @State private var isSavingContext = false
     @State private var isPastingContext = false
     @State private var isAttachingFiles = false
+    @State private var watcherAvailableHeight: CGFloat = 0
     @State private var recoveryID = UUID()
     @State private var isHardRefreshing = false
     @State private var isKeyboardVisible = false
@@ -158,16 +159,23 @@ struct AIChatTabView: View {
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
+            .background {
+                GeometryReader { geometry in
+                    Color.clear
+                        .onAppear { watcherAvailableHeight = geometry.size.height }
+                        .onChange(of: geometry.size.height) { watcherAvailableHeight = $0 }
+                }
+                .allowsHitTesting(false)
+            }
             .overlay(alignment: .top) {
                 if !devicePanel {
-                    GeometryReader { geometry in
                         WatcherDrawer(
                             scope: provider.id == .chatGPT && !healthThread.isEmpty &&
                                 ChatHealth.thread(webViewStore.webView, activeSessionID) == healthThread ? healthThread : nil,
                             active: canPresentCommand,
                             automaticEnabled: automaticCompanion && automaticRequests,
                             typing: isKeyboardVisible,
-                            maxDetailHeight: min(460, max(0, geometry.size.height - WatcherDrawer.headerHeight - 48)),
+                            maxDetailHeight: min(460, max(0, watcherAvailableHeight - WatcherDrawer.headerHeight - 48)),
                             onWorkspace: onOpenWorkspace,
                             onSendReport: sendWatcherSnapshot,
                             reportBusy: watcherReportTask != nil,
@@ -181,7 +189,7 @@ struct AIChatTabView: View {
                         )
                         .id(activeSessionID + "|" + healthThread)
                         .frame(maxWidth: .infinity, alignment: .top)
-                    }
+                        .contentShape(Rectangle())
                 }
             }
             // Approval controls are outside the watcher overlay and keep

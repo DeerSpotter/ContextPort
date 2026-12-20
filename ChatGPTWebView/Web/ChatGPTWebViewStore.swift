@@ -4,6 +4,17 @@ import SafariServices
 import UIKit
 import WebKit
 
+// Observe native hit testing without changing UIKit's result or registering gestures.
+@MainActor
+final class ContextPortChatWebView: WKWebView {
+    private(set) var touchHitTests = 0
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let target = super.hitTest(point, with: event)
+        if event?.type == .touches, target != nil { touchHitTests &+= 1 }
+        return target
+    }
+}
+
 @MainActor
 final class ChatGPTWebViewStore: ObservableObject {
     let provider: AIProvider
@@ -151,7 +162,7 @@ final class ChatGPTWebViewStore: ObservableObject {
             configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         }
 
-        let webView = WKWebView(frame: .zero, configuration: configuration)
+        let webView: WKWebView = ContextPortChatWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = coordinator
         webView.uiDelegate = coordinator
         webView.allowsBackForwardNavigationGestures = true
