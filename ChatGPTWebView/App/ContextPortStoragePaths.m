@@ -23,6 +23,11 @@ NSString *CPContextPortTemporaryPath(void) {
 // A simulator has its normal app data container.
 BOOL CPContextPortIsContainerFree(void) {
 #if TARGET_OS_SIMULATOR
+#if DEBUG
+    if ([[NSProcessInfo processInfo].arguments containsObject:@"-ContextPortForceContainerFree"]) {
+        return YES;
+    }
+#endif
     return NO;
 #else
     typedef CFTypeRef (*CPCreateTask)(CFAllocatorRef);

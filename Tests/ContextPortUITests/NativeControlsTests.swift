@@ -81,6 +81,47 @@ final class NativeControlsTests: XCTestCase {
         XCTAssertTrue(diagnostic.contains("Embedded MCP: passed"), diagnostic)
     }
 
+    func testPrimaryChatSendsAndRendersStreamedReplyInContainerlessMode() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-ContextPortChatReplyRegressionFixture",
+                                "-ContextPortForceContainerFree",
+                                "-device.autoStart", "NO",
+                                "-device.commandWatcherDisabled", "YES",
+                                "-CheckForUpdatesOnStart", "NO",
+                                "-restoreLastChatEnabled", "NO",
+                                "-developerModeEnabled", "NO"]
+        app.launch()
+
+        XCTAssertTrue(app.staticTexts["Containerless: true"].waitForExistence(timeout: 20),
+                      "Containerless test mode was not selected")
+        XCTAssertTrue(app.staticTexts["WebKit store: persistent"].exists,
+                      "Primary ChatGPT did not use its persistent WebKit store")
+
+        let message = app.textFields["Message"]
+        XCTAssertTrue(message.waitForExistence(timeout: 10), "Chat composer is missing")
+        message.tap()
+        message.typeText("CI message")
+
+        let send = app.buttons["Send test message"]
+        XCTAssertTrue(send.waitForExistence(timeout: 10), "Send control is missing")
+        send.tap()
+
+        XCTAssertTrue(app.staticTexts["User sent: CI message"].waitForExistence(timeout: 10),
+                      "The message was not submitted")
+        XCTAssertTrue(app.staticTexts["Reply part one."].waitForExistence(timeout: 10),
+                      "The first streamed response chunk did not arrive")
+        XCTAssertTrue(app.staticTexts["Reply part two."].waitForExistence(timeout: 10),
+                      "The second streamed response chunk did not arrive")
+        XCTAssertTrue(app.staticTexts["Reply complete"].waitForExistence(timeout: 10),
+                      "The response stream did not complete")
+
+        let settings = app.buttons["contextPortSettings"]
+        XCTAssertTrue(settings.isHittable, "Native app controls stopped responding after the reply")
+        settings.tap()
+        XCTAssertTrue(app.buttons["contextPortSettingsDone"].waitForExistence(timeout: 10),
+                      "Native Settings did not open after the streamed reply")
+    }
+
     func testExternalWebLinksOpenAndReturnToChat() {
         let app = XCUIApplication()
         app.launchArguments += ["-ContextPortLinkRegressionFixture", "-device.autoStart", "NO",

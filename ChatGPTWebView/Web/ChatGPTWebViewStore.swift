@@ -41,6 +41,53 @@ final class ContextPortChatWebView: WKWebView {
     }
 }
 
+#if DEBUG && targetEnvironment(simulator)
+@MainActor
+private final class ChatGPTReplyStreamFixtureHandler: NSObject, WKURLSchemeHandler {
+    private var deliveries: [ObjectIdentifier: Task<Void, Never>] = [:]
+
+    func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
+        guard let url = urlSchemeTask.request.url, url.path == "/stream" else {
+            urlSchemeTask.didFailWithError(URLError(.unsupportedURL))
+            return
+        }
+
+        let response = URLResponse(
+            url: url,
+            mimeType: "text/event-stream",
+            expectedContentLength: -1,
+            textEncodingName: "utf-8"
+        )
+        urlSchemeTask.didReceive(response)
+        let chunks = [
+            "data: {\"delta\":\"Reply part one.\"}\n\n",
+            "data: {\"delta\":\"Reply part two.\"}\n\n",
+            "data: [DONE]\n\n"
+        ]
+        let identifier = ObjectIdentifier(urlSchemeTask as AnyObject)
+        deliveries[identifier] = Task { @MainActor [weak self] in
+            for chunk in chunks {
+                do {
+                    try await Task.sleep(nanoseconds: 180_000_000)
+                } catch {
+                    return
+                }
+                guard let self, !Task.isCancelled else { return }
+                urlSchemeTask.didReceive(Data(chunk.utf8))
+            }
+            guard let self else { return }
+            urlSchemeTask.didFinish()
+            self.deliveries.removeValue(forKey: identifier)
+        }
+    }
+
+    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
+        let identifier = ObjectIdentifier(urlSchemeTask as AnyObject)
+        deliveries.removeValue(forKey: identifier)?.cancel()
+    }
+}
+#endif
+
 @MainActor
 final class ChatGPTWebViewStore: ObservableObject {
     let provider: AIProvider
@@ -126,14 +173,13 @@ final class ChatGPTWebViewStore: ObservableObject {
         self.initialURL = preferredCheckpointURL ?? restoredURL ?? initialURL ?? provider.startURL
 
         let configuration = WKWebViewConfiguration()
-        // iOS 16's default persistent WebKit store follows the system-managed
-        // app container. Container-free packages have our own stable storage
-        // and must use the same isolated WebKit session strategy as saved
-        // profiles. The existing cookie/keychain and browser-state vaults
-        // continue to persist login state without depending on that container.
-        let usesSystemContainer = !CPContextPortIsContainerFree()
-        configuration.websiteDataStore = profile.kind == .primary && usesSystemContainer
-            ? .default() : .nonPersistent()
+        // Keep the primary ChatGPT session in WebKit's full persistent store.
+        // The app's container-free storage vault supplements that store; it
+        // cannot replace IndexedDB, sessionStorage, and other origin state used
+        // by the ChatGPT web app. Additional profiles remain isolated.
+        configuration.websiteDataStore = profile.kind == .primary
+            ? .default()
+            : .nonPersistent()
         if let recoveryDataStore {
             configuration.websiteDataStore = recoveryDataStore
             configuration.processPool = WKProcessPool()
@@ -147,6 +193,12 @@ final class ChatGPTWebViewStore: ObservableObject {
         #if DEBUG && targetEnvironment(simulator)
         if Self.isLinkRegressionFixture {
             configuration.websiteDataStore = .nonPersistent()
+        }
+        if Self.isChatReplyRegressionFixture {
+            configuration.setURLSchemeHandler(
+                ChatGPTReplyStreamFixtureHandler(),
+                forURLScheme: "contextport-chat-test"
+            )
         }
         #endif
 
@@ -225,6 +277,10 @@ final class ChatGPTWebViewStore: ObservableObject {
     private static var isLinkRegressionFixture: Bool {
         ProcessInfo.processInfo.arguments.contains("-ContextPortLinkRegressionFixture")
     }
+
+    private static var isChatReplyRegressionFixture: Bool {
+        ProcessInfo.processInfo.arguments.contains("-ContextPortChatReplyRegressionFixture")
+    }
     #endif
 
     func loadPresentedChatIfNeeded() {
@@ -235,6 +291,77 @@ final class ChatGPTWebViewStore: ObservableObject {
 
     func loadIfNeeded() {
         #if DEBUG && targetEnvironment(simulator)
+        if Self.isChatReplyRegressionFixture {
+            guard !didPrepareInitialLoad else { return }
+            didPrepareInitialLoad = true
+            let containerMode = CPContextPortIsContainerFree() ? "true" : "false"
+            let storeMode = webView.configuration.websiteDataStore.isPersistent ? "persistent" : "nonpersistent"
+            webView.loadHTMLString("""
+                <!doctype html>
+                <html><head><meta name="viewport" content="width=device-width, initial-scale=1">
+                <style>body{font:18px -apple-system;padding:24px}input,button{font:inherit;padding:12px;margin:8px 0}</style>
+                </head><body>
+                <p>Containerless: \(containerMode)</p>
+                <p>WebKit store: \(storeMode)</p>
+                <form id="compose">
+                  <input id="message" aria-label="Message" autocomplete="off">
+                  <button type="submit" aria-label="Send test message">Send test message</button>
+                </form>
+                <p id="sent"></p><div id="reply"></div><p id="status" role="status">Ready</p>
+                <script>
+                const form=document.getElementById('compose');
+                const input=document.getElementById('message');
+                const button=form.querySelector('button');
+                const sent=document.getElementById('sent');
+                const reply=document.getElementById('reply');
+                const status=document.getElementById('status');
+                form.addEventListener('submit',async event=>{
+                  event.preventDefault();
+                  const prompt=input.value.trim();
+                  if(!prompt)return;
+                  button.disabled=true;
+                  sent.textContent='User sent: '+prompt;
+                  status.textContent='Waiting for streamed reply';
+                  let index=0,buffer='';
+                  try{
+                    const response=await fetch('contextport-chat-test://fixture/stream');
+                    const reader=response.body.getReader();
+                    const decoder=new TextDecoder();
+                    while(true){
+                      const result=await reader.read();
+                      if(result.done)break;
+                      buffer+=decoder.decode(result.value,{stream:true});
+                      const events=buffer.split('\\n\\n');
+                      buffer=events.pop();
+                      for(const item of events){
+                        const line=item.split('\\n').find(value=>value.startsWith('data: '));
+                        if(!line)continue;
+                        const payload=line.slice(6);
+                        if(payload==='[DONE]'){
+                          status.textContent='Reply complete';
+                          return;
+                        }
+                        const part=JSON.parse(payload).delta;
+                        const paragraph=document.createElement('p');
+                        paragraph.textContent=part;
+                        reply.appendChild(paragraph);
+                        index++;
+                        status.textContent='Received reply chunk '+index;
+                      }
+                    }
+                    status.textContent='Reply stream ended before completion';
+                  }catch(error){
+                    status.textContent='Reply failed: '+error.name;
+                  }finally{
+                    button.disabled=false;
+                  }
+                });
+                </script>
+                </body></html>
+                """, baseURL: URL(string: "contextport-chat-test://fixture/")!)
+            return
+        }
+
         // Documented offline UI fixture. Exercises the real WebKit delegates; never
         // present in a Release or physical-device build, and no account is required.
         if Self.isLinkRegressionFixture {

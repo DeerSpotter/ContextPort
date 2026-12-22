@@ -43,7 +43,7 @@ jobs:
             xcodebuild -list -json -project ChatGPTWebView.xcodeproj > "$RUNNER_TEMP/contextport-schemes.json"
             python3 Tests/verify_xcode_schemes.py "$RUNNER_TEMP/contextport-schemes.json"
           } 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
-      - name: Test native controls in iOS simulator
+      - name: Test native controls and streamed ChatGPT reply in iOS simulator
         shell: bash
         run: |
           set -euo pipefail
