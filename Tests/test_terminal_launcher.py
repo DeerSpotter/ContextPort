@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import signal
+import select
 import subprocess
 import tempfile
 
@@ -15,15 +16,34 @@ with tempfile.TemporaryDirectory() as temp:
 
     def launch(directory, shell, command=None):
         master, slave = os.openpty()
+        proc = None
         try:
             proc = subprocess.Popen([launcher, directory, shell], stdin=slave,
                                     stdout=slave, stderr=slave, close_fds=True)
+            # Wait for the launched shell to acquire the PTY before sending input.
+            # TIOCSCTTY can flush input written during the launcher startup race.
+            readable, _, _ = select.select([master], [], [], 5)
+            if not readable:
+                raise AssertionError("launched shell did not become interactive on the PTY")
+            output = bytearray(os.read(master, 8192))
             if command:
                 os.write(master, command.encode() + b"\n")
             status = proc.wait(timeout=5)
-            output = os.read(master, 8192)
-            return status, output
+            readable, _, _ = select.select([master], [], [], 1)
+            if readable:
+                try:
+                    output.extend(os.read(master, 8192))
+                except OSError:
+                    pass
+            return status, bytes(output)
         finally:
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=1)
             os.close(slave)
             os.close(master)
 
