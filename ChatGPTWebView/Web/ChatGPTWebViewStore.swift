@@ -88,6 +88,12 @@ private final class ChatGPTReplyStreamFixtureHandler: NSObject, WKURLSchemeHandl
 }
 #endif
 
+// The primary profile uses WebKit's persistent store as its source of truth.
+// Only isolated saved profiles need the separate browser-state snapshots.
+private func usesProfileSnapshotRestoration(_ profile: ChatGPTProfile) -> Bool {
+    profile.kind == .saved
+}
+
 @MainActor
 final class ChatGPTWebViewStore: ObservableObject {
     let provider: AIProvider
@@ -221,7 +227,7 @@ final class ChatGPTWebViewStore: ObservableObject {
                 )
             )
 
-            if recoveryDataStore == nil, shouldRestorePersistentSession,
+            if usesProfileSnapshotRestoration(profile), recoveryDataStore == nil, shouldRestorePersistentSession,
                let restoreScript = browserStateVault.documentStartRestoreScript(
                 profileID: storageProfileID,
                 overwriteExistingValues: profile.kind == .saved
@@ -296,6 +302,7 @@ final class ChatGPTWebViewStore: ObservableObject {
             didPrepareInitialLoad = true
             let containerMode = CPContextPortIsContainerFree() ? "true" : "false"
             let storeMode = webView.configuration.websiteDataStore.isPersistent ? "persistent" : "nonpersistent"
+            let restoreMode = usesProfileSnapshotRestoration(profile) ? "snapshot" : "WebKit only"
             webView.loadHTMLString("""
                 <!doctype html>
                 <html><head><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -303,6 +310,7 @@ final class ChatGPTWebViewStore: ObservableObject {
                 </head><body>
                 <p>Containerless: \(containerMode)</p>
                 <p>WebKit store: \(storeMode)</p>
+                <p>Primary session restore: \(restoreMode)</p>
                 <form id="compose">
                   <input id="message" aria-label="Message" autocomplete="off">
                   <button type="submit" aria-label="Send test message">Send test message</button>
@@ -384,7 +392,7 @@ final class ChatGPTWebViewStore: ObservableObject {
         guard !didPrepareInitialLoad, webView.url == nil, !webView.isLoading else { return }
         didPrepareInitialLoad = true
 
-        if profile.kind != .guest {
+        if usesProfileSnapshotRestoration(profile) {
             initialLoadTask = Task { @MainActor [weak self] in
                 guard let self else { return }
                 defer { self.initialLoadTask = nil }
@@ -625,7 +633,8 @@ final class ChatGPTWebViewStore: ObservableObject {
     }
 
     private func restorePersistentProfileCookies() async {
-        guard browserStateVault.shouldRestoreSession(profileID: storageProfileID) else {
+        guard usesProfileSnapshotRestoration(profile),
+              browserStateVault.shouldRestoreSession(profileID: storageProfileID) else {
             return
         }
 

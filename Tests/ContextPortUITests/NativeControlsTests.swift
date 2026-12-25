@@ -98,6 +98,9 @@ final class NativeControlsTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["WebKit store: persistent"].exists,
                       "Primary ChatGPT did not use its persistent WebKit store")
 
+        XCTAssertTrue(app.staticTexts["Primary session restore: WebKit only"].exists,
+                      "Primary ChatGPT must not reapply saved cookie or localStorage snapshots")
+
         let message = app.textFields["Message"]
         XCTAssertTrue(message.waitForExistence(timeout: 10), "Chat composer is missing")
         message.tap()
