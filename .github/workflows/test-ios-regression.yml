@@ -34,30 +34,119 @@ jobs:
           path: ~/.cache/contextport-python
           key: contextport-python-support-${{ hashFiles('prepare-python.sh') }}
 
+      - name: Identify simulator and toolchain
+        id: simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+          fi
+          python3 - <<'PY'
+          import json, os, subprocess
+          devices = json.loads(subprocess.check_output(
+              ["xcrun", "simctl", "list", "devices", "available", "-j"]))["devices"]
+          candidates = [(runtime, device["name"], device["udid"])
+                        for runtime, entries in devices.items() if "iOS" in runtime
+                        for device in entries if device.get("isAvailable")
+                        and device["name"].startswith("iPhone")]
+          if not candidates:
+              raise SystemExit("error: No available iPhone simulator on runner.")
+          runtime, name, udid = sorted(candidates, reverse=True)[0]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"device-id={udid}", file=output)
+              print(f"runtime={runtime}", file=output)
+              print(f"device-name={name}", file=output)
+          PY
+          toolchain="$(
+            {
+              xcodebuild -version
+              xcrun --sdk iphonesimulator --show-sdk-build-version
+              xcodegen --version
+              sw_vers -buildVersion
+              uname -m
+            } | shasum -a 256 | cut -d ' ' -f 1
+          )"
+          echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Swift package downloads
+        id: packages-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/Library/Caches/ContextPort/SourcePackages
+          key: contextport-spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.simulator.outputs.toolchain }}-${{ hashFiles('project.yml') }}
+
+      - name: Restore simulator build products
+        id: simulator-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/Library/Developer/Xcode/DerivedData/ContextPortRegression/Build/Products
+            ~/Library/Developer/Xcode/DerivedData/ContextPortRegression/Build/Intermediates.noindex
+          key: contextport-simulator-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.simulator.outputs.toolchain }}-${{ steps.simulator.outputs.runtime }}-${{ hashFiles('project.yml', 'prepare-python.sh', '.github/workflows/test-ios-regression.yml') }}-${{ hashFiles('ChatGPTWebView/**', 'AppMemory/**', 'Tests/ContextPortUITests/**', 'ios-mcp/**') }}
+          restore-keys: |
+            contextport-simulator-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.simulator.outputs.toolchain }}-${{ steps.simulator.outputs.runtime }}-${{ hashFiles('project.yml', 'prepare-python.sh', '.github/workflows/test-ios-regression.yml') }}-
+
       - name: Prepare iOS simulator project
         shell: bash
         run: |
           set -euo pipefail
           {
-            if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
+            mkdir -p "$HOME/Library/Caches/ContextPort/SourcePackages"
             bash prepare-python.sh
             xcodegen generate
-            xcodebuild -list -json -project ChatGPTWebView.xcodeproj > "$RUNNER_TEMP/contextport-schemes.json"
+            xcodebuild -list -json -project ChatGPTWebView.xcodeproj \
+              -clonedSourcePackagesDirPath "$HOME/Library/Caches/ContextPort/SourcePackages" \
+              > "$RUNNER_TEMP/contextport-schemes.json"
             python3 Tests/verify_xcode_schemes.py "$RUNNER_TEMP/contextport-schemes.json"
           } 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
-      - name: Test native controls and streamed ChatGPT reply in iOS simulator
+
+      - name: Build simulator test products
+        id: simulator-build
         shell: bash
+        env:
+          SIMULATOR_ID: ${{ steps.simulator.outputs.device-id }}
         run: |
           set -euo pipefail
-          SIMULATOR_ID="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; ids=[v["udid"] for k in sorted(d,reverse=True) if "iOS" in k for v in d[k] if v.get("isAvailable") and v["name"].startswith("iPhone")]; print(ids[0] if ids else "")')"
-          if [[ -z "$SIMULATOR_ID" ]]; then
-            echo "error: No available iPhone simulator on runner." | tee -a "$RUNNER_TEMP/contextport-build.log"
+          xcodebuild build-for-testing -project ChatGPTWebView.xcodeproj -scheme ContextPortRegression \
+            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -derivedDataPath "$HOME/Library/Developer/Xcode/DerivedData/ContextPortRegression" \
+            -clonedSourcePackagesDirPath "$HOME/Library/Caches/ContextPort/SourcePackages" \
+            -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+
+      - name: Save Swift package downloads
+        if: steps.packages-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/Library/Caches/ContextPort/SourcePackages
+          key: ${{ steps.packages-cache.outputs.cache-primary-key }}
+
+      - name: Save simulator build products
+        if: steps.simulator-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/Library/Developer/Xcode/DerivedData/ContextPortRegression/Build/Products
+            ~/Library/Developer/Xcode/DerivedData/ContextPortRegression/Build/Intermediates.noindex
+          key: ${{ steps.simulator-cache.outputs.cache-primary-key }}
+
+      - name: Test native controls and streamed ChatGPT reply in iOS simulator
+        shell: bash
+        env:
+          SIMULATOR_ID: ${{ steps.simulator.outputs.device-id }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          runs=("$HOME/Library/Developer/Xcode/DerivedData/ContextPortRegression/Build/Products/"*.xctestrun)
+          if [[ ${#runs[@]} -ne 1 ]]; then
+            echo "error: Expected one simulator xctestrun file, found ${#runs[@]}." | tee -a "$RUNNER_TEMP/contextport-build.log"
             exit 1
           fi
-          xcodebuild test -project ChatGPTWebView.xcodeproj -scheme ContextPortRegression \
-            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+          xcodebuild test-without-building -xctestrun "${runs[0]}" \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
             -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/ContextPortRegression.xcresult" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+            2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
       - name: Upload simulator results
         if: always() && !cancelled()
         uses: actions/upload-artifact@v4
