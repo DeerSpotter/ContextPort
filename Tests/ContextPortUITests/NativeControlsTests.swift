@@ -81,6 +81,40 @@ final class NativeControlsTests: XCTestCase {
         XCTAssertTrue(diagnostic.contains("Embedded MCP: passed"), diagnostic)
     }
 
+    func testContainerlessChatReceivesRealHTTPSStream() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-ContextPortHTTPSStreamFixture",
+                                "-ContextPortForceContainerFree", "YES",
+                                "-MultiAIActiveProviderID", "chatgpt",
+                                "-device.autoStart", "NO",
+                                "-device.commandWatcherDisabled", "YES",
+                                "-CheckForUpdatesOnStart", "NO",
+                                "-restoreLastChatEnabled", "NO",
+                                "-developerModeEnabled", "NO"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Storage mode: containerless"].waitForExistence(timeout: 30),
+                      "Containerless HTTPS page did not load")
+        XCTAssertTrue(app.staticTexts["HTTPS secure context"].exists,
+                      "WebKit did not establish a secure context")
+        let message = app.textFields["Message"]
+        XCTAssertTrue(message.waitForExistence(timeout: 10))
+        message.tap()
+        message.typeText("CI message")
+        let send = app.buttons["Send test message"]
+        XCTAssertTrue(send.waitForExistence(timeout: 10))
+        send.tap()
+        XCTAssertTrue(app.staticTexts["Network echo: CI message"].waitForExistence(timeout: 15),
+                      "The HTTPS server did not return the submitted message")
+        XCTAssertTrue(app.staticTexts["Network second chunk."].waitForExistence(timeout: 15),
+                      "The second network chunk did not arrive")
+        XCTAssertTrue(app.staticTexts["Network reply complete"].waitForExistence(timeout: 15),
+                      "The HTTPS stream did not complete")
+        let settings = app.buttons["contextPortSettings"]
+        XCTAssertTrue(settings.isHittable, "Native controls stopped responding")
+        settings.tap()
+        XCTAssertTrue(app.buttons["contextPortSettingsDone"].waitForExistence(timeout: 10))
+    }
+
     func testPrimaryChatSendsAndRendersStreamedReplyInContainerlessMode() {
         let app = XCUIApplication()
         app.launchArguments += ["-ContextPortChatReplyRegressionFixture", "YES",

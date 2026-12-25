@@ -42,6 +42,20 @@ final class ContextPortChatWebView: WKWebView {
 }
 
 #if DEBUG && targetEnvironment(simulator)
+/// A real loopback HTTPS origin, trusted only by the CI simulator.
+private enum ContextPortSimulatorHTTPSFixture {
+    static var initialURL: URL? {
+        guard ProcessInfo.processInfo.arguments.contains("-ContextPortHTTPSStreamFixture") else { return nil }
+        let mode = CPContextPortIsContainerFree() ? "containerless" : "container"
+        return URL(string: "https://127.0.0.1:18765/?mode=\(mode)")
+    }
+
+    static func allows(_ url: URL) -> Bool {
+        guard let initialURL else { return false }
+        return url == initialURL
+    }
+}
+
 @MainActor
 private final class ChatGPTReplyStreamFixtureHandler: NSObject, WKURLSchemeHandler {
     private var deliveries: [ObjectIdentifier: Task<Void, Never>] = [:]
@@ -176,7 +190,13 @@ final class ChatGPTWebViewStore: ObservableObject {
                 allowedHostSuffixes: provider.authenticatedHostSuffixes
             )
             : nil
+        #if DEBUG && targetEnvironment(simulator)
+        let fixtureURL = provider.id == .chatGPT && profile.kind == .primary
+            ? ContextPortSimulatorHTTPSFixture.initialURL : nil
+        self.initialURL = fixtureURL ?? preferredCheckpointURL ?? restoredURL ?? initialURL ?? provider.startURL
+        #else
         self.initialURL = preferredCheckpointURL ?? restoredURL ?? initialURL ?? provider.startURL
+        #endif
 
         let configuration = WKWebViewConfiguration()
         // Keep the primary ChatGPT session in WebKit's full persistent store.
@@ -1027,6 +1047,13 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
             decisionHandler(.cancel)
             return
         }
+
+        #if DEBUG && targetEnvironment(simulator)
+        if provider.id == .chatGPT, ContextPortSimulatorHTTPSFixture.allows(url) {
+            decisionHandler(.allow)
+            return
+        }
+        #endif
 
         if url.host?.lowercased() == "contextport.invalid" {
             decisionHandler(.cancel)
