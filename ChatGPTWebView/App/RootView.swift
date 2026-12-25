@@ -136,7 +136,6 @@ struct RootView: View {
                 .zIndex(developerModeEnabled && selectedTab == .developer ? 2 : 0)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.bottom, 34)
             .allowsHitTesting(!isShowingSettings && !isShowingWorkspace && !isShowingCustomAPISettings)
             .accessibilityHidden(isShowingSettings || isShowingWorkspace || isShowingCustomAPISettings)
 
@@ -175,38 +174,9 @@ struct RootView: View {
                     }
                 )
                 .padding(.horizontal, 12)
-                .padding(.bottom, 40)
+                .padding(.bottom, 6)
                 .zIndex(3)
             }
-
-            CompactBottomSwitcher(
-                selectedTab: $selectedTab,
-                provider: providerManager.activeProvider,
-                developerModeEnabled: developerModeEnabled,
-                actionBridge: chatActions,
-                onScan: {
-                    selectedTab = .assistant
-                    isShowingProfiles = false
-                    chatActions.request(.scanLatestCommand)
-                },
-                onConnect: {
-                    isShowingProfiles = false
-                    selectedTab = .assistant
-                    isShowingDevicePanel = true
-                    DeveloperLiveInterceptorModel.native("ribbon", "connect_test", detail: "Native device panel opened.")
-                },
-                onProfiles: {
-                    isShowingProfiles.toggle()
-                },
-                onSettings: {
-                    isShowingProfiles = false
-                    isShowingSettings = true
-                    DeveloperLiveInterceptorModel.native("settings", "opened", detail: "Native settings route opened.")
-                }
-            )
-            .allowsHitTesting(!isShowingSettings && !isShowingDevicePanel && !isShowingWorkspace && !isShowingCustomAPISettings)
-            .accessibilityHidden(isShowingSettings || isShowingDevicePanel || isShowingWorkspace || isShowingCustomAPISettings)
-            .zIndex(4)
 
             if isShowingWorkspace {
                 NavigationStack {
@@ -247,6 +217,35 @@ struct RootView: View {
                 conversation: sharedThread
             )
             .zIndex(6)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !isShowingSettings && !isShowingDevicePanel && !isShowingWorkspace && !isShowingCustomAPISettings {
+                CompactBottomSwitcher(
+                    selectedTab: $selectedTab,
+                    provider: providerManager.activeProvider,
+                    developerModeEnabled: developerModeEnabled,
+                    actionBridge: chatActions,
+                    onScan: {
+                        selectedTab = .assistant
+                        isShowingProfiles = false
+                        chatActions.request(.scanLatestCommand)
+                    },
+                    onConnect: {
+                        isShowingProfiles = false
+                        selectedTab = .assistant
+                        isShowingDevicePanel = true
+                        DeveloperLiveInterceptorModel.native("ribbon", "connect_test", detail: "Native device panel opened.")
+                    },
+                    onProfiles: {
+                        isShowingProfiles.toggle()
+                    },
+                    onSettings: {
+                        isShowingProfiles = false
+                        isShowingSettings = true
+                        DeveloperLiveInterceptorModel.native("settings", "opened", detail: "Native settings route opened.")
+                    }
+                )
+            }
         }
         .onAppear { AgentOrchestrator.shared.attach(profiles: profileManager, providers: providerManager) }
         .onChange(of: companionPhase) { phase in
@@ -417,6 +416,7 @@ private struct CompactBottomSwitcher: View {
                 Image(systemName: "person.crop.circle")
                     .font(.system(size: 17, weight: .semibold))
                     .frame(width: 44, height: 32)
+                    .contentShape(Rectangle())
                     .foregroundColor(.secondary)
             }
             .buttonStyle(.plain)
@@ -426,6 +426,7 @@ private struct CompactBottomSwitcher: View {
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: 17, weight: .semibold))
                     .frame(width: 44, height: 32)
+                    .contentShape(Rectangle())
                     .foregroundColor(.secondary)
             }
             .buttonStyle(.plain)

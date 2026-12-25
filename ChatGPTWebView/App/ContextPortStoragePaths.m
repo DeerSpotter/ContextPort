@@ -2,6 +2,28 @@
 #import <dlfcn.h>
 #import <TargetConditionals.h>
 
+#if TARGET_OS_SIMULATOR
+// Simulator processes use their own app data container for writable storage.
+// Device builds retain the stable paths used by container-free installations.
+static NSString *CPSimulatorStoragePath(NSSearchPathDirectory directory) {
+    NSURL *base = [[NSFileManager defaultManager] URLsForDirectory:directory
+                                                        inDomains:NSUserDomainMask].firstObject;
+    return [base.path stringByAppendingPathComponent:@"ContextPort"];
+}
+
+NSString *CPContextPortApplicationSupportPath(void) {
+    return CPSimulatorStoragePath(NSApplicationSupportDirectory);
+}
+NSString *CPContextPortDocumentsPath(void) {
+    return CPSimulatorStoragePath(NSDocumentDirectory);
+}
+NSString *CPContextPortCachesPath(void) {
+    return CPSimulatorStoragePath(NSCachesDirectory);
+}
+NSString *CPContextPortTemporaryPath(void) {
+    return [CPContextPortCachesPath() stringByAppendingPathComponent:@"Temporary"];
+}
+#else
 NSString *CPContextPortApplicationSupportPath(void) {
     return @"/var/mobile/Library/Application Support/ContextPort";
 }
@@ -17,6 +39,8 @@ NSString *CPContextPortCachesPath(void) {
 NSString *CPContextPortTemporaryPath(void) {
     return @"/var/mobile/Library/Caches/ContextPort/Temporary";
 }
+
+#endif
 
 // Inspect only the installed app identity. If the optional entitlement API
 // is unavailable, use the system home location to choose a WebKit store.

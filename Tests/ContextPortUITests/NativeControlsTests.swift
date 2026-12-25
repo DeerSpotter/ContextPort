@@ -83,8 +83,9 @@ final class NativeControlsTests: XCTestCase {
 
     func testPrimaryChatSendsAndRendersStreamedReplyInContainerlessMode() {
         let app = XCUIApplication()
-        app.launchArguments += ["-ContextPortChatReplyRegressionFixture",
-                                "-ContextPortForceContainerFree",
+        app.launchArguments += ["-ContextPortChatReplyRegressionFixture", "YES",
+                                "-ContextPortForceContainerFree", "YES",
+                                "-MultiAIActiveProviderID", "chatgpt",
                                 "-device.autoStart", "NO",
                                 "-device.commandWatcherDisabled", "YES",
                                 "-CheckForUpdatesOnStart", "NO",
@@ -124,7 +125,8 @@ final class NativeControlsTests: XCTestCase {
 
     func testExternalWebLinksOpenAndReturnToChat() {
         let app = XCUIApplication()
-        app.launchArguments += ["-ContextPortLinkRegressionFixture", "-device.autoStart", "NO",
+        app.launchArguments += ["-ContextPortLinkRegressionFixture", "YES",
+                                "-MultiAIActiveProviderID", "chatgpt", "-device.autoStart", "NO",
                                 "-CheckForUpdatesOnStart", "NO", "-developerModeEnabled", "NO"]
         app.launch()
         let ordinary = app.links["Ordinary external link"]

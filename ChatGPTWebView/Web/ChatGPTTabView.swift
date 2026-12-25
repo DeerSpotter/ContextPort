@@ -83,7 +83,6 @@ struct AIChatTabView: View {
                 let web = webViewStore.webView
                 await ChatHealth.monitor(web, activeSessionID, canPresent: { gate.visible && WatcherScrollPause.shared.permits(web) })
             }
-            .ignoresSafeArea(.container, edges: .bottom)
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .onAppear {
                 if provider.id == .chatGPT { scrollPause.activate(webViewStore.webView) }
