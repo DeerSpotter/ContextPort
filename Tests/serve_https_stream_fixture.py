@@ -7,6 +7,13 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
+LINKS = r"""<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="font: 20px -apple-system; padding: 24px">
+<p><a href="https://example.com/">Ordinary external link</a></p>
+<p><a href="https://example.com/" target="_blank" rel="noopener">New window link</a></p>
+<p><button onclick="setTimeout(function(){window.open('https://example.com/','_blank')},250)">Scripted external link</button></p>
+</body></html>"""
+
 PAGE = r"""<!doctype html>
 <html><head><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{font:18px -apple-system;padding:24px}input,button{font:inherit;padding:12px;margin:8px 0}</style>
@@ -19,6 +26,14 @@ PAGE = r"""<!doctype html>
 (()=>{
 document.getElementById('mode').textContent='Storage mode: '+new URL(location.href).searchParams.get('mode');
 document.getElementById('secure').textContent=window.isSecureContext&&location.protocol==='https:'?'HTTPS secure context':'Insecure context';
+if(location.pathname==='/profile'){
+  const info=window.cpProfile;
+  const secure=document.getElementById('secure');
+  secure.textContent='WebKit store: '+(info.persistent?'persistent':'nonpersistent');
+  const restore=document.createElement('p');
+  restore.textContent='Primary session restore: '+(info.snapshot?'snapshot':'WebKit only');
+  secure.after(restore);
+}
 const form=document.getElementById('compose'), input=document.getElementById('message');
 const reply=document.getElementById('reply'), status=document.getElementById('status');
 form.addEventListener('submit',async event=>{
@@ -66,7 +81,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == "/":
+        if path == "/links":
+            self.send_bytes(200, "text/html; charset=utf-8", LINKS.encode())
+        elif path in ("/", "/profile"):
             self.send_bytes(200, "text/html; charset=utf-8", PAGE.encode())
         elif path == "/health":
             self.send_bytes(200, "text/plain", b"ready")

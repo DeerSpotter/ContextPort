@@ -7,7 +7,9 @@ final class NativeControlsTests: XCTestCase {
 
     private func launchApp() -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments += ["-device.autoStart", "NO",
+        app.launchArguments += ["-ContextPortHTTPSStreamFixture", "YES",
+                                "-device.commandWatcherDisabled", "NO",
+                                "-device.autoStart", "NO",
                                 "-CheckForUpdatesOnStart", "NO",
                                 "-restoreLastChatEnabled", "NO",
                                 "-developerModeEnabled", "NO"]
@@ -31,16 +33,19 @@ final class NativeControlsTests: XCTestCase {
 
     func testSharedFolderPickerDoesNotRequireProtectedReader() {
         let app = launchApp()
-        let settings = app.buttons["contextPortSettings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 20))
-        settings.tap()
-        let permissions = app.buttons["Device Permissions"]
-        XCTAssertTrue(permissions.waitForExistence(timeout: 10))
-        permissions.tap()
-        let choose = app.buttons["Choose device folder"]
-        if !choose.isHittable { app.swipeUp() }
-        XCTAssertTrue(choose.waitForExistence(timeout: 10))
-        choose.tap()
+        let server = app.buttons["contextPortConnectTest"]
+        XCTAssertTrue(server.waitForExistence(timeout: 20), "Server ribbon control missing")
+        server.tap()
+        XCTAssertTrue(app.navigationBars["ContextPort Workspace"].waitForExistence(timeout: 15))
+        for title in ["All server tools & packages", "Device Permissions", "Choose device folder"] {
+            let link = app.buttons[title]
+            for _ in 0..<14 {
+                if link.exists && link.isHittable { break }
+                app.swipeUp(velocity: .slow)
+            }
+            XCTAssertTrue(link.exists && link.isHittable, "Cannot reach \(title)")
+            link.tap()
+        }
         XCTAssertTrue(app.staticTexts["sharedFolderName"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["chooseNativeSharedFolder"].exists)
     }
@@ -127,8 +132,8 @@ final class NativeControlsTests: XCTestCase {
                                 "-developerModeEnabled", "NO"]
         app.launch()
 
-        XCTAssertTrue(app.staticTexts["Containerless: true"].waitForExistence(timeout: 20),
-                      "Containerless test mode was not selected")
+        XCTAssertTrue(app.staticTexts["Storage mode: containerless"].waitForExistence(timeout: 20),
+                      "Primary profile page did not report containerless mode")
         XCTAssertTrue(app.staticTexts["WebKit store: persistent"].exists,
                       "Primary ChatGPT did not use its persistent WebKit store")
 
@@ -146,11 +151,11 @@ final class NativeControlsTests: XCTestCase {
 
         XCTAssertTrue(app.staticTexts["User sent: CI message"].waitForExistence(timeout: 10),
                       "The message was not submitted")
-        XCTAssertTrue(app.staticTexts["Reply part one."].waitForExistence(timeout: 10),
+        XCTAssertTrue(app.staticTexts["Network echo: CI message"].waitForExistence(timeout: 10),
                       "The first streamed response chunk did not arrive")
-        XCTAssertTrue(app.staticTexts["Reply part two."].waitForExistence(timeout: 10),
+        XCTAssertTrue(app.staticTexts["Network second chunk."].waitForExistence(timeout: 10),
                       "The second streamed response chunk did not arrive")
-        XCTAssertTrue(app.staticTexts["Reply complete"].waitForExistence(timeout: 10),
+        XCTAssertTrue(app.staticTexts["Network reply complete"].waitForExistence(timeout: 10),
                       "The response stream did not complete")
 
         let settings = app.buttons["contextPortSettings"]
@@ -167,7 +172,7 @@ final class NativeControlsTests: XCTestCase {
                                 "-CheckForUpdatesOnStart", "NO", "-developerModeEnabled", "NO"]
         app.launch()
         let ordinary = app.links["Ordinary external link"]
-        XCTAssertTrue(ordinary.waitForExistence(timeout: 25), "Offline link fixture did not load")
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 25), "Local HTTPS link fixture did not load")
         ordinary.tap()
         let done = app.buttons["Done"]
         XCTAssertTrue(done.waitForExistence(timeout: 20), "Ordinary link did not open an in-app browser")
@@ -194,7 +199,10 @@ final class NativeControlsTests: XCTestCase {
         let app = launchApp()
         let actions = app.buttons["contextPortChatActions"]
         XCTAssertTrue(actions.waitForExistence(timeout: 20), "Chat action menu missing")
-        actions.tap()
+        // Tap the center of the visible native ribbon. XCUIElement.tap() attempted
+        // an unsupported scroll-to-visible action on this fixed SwiftUI menu.
+        XCTAssertTrue(actions.isEnabled && app.frame.contains(actions.frame), "Chat actions outside the app")
+        actions.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let scan = app.buttons["Scan Last Command"]
         XCTAssertTrue(scan.waitForExistence(timeout: 8), "Scan Last Command menu item missing")
         scan.tap()
