@@ -11,6 +11,7 @@ if [[ "$mode" == all || "$mode" == portable ]]; then
         echo "=== $test ==="
         python3 "Tests/$test.py"
     done
+    node Tests/test_webview_navigation.cjs
     node Tests/test_composer_submission.cjs ChatGPTWebView/Web/ChatHealth.swift
     node Tests/test_live_ui_inspection.cjs ChatGPTWebView/Web/ChatHealth.swift ChatGPTWebView/Web/LiveUIInspection.swift
     node --test cloud-watch/tests/*.test.mjs

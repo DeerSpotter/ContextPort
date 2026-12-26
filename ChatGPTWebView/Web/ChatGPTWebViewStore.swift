@@ -47,7 +47,12 @@ private enum ContextPortSimulatorHTTPSFixture {
     static var initialURL: URL? {
         let arguments = ProcessInfo.processInfo.arguments
         let path: String
-        if arguments.contains("-ContextPortLinkRegressionFixture") { path = "/links" }
+        if let index = arguments.firstIndex(of: "-ContextPortRecoveryFixture"),
+           arguments.indices.contains(index + 1),
+           let run = UUID(uuidString: arguments[index + 1]) {
+            path = "/recovery/" + run.uuidString
+        }
+        else if arguments.contains("-ContextPortLinkRegressionFixture") { path = "/links" }
         else if arguments.contains("-ContextPortChatReplyRegressionFixture") { path = "/profile" }
         else if arguments.contains("-ContextPortHTTPSStreamFixture") { path = "/" }
         else { return nil }
@@ -88,6 +93,8 @@ final class ChatGPTWebViewStore: ObservableObject {
     private let browserStateVault: ChatGPTProfileBrowserStateVault
     private let onDetectedDisplayName: (String, String) -> Void
     private var didPrepareInitialLoad = false
+    private var isStagingRefresh = false
+    private var retired = false
     private var initialLoadTask: Task<Void, Never>?
     private var didDetectDisplayName = false
     private var explicitLogoutDetected = false
@@ -118,6 +125,7 @@ final class ChatGPTWebViewStore: ObservableObject {
         onDetectedDisplayName: @escaping (String, String) -> Void = { _, _ in }
     ) {
         self.provider = provider
+        self.isStagingRefresh = recoveryDataStore != nil
         self.startURL = provider.startURL
         self.profile = profile
         self.storageProfileID = profile.storageID(for: provider.id)
@@ -144,7 +152,8 @@ final class ChatGPTWebViewStore: ObservableObject {
         self.explicitLogoutDetected = isPersistentProfile && !shouldRestorePersistentSession
         self.logoutNavigationGeneration = self.explicitLogoutDetected ? 0 : nil
 
-        let restoredURL = isPersistentProfile && shouldRestorePersistentSession
+        let restoreLastChat = UserDefaults.standard.object(forKey: ChatGPTProfileSessionPool.restoreLastChatDefaultsKey) as? Bool ?? true
+        let restoredURL = preferredCheckpointURL == nil && restoreLastChat && isPersistentProfile && shouldRestorePersistentSession
             ? browserStateVault.lastURL(
                 profileID: storageProfileID,
                 allowedHostSuffixes: provider.authenticatedHostSuffixes
@@ -296,12 +305,28 @@ final class ChatGPTWebViewStore: ObservableObject {
         }
     }
 
+    func activateAfterRefresh() {
+        isStagingRefresh = false
+        scheduleProfileStateCapture()
+    }
+
     func retireForRecovery() {
+        retired = true
         sessionMutationGeneration += 1
         delayedCaptureTask?.cancel()
         stopCurrentActivity()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
+    }
+
+    var refreshTarget: URL {
+        #if DEBUG && targetEnvironment(simulator)
+        if let fixture = ContextPortSimulatorHTTPSFixture.initialURL, profile.kind == .primary {
+            return fixture
+        }
+        #endif
+        if let url = webView.url, provider.isAuthenticatedContentURL(url) { return url }
+        return provider.startURL
     }
 
     func loadRecoveryPage(_ url: URL) {
@@ -342,7 +367,7 @@ final class ChatGPTWebViewStore: ObservableObject {
         if webView.isLoading {
             webView.stopLoading()
         }
-        webView.load(URLRequest(url: startURL))
+        webView.load(URLRequest(url: preparedChatURL(startURL)))
     }
 
     func setTypingPriority(_ isTyping: Bool) {
@@ -395,10 +420,11 @@ final class ChatGPTWebViewStore: ObservableObject {
         webView.stopLoading()
         await removeAllWebsiteData()
         didPrepareInitialLoad = true
-        webView.load(URLRequest(url: startURL))
+        webView.load(URLRequest(url: preparedChatURL(startURL)))
     }
 
     private func handleProviderAuthenticationConfirmed() {
+        guard !isStagingRefresh, !retired else { return }
         explicitLogoutDetected = false
         logoutNavigationGeneration = nil
         didDetectDisplayName = false
@@ -412,7 +438,7 @@ final class ChatGPTWebViewStore: ObservableObject {
     }
 
     private func handleExplicitLogoutDetected() {
-        guard profile.kind != .guest else { return }
+        guard profile.kind != .guest, !isStagingRefresh, !retired else { return }
 
         sessionMutationGeneration += 1
         explicitLogoutDetected = true
@@ -427,6 +453,7 @@ final class ChatGPTWebViewStore: ObservableObject {
     }
 
     private func scheduleProfileStateCapture() {
+        guard !isStagingRefresh, !retired, profile.kind != .guest else { return }
         delayedCaptureTask?.cancel()
 
         guard !typingPriorityActive else {
@@ -449,6 +476,8 @@ final class ChatGPTWebViewStore: ObservableObject {
     }
 
     private func captureProfileState(force: Bool) async {
+        guard !isStagingRefresh, !retired, profile.kind != .guest else { return }
+        let startingGeneration = sessionMutationGeneration
         if typingPriorityActive && !force {
             captureDeferredForTyping = true
             return
@@ -459,6 +488,7 @@ final class ChatGPTWebViewStore: ObservableObject {
             detectedDisplayName = await detectCurrentAccountDisplayName()
         }
 
+        guard !retired, startingGeneration == sessionMutationGeneration, !Task.isCancelled else { return }
         if explicitLogoutDetected {
             let logoutGeneration = logoutNavigationGeneration ?? navigationGeneration
             guard navigationGeneration > logoutGeneration,
@@ -480,7 +510,15 @@ final class ChatGPTWebViewStore: ObservableObject {
 
         let captureGeneration = sessionMutationGeneration
 
-        if profile.kind != .guest {
+        // WebKit owns the primary session. Reading the entire origin back on
+        // every navigation also blocks the page while Web Storage serializes.
+        if profile.kind == .primary,
+           (UserDefaults.standard.object(forKey: ChatGPTProfileSessionPool.restoreLastChatDefaultsKey) as? Bool ?? true),
+           let url = webView.url, provider.isAuthenticatedContentURL(url) {
+            ChatGPTSessionURLCheckpoint().save(url, profileID: storageProfileID)
+        }
+
+        if usesProfileSnapshotRestoration(profile) {
             guard let cookies = await providerCookies() else { return }
             guard captureGeneration == sessionMutationGeneration, !explicitLogoutDetected else {
                 return
@@ -504,20 +542,7 @@ final class ChatGPTWebViewStore: ObservableObject {
             }
         }
 
-        guard profile.kind != .guest, !didDetectDisplayName else {
-            return
-        }
-
-        let displayName: String?
-        if let detectedDisplayName {
-            displayName = detectedDisplayName
-        } else {
-            displayName = await detectCurrentAccountDisplayName()
-        }
-
-        guard let displayName, !displayName.isEmpty else {
-            return
-        }
+        guard !didDetectDisplayName, let displayName = detectedDisplayName, !displayName.isEmpty else { return }
 
         didDetectDisplayName = true
         onDetectedDisplayName(profile.id, displayName)
@@ -620,6 +645,23 @@ final class ChatGPTWebViewStore: ObservableObject {
         }
     }
 
+    // Only evict reconstructible HTTP responses for ChatGPT after a blank
+    // load. Preserve credentials, Web Storage, IndexedDB and other origins.
+    func clearChatHTTPResponseCache() async {
+        guard provider.id == .chatGPT, provider.isAuthenticatedContentURL(webView.url) else { return }
+        let dataStore = webView.configuration.websiteDataStore
+        let types: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
+        let records: [WKWebsiteDataRecord]? = await boundedWebKit("refresh_cache_lookup", seconds: 2) { finish in
+            dataStore.fetchDataRecords(ofTypes: types) { finish($0) }
+        }
+        guard !Task.isCancelled, let records else { return }
+        let related = records.filter { ["chatgpt.com", "oaistatic.com"].contains($0.displayName.lowercased()) }
+        guard !related.isEmpty else { return }
+        let _: Bool? = await boundedWebKit("refresh_cache_remove", seconds: 2) { finish in
+            dataStore.removeData(ofTypes: types, for: related) { finish(true) }
+        }
+    }
+
     private func removeAllWebsiteData() async {
         await withCheckedContinuation { continuation in
             webView.configuration.websiteDataStore.removeData(
@@ -638,41 +680,24 @@ final class ChatGPTWebViewStore: ObservableObject {
             .replace(/\s+/g, ' ')
             .trim();
           const emailPattern = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
-          const candidates = Array.from(document.querySelectorAll(
-            'button,[role="button"],[aria-label],[title],[data-testid]'
-          ));
-
-          const values = [];
+          // Only inspect account controls. Reading innerText on every button
+          // forces layout and used to include the entire conversation.
+          const candidates = document.querySelectorAll(
+            '[data-testid*="profile" i], [data-testid*="account" i], [data-testid*="user-menu" i], ' +
+            'button[aria-label*="profile" i], button[aria-label*="account" i], ' +
+            '[role="button"][aria-label*="profile" i], [role="button"][aria-label*="account" i], ' +
+            'button[title*="profile" i], button[title*="account" i]'
+          );
+          let name = '';
           for (const element of candidates) {
-            const label = clean([
-              element.getAttribute('aria-label'),
-              element.getAttribute('title'),
-              element.innerText,
-              element.textContent
-            ].filter(Boolean).join(' '));
-            if (label) values.push(label);
-          }
-
-          for (const value of values) {
-            const email = value.match(emailPattern);
+            const text = clean(element.textContent);
+            const label = [element.getAttribute('aria-label'), element.getAttribute('title'), text].join(' ');
+            const email = label.match(emailPattern);
             if (email) return email[0];
+            if (!text || text.length > 80 || /^(profile|account|user|menu|open profile menu)$/i.test(text)) continue;
+            if (!name) name = text;
           }
-
-          for (const element of candidates) {
-            const metadata = clean([
-              element.getAttribute('aria-label'),
-              element.getAttribute('title'),
-              element.getAttribute('data-testid')
-            ].filter(Boolean).join(' ')).toLowerCase();
-            if (!metadata.includes('profile') && !metadata.includes('account') && !metadata.includes('user')) continue;
-
-            const text = clean(element.innerText || element.textContent || '');
-            if (!text || text.length > 80) continue;
-            if (/^(profile|account|user|menu|open profile menu)$/i.test(text)) continue;
-            return text;
-          }
-
-          return '';
+          return name;
         })();
         """#
 
@@ -722,6 +747,7 @@ final class ChatGPTWebViewStore: ObservableObject {
 final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKHTTPCookieStoreObserver, WKDownloadDelegate {
     static let profileLogoutMessageName = "chatGPTProfileLogout"
 
+    private(set) var mainNavigationFailure: String?
     var navigationDidFinishHandler: ((WKWebView) -> Void)?
     var logoutDetectedHandler: (() -> Void)?
     var providerAuthenticationDidCompleteHandler: (() -> Void)?
@@ -802,6 +828,7 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        if webView === mainWebView { mainNavigationFailure = nil }
         recordNavigationPhase("started", webView: webView)
     }
 
@@ -903,6 +930,7 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
         guard !isAuthPopup(webView) else { return }
         let nativeError = error as NSError
         guard nativeError.code != NSURLErrorCancelled else { return }
+        if webView === mainWebView { mainNavigationFailure = "\(nativeError.domain) (\(nativeError.code))" }
 
         DeveloperLiveInterceptorModel.native(
             "webview",
@@ -1003,6 +1031,10 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
             return
         }
         let response = navigationResponse.response
+        if webView === mainWebView, navigationResponse.isForMainFrame,
+           let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+            mainNavigationFailure = "HTTP \(http.statusCode)"
+        }
         let disposition = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")
         let isAttachment = disposition?.split(separator: ";").first?
             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "attachment"

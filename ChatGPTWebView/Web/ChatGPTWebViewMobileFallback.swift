@@ -57,8 +57,14 @@ extension ChatGPTWebViewStore {
     func preparedChatURL(_ url: URL) -> URL {
         guard provider.id == .chatGPT, url.scheme == "https",
               let host = url.host?.lowercased(), host == "chatgpt.com" || host.hasSuffix(".chatgpt.com"),
-              url.deletingLastPathComponent().lastPathComponent == "c",
               var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        // Set the preference on the first home GET. Starting the normal page
+        // and replacing it from a document-start script cancels that load.
+        if url == provider.startURL, CPStartChatGPTChatsAsTemporaryEnabled() {
+            parts.queryItems = [URLQueryItem(name: "temporary-chat", value: "true")]
+            return parts.url ?? url
+        }
+        guard url.deletingLastPathComponent().lastPathComponent == "c" else { return url }
         let state = ChatGPTMobileFallbackRegistry.shared.state(for: self)
         var items = parts.queryItems ?? []
         guard state.isEnabled, !items.contains(where: { $0.name == "mweb_fallback" }) else { return url }
@@ -74,7 +80,8 @@ extension ChatGPTWebViewStore {
         let state = ChatGPTMobileFallbackRegistry.shared.state(for: self)
         state.isEnabled = isEnabled
         installChatGPTMobileFallbackScriptIfNeeded(state: state)
-        applyChatGPTMobileWebFallbackToPage()
+        // Do not launch JavaScript against the initial empty WKWebView.
+        if webView.url != nil { applyChatGPTMobileWebFallbackToPage() }
     }
 
     func applyChatGPTMobileWebFallbackToPage() {
@@ -86,7 +93,6 @@ extension ChatGPTWebViewStore {
         let enabledLiteral = state.isEnabled ? "true" : "false"
         let script = #"""
         (() => {
-          const enabledKey = 'contextport_chatgpt_mweb_fallback_enabled';
           const ownedURLKey = 'contextport_chatgpt_mweb_fallback_owned_url';
 
           const isConversationURL = (value) => {
@@ -108,19 +114,17 @@ extension ChatGPTWebViewStore {
             return url.toString();
           };
 
-          try {
-            localStorage.setItem(enabledKey, '\#(enabledLiteral)');
-          } catch (_) {}
-
           if (!isConversationURL(location.href)) return false;
+          // A late document-end callback can run after Send has changed the
+          // route. Never replace a chat that has a draft or a reply in flight.
+          const editor = document.querySelector('#prompt-textarea,main [contenteditable="true"],main textarea');
+          const turns = document.querySelectorAll('[data-message-author-role]');
+          if (document.querySelector('[data-testid="stop-button"],[aria-label="Stop generating"],[data-is-streaming="true"]') ||
+              turns[turns.length - 1]?.getAttribute('data-message-author-role') === 'user' ||
+              (editor && (editor === document.activeElement || (editor.value || editor.textContent || '').trim()))) return false;
 
           const currentURL = new URL(location.href);
           const currentBaseURL = urlWithoutFallback(currentURL.toString());
-          let ownedURL = '';
-          try {
-            ownedURL = sessionStorage.getItem(ownedURLKey) || '';
-          } catch (_) {}
-
           if (\#(enabledLiteral)) {
             if (!currentURL.searchParams.has('mweb_fallback')) {
               try {
@@ -133,7 +137,13 @@ extension ChatGPTWebViewStore {
             return false;
           }
 
-          if ((ownedURL === currentBaseURL || currentBaseURL === \#(baseLiteral)) && currentURL.searchParams.get('mweb_fallback') === '1') {
+          if (currentURL.searchParams.get('mweb_fallback') !== '1') return false;
+          let ownedURL = '';
+          try {
+            ownedURL = sessionStorage.getItem(ownedURLKey) || '';
+          } catch (_) {}
+
+          if (ownedURL === currentBaseURL || currentBaseURL === \#(baseLiteral)) {
             try {
               sessionStorage.removeItem(ownedURLKey);
             } catch (_) {}

@@ -176,24 +176,31 @@ final class ChatGPTProfileSessionPool: NSObject, ObservableObject {
         return store
     }
 
-    func rebuildChatView(profile: ChatGPTProfile,
-                         onName: @escaping (String, String) -> Void) -> ChatGPTWebViewStore? {
+    // Keep all consumers (watcher, agents, developer tools) on the presented
+    // session until the replacement is attached and has rendered a usable page.
+    func prepareChatRefresh(profile: ChatGPTProfile, original: ChatGPTWebViewStore, target: URL,
+                            onName: @escaping (String, String) -> Void) -> ChatGPTWebViewStore? {
         let key = AIProfileSessionKey(providerID: .chatGPT, profileID: profile.id)
-        guard let old = stores[key] else { return nil }
-        let provider = old.provider
-        let current = old.webView.url
-        let target = current.flatMap { provider.isAuthenticatedContentURL($0) ? $0 : nil } ?? provider.startURL
-        let replacement = ChatGPTWebViewStore(provider: provider, preferredCheckpointURL: target,
-            recoveryDataStore: old.webView.configuration.websiteDataStore,
+        guard stores[key] === original else { return nil }
+        let replacement = ChatGPTWebViewStore(provider: original.provider, preferredCheckpointURL: target,
+            recoveryDataStore: original.webView.configuration.websiteDataStore,
             profile: profile, onDetectedDisplayName: onName)
         replacement.updateChatPerformanceConfiguration(chatPerformanceConfiguration)
         replacement.updateLatestExchangeConfiguration(chatPerformanceConfiguration)
         replacement.updateChatGPTMobileWebFallback(chatPerformanceConfiguration.chatGPTMobileWebFallbackEnabled)
-        old.retireForRecovery()
-        stores[key] = replacement
         replacement.loadRecoveryPage(target)
-        DeveloperLiveInterceptorModel.native("webview", "view_replaced", detail: "manual refresh; retained profile store")
         return replacement
+    }
+
+    func commitChatRefresh(profileID: String, original: ChatGPTWebViewStore,
+                           replacement: ChatGPTWebViewStore) -> Bool {
+        let key = AIProfileSessionKey(providerID: .chatGPT, profileID: profileID)
+        guard stores[key] === original else { return false }
+        stores[key] = replacement
+        replacement.activateAfterRefresh()
+        original.retireForRecovery()
+        DeveloperLiveInterceptorModel.native("webview", "view_replaced", detail: "verified manual refresh")
+        return true
     }
 
     func updateChatPerformanceConfiguration(_ configuration: ChatPerformanceConfiguration) {

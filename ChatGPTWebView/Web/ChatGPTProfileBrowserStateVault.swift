@@ -50,8 +50,20 @@ final class ChatGPTProfileBrowserStateVault {
         return state
     }
 
+    // Old vaults can include megabytes of per-origin state. URL and logout
+    // checks during launch do not need to materialize those dictionaries.
+    private struct SessionMetadata: Decodable {
+        let sessionStatus: ChatGPTProfileSessionStatus?
+        let lastURL: String?
+    }
+
+    private func metadata(profileID: String) -> SessionMetadata? {
+        guard let data = try? Data(contentsOf: fileURL(profileID: profileID), options: .mappedIfSafe) else { return nil }
+        return try? JSONDecoder().decode(SessionMetadata.self, from: data)
+    }
+
     func shouldRestoreSession(profileID: String) -> Bool {
-        load(profileID: profileID).sessionStatus != .loggedOut
+        metadata(profileID: profileID)?.sessionStatus != .loggedOut
     }
 
     func migrateLegacyProfileIfNeeded(legacyProfileID: String, profileID: String) {
@@ -110,8 +122,7 @@ final class ChatGPTProfileBrowserStateVault {
     }
 
     func lastURL(profileID: String, allowedHostSuffixes: [String]) -> URL? {
-        let state = load(profileID: profileID)
-        guard state.sessionStatus != .loggedOut,
+        guard let state = metadata(profileID: profileID), state.sessionStatus != .loggedOut,
               let value = state.lastURL,
               let url = URL(string: value),
               url.scheme?.lowercased() == "https",

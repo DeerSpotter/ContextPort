@@ -165,6 +165,56 @@ final class NativeControlsTests: XCTestCase {
                       "Native Settings did not open after the streamed reply")
     }
 
+    private func refreshStalledChat(_ prompt: String) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments += ["-ContextPortRecoveryFixture", UUID().uuidString,
+                                "-ContextPortForceContainerFree", "YES",
+                                "-MultiAIActiveProviderID", "chatgpt",
+                                "-device.autoStart", "NO",
+                                "-device.commandWatcherDisabled", "YES",
+                                "-CheckForUpdatesOnStart", "NO",
+                                "-restoreLastChatEnabled", "NO"]
+        app.launch()
+        let editor = app.textFields["Message"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 25), "Recovery fixture did not load")
+        editor.tap()
+        editor.typeText(prompt)
+        app.buttons["Send test message"].tap()
+        XCTAssertTrue(app.staticTexts["Message accepted, waiting for reply"].waitForExistence(timeout: 10),
+                      "Server did not accept the original message")
+        let actions = app.buttons["contextPortChatActions"]
+        XCTAssertTrue(actions.waitForExistence(timeout: 8))
+        actions.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let refresh = app.buttons["Refresh"]
+        XCTAssertTrue(refresh.waitForExistence(timeout: 8), "Refresh menu item missing")
+        refresh.tap()
+        return app
+    }
+
+    func testRefreshRecoversBlankPageWithoutRepostingStalledMessage() {
+        let app = refreshStalledChat("Recover me")
+        XCTAssertTrue(app.staticTexts["Restored reply: Recover me"].waitForExistence(timeout: 35),
+                      "Hard refresh accepted a white page or failed to recover the stored reply")
+        XCTAssertTrue(app.staticTexts["Original POST count: 1"].exists, "Refresh replayed the message")
+        XCTAssertTrue(app.staticTexts["Refresh GET count: 2"].exists, "Expected one retry of the blank document")
+        let editor = app.textFields["Message"]
+        editor.tap()
+        editor.typeText("Follow up")
+        app.buttons["Send test message"].tap()
+        XCTAssertTrue(app.staticTexts["Network echo: Follow up"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.staticTexts["Network reply complete"].waitForExistence(timeout: 12),
+                      "New replies failed to stream after refresh")
+    }
+
+    func testFailedRefreshRetainsOriginalPageAndReportsHTTPStatus() {
+        let app = refreshStalledChat("Fail refresh")
+        let failure = app.staticTexts["chatRefreshFailure"]
+        XCTAssertTrue(failure.waitForExistence(timeout: 35), "Missing native refresh failure")
+        XCTAssertTrue(failure.label.contains("HTTP 503"), "Unexpected refresh failure: \(failure.label)")
+        XCTAssertTrue(app.staticTexts["User sent: Fail refresh"].exists, "Refresh discarded the chat")
+        XCTAssertTrue(app.staticTexts["Message accepted, waiting for reply"].exists)
+    }
+
     func testExternalWebLinksOpenAndReturnToChat() {
         let app = XCUIApplication()
         app.launchArguments += ["-ContextPortLinkRegressionFixture", "YES",

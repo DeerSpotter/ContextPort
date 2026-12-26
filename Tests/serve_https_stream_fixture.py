@@ -3,6 +3,9 @@
 import argparse
 import json
 import ssl
+import threading
+import html
+import re
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -19,7 +22,7 @@ PAGE = r"""<!doctype html>
 <style>body{font:18px -apple-system;padding:24px}input,button{font:inherit;padding:12px;margin:8px 0}</style>
 </head><body>
 <p id="mode"></p><p id="secure"></p>
-<form id="compose"><input aria-label="Message" id="message" autocomplete="off">
+<form id="compose"><input aria-label="Message" id="prompt-textarea" autocomplete="off">
 <button type="submit" aria-label="Send test message">Send test message</button></form>
 <p id="sent"></p><div id="reply"></div><p id="status">Ready</p>
 <script>
@@ -34,7 +37,7 @@ if(location.pathname==='/profile'){
   restore.textContent='Primary session restore: '+(info.snapshot?'snapshot':'WebKit only');
   secure.after(restore);
 }
-const form=document.getElementById('compose'), input=document.getElementById('message');
+const form=document.getElementById('compose'), input=document.getElementById('prompt-textarea');
 const reply=document.getElementById('reply'), status=document.getElementById('status');
 form.addEventListener('submit',async event=>{
   event.preventDefault();
@@ -44,7 +47,8 @@ form.addEventListener('submit',async event=>{
   document.getElementById('sent').textContent='User sent: '+prompt;
   status.textContent='Waiting for network';
   try {
-    const response=await fetch('/reply',{method:'POST',cache:'no-store',
+    const stalled = location.pathname.startsWith('/recovery/') && !document.getElementById('restored');
+    const response=await fetch(stalled ? location.pathname : '/reply',{method:'POST',cache:'no-store',
       headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt})});
     if(!response.ok||!response.body)throw new Error('HTTP '+response.status);
     const reader=response.body.getReader(), decoder=new TextDecoder();
@@ -68,6 +72,33 @@ form.addEventListener('submit',async event=>{
 })();
 </script></body></html>"""
 
+# Each UI test gets a unique path. Simulate a server that accepted exactly
+# one message but lost the live reply stream. Only a subsequent GET can
+# restore the completed turn. No test sends a real provider message.
+recovery_lock = threading.Lock()
+sessions = {}
+
+
+def recovery_page(path):
+    with recovery_lock:
+        state = sessions.get(path)
+        if not state:
+            return 200, PAGE
+        state["reads"] += 1
+        if state["reads"] == 1:
+            # A hidden textarea fooled the old "composer or message" check.
+            return 200, "<!doctype html><body><textarea hidden></textarea></body>"
+        if state["prompt"] == "Fail refresh":
+            return 503, "Fixture unavailable"
+        saved = (
+            '<div id="restored" data-message-author-role="assistant">'
+            f'<p>Restored reply: {html.escape(state["prompt"])}</p>'
+            f'<p>Original POST count: {state["posts"]}</p>'
+            f'<p>Refresh GET count: {state["reads"]}</p></div>'
+        )
+        return 200, PAGE.replace('<p id="sent">', saved + '<p id="sent">')
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -83,6 +114,9 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == "/links":
             self.send_bytes(200, "text/html; charset=utf-8", LINKS.encode())
+        elif re.fullmatch(r"/recovery/[A-F0-9-]{36}", path):
+            status, page = recovery_page(path)
+            self.send_bytes(status, "text/html; charset=utf-8", page.encode())
         elif path in ("/", "/profile"):
             self.send_bytes(200, "text/html; charset=utf-8", PAGE.encode())
         elif path == "/health":
@@ -91,7 +125,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_bytes(404, "text/plain", b"Not found")
 
     def do_POST(self):
-        if self.path != "/reply":
+        recovery = re.fullmatch(r"/recovery/[A-F0-9-]{36}", self.path)
+        if not recovery and self.path != "/reply":
             self.send_bytes(404, "text/plain", b"Not found")
             return
         try:
@@ -104,12 +139,23 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, KeyError, TypeError):
             self.send_bytes(400, "text/plain", b"Invalid request")
             return
+        if recovery:
+            with recovery_lock:
+                state = sessions.setdefault(self.path, {"posts": 0, "reads": 0, "prompt": prompt})
+                state["posts"] += 1
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
         try:
+            if recovery:
+                pending = b'data: {"text":"Message accepted, waiting for reply"}\n\n'
+                self.wfile.write(("%X\r\n" % len(pending)).encode() + pending + b"\r\n")
+                self.wfile.flush()
+                time.sleep(60)
+                self.close_connection = True
+                return
             for item in ({"text": "Network echo: " + prompt},
                          {"text": "Network second chunk."}, {"done": True}):
                 data = ("data: " + json.dumps(item) + "\n\n").encode()

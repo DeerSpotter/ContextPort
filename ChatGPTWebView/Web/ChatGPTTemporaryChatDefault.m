@@ -6,7 +6,7 @@ static NSString * const CPStartChatGPTChatsAsTemporaryDefaultsKey = @"StartChatG
 static const void *CPTemporaryChatScriptInstalledKey = &CPTemporaryChatScriptInstalledKey;
 static NSHashTable<WKWebView *> *CPTemporaryChatWebViews;
 
-static BOOL CPStartChatGPTChatsAsTemporaryEnabled(void) {
+BOOL CPStartChatGPTChatsAsTemporaryEnabled(void) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     if ([defaults objectForKey:CPStartChatGPTChatsAsTemporaryDefaultsKey] == nil) {
         return YES;
@@ -81,6 +81,10 @@ static NSString *CPJavaScriptBoolean(BOOL value) {
            "if(!isHome()){state.homeHandled=false;return;}"
            "if(hasTemporaryParameter()){state.homeHandled=true;return;}"
            "if(!state.enabled||state.homeHandled)return;"
+           // A late SPA route change must not abandon a draft or active turn.
+           "if(document.querySelector('[data-testid=stop-button],[data-is-streaming=true],[aria-label=\"Stop generating\"],[data-message-author-role]'))return;"
+           "const editor=document.querySelector('#prompt-textarea,main [contenteditable=true],main textarea');"
+           "if(editor&&(editor.value||editor.textContent||'').trim())return;"
            "state.homeHandled=true;"
            "location.replace(temporaryURL());"
          "};"
