@@ -1,70 +1,152 @@
-// Execute the shipped scripts against small DOM doubles. These cover decisions
-// and selectors only. The HTTPS UI tests exercise WebKit, rendering and input.
+// Exercise the installed scripts with small DOM doubles. The simulator tests
+// use real WebKit, a loopback HTTPS origin, taps, and chunked replies.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const vm = require('node:vm');
+const test = require('node:test');
 const source = file => fs.readFileSync('ChatGPTWebView/Web/' + file, 'utf8');
-const fallback = source('ChatGPTWebViewMobileFallback.swift').split('let script = #"""')[1]
-  .split('"""#')[0].replaceAll('\\#(enabledLiteral)', 'true').replaceAll('\\#(baseLiteral)', '""');
-const temporary = source('ChatGPTTemporaryChatDefault.m').split('return [NSString stringWithFormat:')[1]
-  .split('\n        enabled,')[0].split('\n')
-  .map(line => line.trim().replace(/^@/, '').replace(/,$/, ''))
-  .filter(line => line.startsWith('"')).map(line => JSON.parse(line)).join('').replaceAll('%@', 'true');
+const script = (file, name) => source(file).split(name + ' = #"""')[1].split('"""#')[0];
+const AsyncFunction = (async () => {}).constructor;
+const newHome = new AsyncFunction('location', 'document', 'expected', 'destination',
+  script('ChatGPTWebViewMobileFallback.swift', 'let script'));
+const probe = new AsyncFunction('document', 'location', 'chatID', 'verifyPaint',
+  'getComputedStyle', 'requestAnimationFrame', script('ChatGPTWebViewHardRefresh.swift', 'let chatPageProbe'));
 
-function redirects(code, path, {draft = '', pending = false, sending = false} = {}) {
-  const changes = [];
-  const location = new URL('https://chatgpt.com' + path);
-  location.replace = next => changes.push(next);
-  const document = {
-    querySelector(selector) {
-      if (selector.includes('stop-button')) return sending ? {} : null;
-      if (selector.includes('prompt-textarea')) return {textContent: draft};
-      throw Error('Unknown selector ' + selector);
-    },
+function fixture() {
+  const editor = {isConnected:true, isContentEditable:true, textContent:'', closest:()=>null,
+    matches:()=>false, contains:()=>false, getBoundingClientRect:()=>({width:100,height:30,left:5,top:5})};
+  const turns = [];
+  const el = (role, key, textContent) => ({...editor, textContent,
+    matches: selector => role === 'user' && selector.includes('data-user-message-bubble'),
+    closest: selector => selector === '[data-turn-key]' ? {getAttribute:()=>key} : null,
+    querySelector:()=>null});
+  const location = {pathname:'/c/a', href:'https://chatgpt.com/c/a'};
+  const doc = {readyState:'complete', visibilityState:'visible', body:{innerText:''},
+    elementFromPoint:()=>editor, busy:false, dialog:false,
     querySelectorAll(selector) {
-      assert.equal(selector, '[data-message-author-role]');
-      return pending ? [{getAttribute: () => 'user'}] : [];
+      if (selector.includes('#prompt-textarea')) return [editor];
+      if (selector.includes('data-user-message-bubble')) return turns;
+      return [];
+    },
+    querySelector(selector) {
+      if (selector.includes('aria-modal')) return this.dialog ? {} : null;
+      if (selector.includes('stop-button')) return this.busy ? {} : null;
+      if (selector.includes('[data-turn-key]')) return turns[0] ?? null;
+      return null;
     }
   };
-  // The fixture only evaluates the initial navigation decision.
-  const context = {window: {}, location, document, URL, URLSearchParams, addEventListener() {},
-    setInterval() {}, sessionStorage: {setItem() {}}};
-  vm.runInNewContext(code, context);
-  return changes;
+  const read = async (chatID='a', verifyPaint=false, frame=fn=>fn()) =>
+    JSON.parse(await probe(doc, location, chatID, verifyPaint, () => ({visibility:'visible', opacity:1}), frame));
+  return {editor, doc, location, turns, el, read};
 }
 
-assert.deepEqual(redirects(fallback, '/c/a'), ['https://chatgpt.com/c/a?mweb_fallback=1']);
-assert.deepEqual(redirects(fallback, '/c/a?mweb_fallback=1'), []);
-assert.deepEqual(redirects(fallback, '/c/a', {pending:true}), []);
-assert.deepEqual(redirects(temporary, '/'), ['https://chatgpt.com/?temporary-chat=true']);
-assert.deepEqual(redirects(temporary, '/?temporary-chat=true'), []);
-for (const [code, path] of [[fallback, '/c/a'], [temporary, '/']]) {
-  assert.deepEqual(redirects(code, path, {sending:true}), []);
-  assert.deepEqual(redirects(code, path, {draft:'Unsent'}), []);
-}
+test('only a fresh, empty, unchanged home route can switch to temporary chat', async () => {
+  const url='https://chatgpt.com/', target=url+'?temporary-chat=true';
+  const {editor,doc}=fixture();
+  const changes=[];
+  const location={href:url,replace:next=>changes.push(next)};
+  const run=()=>newHome(location, doc, url, target);
+  doc.querySelector=selector=>selector.includes('#prompt-textarea') ? editor : doc.busy;
+  doc.busy=true;
+  assert.equal(await run(),false);
+  doc.busy=false;
+  editor.textContent='Unsent';
+  assert.equal(await run(),false);
+  editor.textContent='';
+  location.href=url+'c/new';
+  assert.equal(await run(),false);
+  location.href=url;
+  assert.equal(await run(),true);
+  assert.deepEqual(changes,[target]);
+  assert.doesNotMatch(source('ChatGPTWebViewMobileFallback.swift'),/addUserScript|setInterval|history\.(pushState|replaceState)/);
+});
 
-const AsyncFunction = (async () => {}).constructor;
-const check = new AsyncFunction('document', 'location', 'chatID', 'getComputedStyle',
-  source('ChatGPTWebViewHardRefresh.swift').split('chatRefreshProbe = #"""')[1].split('"""#')[0]);
-async function testRefresh() {
-  const editor = {isConnected:true, isContentEditable:true, closest:()=>null, matches:()=>false,
-    getBoundingClientRect:()=>({width:100,height:30,left:5,top:5})};
-  const doc = {
-    readyState:'complete', body:{innerText:''}, elementFromPoint:()=>editor,
-    querySelectorAll:selector=>selector.includes('prompt-textarea') ? [editor] : []
-  };
-  const probe = () => check(doc, {pathname:'/c/right'}, 'right', () => ({visibility:'visible', opacity:1}));
-  editor.closest = () => ({hidden:true});
-  assert.equal(await probe(), 'blank page');
-  editor.closest = () => null;
-  assert.equal(await probe(), 'conversation still empty');
-  doc.body.innerText = 'Chat';
-  const turn = {...editor, textContent:'Server reply'};
-  doc.querySelectorAll = selector => selector.includes('prompt-textarea') ? [editor] : [turn];
-  assert.equal(await check(doc, {pathname:'/c/wrong'}, 'right', () => ({visibility:'visible', opacity:1})), 'different conversation');
-  assert.equal(await probe(), 'ready');
-  doc.elementFromPoint = () => null;
-  assert.equal(await probe(), 'no usable composer');
-}
-testRefresh().then(() => console.log('Chat route and refresh fixtures passed.'))
-  .catch(error => {console.error(error); process.exitCode = 1;});
+test('a complete page with an input and zero turns is not a loaded conversation', async () => {
+  const {editor, doc, read}=fixture();
+  assert.equal((await read()).state,'conversation still empty');
+  assert.equal((await read('')).state,'ready');
+  assert.equal((await read('other')).state,'different conversation');
+  doc.visibilityState='hidden';
+  assert.equal((await read()).state,'background');
+  doc.visibilityState='visible';
+  editor.closest=()=>({});
+  assert.equal((await read()).state,'blank page');
+  editor.closest=()=>null;
+  doc.body.innerText='Chat';
+  doc.elementFromPoint=()=>null;
+  assert.equal((await read()).state,'no usable composer');
+});
+
+test('modern turns, empty placeholders, pending reply and later response',async()=>{
+  const {el, turns, doc, read}=fixture();
+  const question=el('user','turn-1','Sample message');
+  const response=el('assistant','turn-1','');
+  turns.push(question,response);
+  doc.busy=true;
+  const pending=await read();
+  assert.deepEqual(pending,{state:'awaiting reply',userID:'turn-1',answered:false,editing:false});
+  response.textContent='First chunk';
+  assert.equal((await read()).state,'streaming');
+  doc.busy=false;
+  assert.deepEqual(await read('a',true), {state:'ready',userID:'turn-1',answered:true,editing:false});
+  turns.push(el('user','turn-2','Second'));
+  const next=await read();
+  assert.equal(next.userID,'turn-2');
+  assert.equal(next.answered,false);
+  assert.doesNotMatch(JSON.stringify(next),/First chunk|Second/);
+});
+
+test('protect drafts, dialogs, and a reply that changes during paint', async()=>{
+  const {doc,editor,turns,el,location,read}=fixture();
+  editor.textContent='Unsent private note';
+  const draft=await read();
+  assert.equal(draft.editing,true);
+  assert.doesNotMatch(JSON.stringify(draft),/Unsent/);
+  editor.textContent='';
+  doc.dialog=true;
+  assert.equal((await read()).state,'dialog');
+  doc.dialog=false;
+  turns.push(el('assistant','turn','Reply'));
+  let frames=0;
+  assert.equal((await read('a',true,fn=>{ if (++frames===2) location.pathname='/c/b'; fn(); })).state,'different conversation');
+  assert.equal(frames,2);
+});
+
+test('all scroll and profile scripts use the isolated world, including delayed retries',()=>{
+  for (const name of ['ChatGPTConversationScrollGuard.m','ChatGPTScrollRecovery.m','ChatGPTAssetFailureRecovery.m']) {
+    const code=source(name);
+    for (const match of code.matchAll(/(?:evaluateJavaScript:|initWithSource:)[^;]*?(?:completionHandler:|\];)/gs))
+      assert.match(match[0],/inContentWorld:WKContentWorld.defaultClientWorld/, name);
+  }
+  for (const file of ['ChatGPTWebViewChatPerformance.swift','ChatGPTWebViewLatestExchange.swift']) {
+    const code=source(file);
+    assert.match(code,/controller.add\(bridge, contentWorld: .defaultClient/);
+    assert.match(code,/guard box.isScriptInstalled \|\|/);
+  }
+});
+
+test('an event loop that still runs timers but never paints cannot pass refresh',async () => {
+  const {turns,el,doc,location}=fixture();
+  turns.push(el('assistant','turn-a','Answer'));
+  const frozen = new AsyncFunction('document','location','chatID','verifyPaint','getComputedStyle',
+    'requestAnimationFrame','cancelAnimationFrame','setTimeout','clearTimeout',
+    script('ChatGPTWebViewHardRefresh.swift','let chatPageProbe'));
+  let cancelled=false;
+  const value=await frozen(doc,location,'a',true,()=>({visibility:'visible',opacity:1}),
+    ()=>42, id=>{cancelled=id===42;},fn=>queueMicrotask(fn),()=>{});
+  assert.equal(JSON.parse(value).state,'rendering paused');
+  assert.ok(cancelled);
+});
+
+test('a focused empty editor after Send is distinct from unsaved text and files', async () => {
+  const {doc, editor, turns, el, read} = fixture();
+  turns.push(el('user', 'turn-sent', 'Just sent'));
+  doc.activeElement = editor;
+  editor.contains = value => value === editor;
+  assert.equal((await read()).editing, false);
+  editor.textContent = 'Next question';
+  assert.equal((await read()).editing, true);
+  editor.textContent = '';
+  const elements = doc.querySelectorAll.bind(doc);
+  doc.querySelectorAll = selector => selector === 'input[type=file]' ? [{files:[{}]}] : elements(selector);
+  assert.equal((await read()).editing, true);
+});

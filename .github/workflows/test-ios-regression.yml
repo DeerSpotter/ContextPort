@@ -39,8 +39,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/contextport-build.log") 2>&1
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+            brew install xcodegen
           fi
           python3 - <<'PY'
           import json, os, subprocess
@@ -52,7 +53,12 @@ jobs:
                         and device["name"].startswith("iPhone")]
           if not candidates:
               raise SystemExit("error: No available iPhone simulator on runner.")
-          runtime, name, udid = sorted(candidates, reverse=True)[0]
+          def preference(entry):
+              runtime, name, _ = entry
+              version = tuple(map(int, runtime.split("iOS-")[-1].split("-")))
+              return (version[0] == 18, version, name == "iPhone 16", name)
+          runtime, name, udid = max(candidates, key=preference)
+          print(f"Simulator: {runtime}, {name} ({udid})")
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print(f"device-id={udid}", file=output)
               print(f"runtime={runtime}", file=output)
@@ -68,6 +74,15 @@ jobs:
             } | shasum -a 256 | cut -d ' ' -f 1
           )"
           echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
+
+      # Give the accessibility service time to come up during the build.
+      - name: Boot the simulator before compiling UI tests
+        shell: bash
+        env:
+          SIMULATOR_ID: ${{ steps.simulator.outputs.device-id }}
+        run: |
+          set -euo pipefail
+          xcrun simctl bootstatus "$SIMULATOR_ID" -b 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
 
       - name: Restore Swift package downloads
         id: packages-cache
@@ -181,7 +196,7 @@ jobs:
               // Prioritize actual diagnostics, not giant compiler invocations or archive summaries.
               // Preserve the first actionable error and nearby source/caret/note lines.
               const clean = line => line.replace(/\x1b\[[0-9;]*m/g, '').trimEnd();
-              const primary = /(?:^|\s)(?:fatal error|error):\s|^Traceback \(most recent call last\):|^\w+(?:Error|Exception):|^ld:|^Undefined symbols|^clang: error:|no app bundle was found|XCTAssert\w* failed|Test Case .* failed/i;
+              const primary = /(?:^|\s)(?:fatal error|error):\s|^Traceback \(most recent call last\):|^\w+(?:Error|Exception):|^ld:|^Undefined symbols|^clang: error:|Timed out waiting for AX|^✖ |^AssertionError|no app bundle was found|XCTAssert\w* failed|Test Case .* failed/i;
               const secondary = /(?:^|\s)(?:fatal:|failed:|permission denied|command not found|no such file or directory)|\*\* ARCHIVE FAILED \*\*/i;
               const selected = new Set();
               const diagnostics = [];
@@ -211,6 +226,13 @@ jobs:
                 (details.trim() ? details.split('\n').map(line => '    ' + line).join('\n') :
                   'The test run did not produce a captured diagnostic. Check the failed step in the run.');
             }
+            const head = context.payload.pull_request.head.sha;
+            const current = await github.rest.pulls.get({ ...context.repo, pull_number: context.issue.number });
+            if (current.data.head.sha !== head) return;
+            const revision = marker + '\n<!-- head:' + head + ' -->';
+            const boundary = '\n\n<!-- simulator -->\n';
+            const previous = existing?.body?.startsWith(revision) ? existing.body.slice(revision.length).split(boundary) : [];
+            body = revision + (previous[0] || '') + boundary + body.slice(marker.length);
             if (existing) {
               await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
             } else {
@@ -253,11 +275,18 @@ jobs:
               }
             }
             if (!messages.length) messages.push(`Regression job: ${job?.conclusion || 'no job result available'}.`);
-            const body = `${marker}\n**iOS regression did not complete.** [Open the run](${run}).\n\n` +
+            let body = `${marker}\n**iOS regression did not complete.** [Open the run](${run}).\n\n` +
               messages.join('\n\n').slice(0, 9000);
             const comments = await github.paginate(github.rest.issues.listComments, issue);
             const existing = comments.find(comment =>
               comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker));
+            const head = context.payload.pull_request.head.sha;
+            const current = await github.rest.pulls.get({ ...context.repo, pull_number: context.issue.number });
+            if (current.data.head.sha !== head) return;
+            const revision = marker + '\n<!-- head:' + head + ' -->';
+            const boundary = '\n\n<!-- simulator -->\n';
+            const previous = existing?.body?.startsWith(revision) ? existing.body.slice(revision.length).split(boundary) : [];
+            body = revision + (previous[0] || '') + boundary + body.slice(marker.length);
             if (existing) {
               await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
             } else {

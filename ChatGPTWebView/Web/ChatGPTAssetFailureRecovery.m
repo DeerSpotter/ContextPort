@@ -69,7 +69,8 @@ static const void *CPAssetRecoveryFailedURLsKey = &CPAssetRecoveryFailedURLsKey;
     WKUserScript *script = [[WKUserScript alloc]
         initWithSource:source
         injectionTime:WKUserScriptInjectionTimeAtDocumentStart
-        forMainFrameOnly:YES];
+        forMainFrameOnly:YES
+        inContentWorld:WKContentWorld.defaultClientWorld];
     [self.configuration.userContentController addUserScript:script];
     objc_setAssociatedObject(self, CPAssetRecoveryScriptInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -103,7 +104,7 @@ static const void *CPAssetRecoveryFailedURLsKey = &CPAssetRecoveryFailedURLsKey;
             "return JSON.stringify({ready:document.readyState,composer,turns,text:(document.body?.textContent||'').length,failures});"
         "})()";
 
-        [webView evaluateJavaScript:probe completionHandler:^(id result, NSError *error) {
+        [webView evaluateJavaScript:probe inFrame:nil inContentWorld:WKContentWorld.defaultClientWorld completionHandler:^(id result, NSError *error) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 WKWebView *strongWebView = weakWebView;
                 if (!strongWebView) return;
@@ -221,44 +222,38 @@ static const void *CPAssetRecoveryFailedURLsKey = &CPAssetRecoveryFailedURLsKey;
     objc_setAssociatedObject(self, CPAssetRecoveryRepairingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [self cp_removeAssetRecoveryBanner];
 
-    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:[failedURLs subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)3, failedURLs.count))]
-                                                       options:0
-                                                         error:nil];
-    NSString *json = jsonData ? [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding] : @"[]";
-    NSString *repairScript = [NSString stringWithFormat:
-        @"(async()=>{const urls=%@;const results=[];for(const url of urls){try{const response=await fetch(url,{credentials:'include',cache:'reload'});if(!response.ok)throw new Error('HTTP '+response.status);const bytes=(await response.arrayBuffer()).byteLength;results.push({url,ok:true,bytes})}catch(error){results.push({url,ok:false,error:String(error?.message||error)})}}return JSON.stringify({ok:results.some(item=>item.ok),results})})()",
-        json
-    ];
-
+    // evaluateJavaScript returns a Promise object without waiting for
+    // the fetch. Await the actual cache refill before staging a fresh GET.
+    NSString *repairScript =
+        @"const controller = new AbortController();"
+         "const timer = setTimeout(() => controller.abort(), 6000);"
+         "try {"
+           "for (const url of urls) {"
+             "const response = await fetch(url, {credentials:'include', cache:'reload', signal:controller.signal});"
+             "if (!response.ok) throw new Error('HTTP ' + response.status);"
+             "await response.arrayBuffer();"
+           "}"
+           "return true;"
+         "} finally { clearTimeout(timer); }";
+    NSURL *original = self.URL;
     __weak WKWebView *weakWebView = self;
-    [self evaluateJavaScript:repairScript completionHandler:^(__unused id result, __unused NSError *error) {
-        dispatch_async(dispatch_get_main_queue(), ^{
+    [self callAsyncJavaScript:repairScript arguments:@{@"urls":failedURLs}
+        inFrame:nil inContentWorld:WKContentWorld.defaultClientWorld
+        completionHandler:^(__unused id result, NSError *error) {
             WKWebView *webView = weakWebView;
             if (!webView) return;
+            if (error) NSLog(@"[ContextPort] Chat asset refill failed: %@ (%ld)", error.domain, (long)error.code);
+            if (![webView.URL isEqual:original]) {
+                objc_setAssociatedObject(webView, CPAssetRecoveryRepairingKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                return;
+            }
             [webView cp_reloadAfterAssetRepair];
-        });
-    }];
+        }];
 }
 
 - (void)cp_reloadAfterAssetRepair {
-    NSURL *url = self.URL;
-    [self stopLoading];
-
-    if (url) {
-        NSURLRequest *request = [NSURLRequest requestWithURL:url
-                                                cachePolicy:NSURLRequestUseProtocolCachePolicy
-                                            timeoutInterval:60.0];
-        [self loadRequest:request];
-    } else {
-        [self loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://chatgpt.com/"]]];
-    }
-
-    __weak WKWebView *weakWebView = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        WKWebView *webView = weakWebView;
-        if (!webView) return;
-        objc_setAssociatedObject(webView, CPAssetRecoveryRepairingKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    });
+    objc_setAssociatedObject(self, CPAssetRecoveryRepairingKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [NSNotificationCenter.defaultCenter postNotificationName:@"CPChatRefreshRequested" object:self];
 }
 
 - (void)cp_dismissAssetRecoveryBanner {

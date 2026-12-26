@@ -27,7 +27,7 @@ PAGE = r"""<!doctype html>
 <p id="sent"></p><div id="reply"></div><p id="status">Ready</p>
 <script>
 (()=>{
-document.getElementById('mode').textContent='Storage mode: '+new URL(location.href).searchParams.get('mode');
+if(document.getElementById('mode'))document.getElementById('mode').textContent='Storage mode: '+new URL(location.href).searchParams.get('mode');
 document.getElementById('secure').textContent=window.isSecureContext&&location.protocol==='https:'?'HTTPS secure context':'Insecure context';
 if(location.pathname==='/profile'){
   const info=window.cpProfile;
@@ -44,11 +44,21 @@ form.addEventListener('submit',async event=>{
   const prompt=input.value.trim();
   if(!prompt)return;
   form.querySelector('button').disabled=true;
+  input.value='';
+  input.blur();
   document.getElementById('sent').textContent='User sent: '+prompt;
   status.textContent='Waiting for network';
   try {
     const stalled = location.pathname.startsWith('/recovery/') && !document.getElementById('restored');
-    const response=await fetch(stalled ? location.pathname : '/reply',{method:'POST',cache:'no-store',
+    const postPath=location.pathname;
+    if (stalled) {
+      // A new saved conversation acquires its URL before a reply arrives.
+      history.pushState({}, '', '/c/'+postPath.split('/').pop());
+      const sent=document.getElementById('sent');
+      sent.setAttribute('data-message-id','sent-turn');
+      sent.setAttribute('data-message-author-role','user');
+    }
+    const response=await fetch(stalled ? postPath : '/reply',{method:'POST',cache:'no-store',
       headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt})});
     if(!response.ok||!response.body)throw new Error('HTTP '+response.status);
     const reader=response.body.getReader(), decoder=new TextDecoder();
@@ -72,6 +82,33 @@ form.addEventListener('submit',async event=>{
 })();
 </script></body></html>"""
 
+# Simulate a same-document sidebar navigation that leaves a working
+# composer but renders no messages at the new URL.
+# A fresh GET renders the modern Work layout. No provider traffic is used.
+ROUTE = r"""<!doctype html><html><head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>button,input{font:18px sans-serif;padding:12px;margin:8px}</style></head>
+<body>
+<button id="drawer">Open chats</button>
+<nav hidden><button id="chat">Saved conversation</button></nav>
+<main><p id="state">Home</p><input id="prompt-textarea" aria-label="Message"></main>
+<script>
+const nav=document.querySelector('nav');
+document.getElementById('drawer').onclick=()=>{nav.hidden=!nav.hidden};
+document.getElementById('chat').onclick=()=>{
+  history.pushState({}, '', '/c/'+location.pathname.split('/').pop());
+  nav.hidden=true;
+  document.getElementById('state').textContent='Conversation pending';
+};
+</script></body></html>"""
+
+def saved_page():
+    restored = ('<section data-turn-key="a-turn"><p data-user-message-bubble>Earlier question</p>'
+                '<p data-turn-response="answer">Saved answer rendered</p></section>'
+                '<button id="menu" onclick="this.textContent=this.textContent===&quot;Open menu&quot;?'
+                '&quot;Close menu&quot;:&quot;Open menu&quot;">Open menu</button>')
+    return PAGE.replace('<p id="mode"></p>', restored)
+
 # Each UI test gets a unique path. Simulate a server that accepted exactly
 # one message but lost the live reply stream. Only a subsequent GET can
 # restore the completed turn. No test sends a real provider message.
@@ -79,18 +116,20 @@ recovery_lock = threading.Lock()
 sessions = {}
 
 
-def recovery_page(path):
+def recovery_page(path, *, saved_route=False):
     with recovery_lock:
         state = sessions.get(path)
         if not state:
-            return 200, PAGE
+            return 200, saved_page() if saved_route else PAGE
         state["reads"] += 1
         if state["reads"] == 1:
             # A hidden textarea fooled the old "composer or message" check.
             return 200, "<!doctype html><body><textarea hidden></textarea></body>"
         if state["prompt"] == "Fail refresh":
             return 503, "Fixture unavailable"
+        turn_id = "older-turn" if state["prompt"] == "Stale reply" else "sent-turn"
         saved = (
+            f'<p data-message-id="{turn_id}" data-message-author-role="user">Earlier message</p>'
             '<div id="restored" data-message-author-role="assistant">'
             f'<p>Restored reply: {html.escape(state["prompt"])}</p>'
             f'<p>Original POST count: {state["posts"]}</p>'
@@ -114,6 +153,11 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == "/links":
             self.send_bytes(200, "text/html; charset=utf-8", LINKS.encode())
+        elif re.fullmatch(r"/route/[A-F0-9-]{36}", path):
+            self.send_bytes(200, "text/html; charset=utf-8", ROUTE.encode())
+        elif re.fullmatch(r"/c/[A-F0-9-]{36}", path):
+            status, page = recovery_page("/recovery/" + path.rsplit("/", 1)[-1], saved_route=True)
+            self.send_bytes(status, "text/html; charset=utf-8", page.encode())
         elif re.fullmatch(r"/recovery/[A-F0-9-]{36}", path):
             status, page = recovery_page(path)
             self.send_bytes(status, "text/html; charset=utf-8", page.encode())

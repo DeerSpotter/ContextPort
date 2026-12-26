@@ -46,6 +46,7 @@ struct AIChatTabView: View {
     @State private var refreshTask: Task<Void, Never>?
     @State private var stagedChat: ChatGPTWebViewStore?
     @State private var refreshFailure = ""
+    @State private var pageFailure = ""
     @State private var isKeyboardVisible = false
     @State private var isShowingSaveContextOptions = false
     @State private var isShowingMemoryRevisionPicker = false
@@ -61,6 +62,10 @@ struct AIChatTabView: View {
     @State private var lastProviderID = AIProviderID.chatGPT
     @State private var lastProfileID = ChatGPTProfile.primaryID
 
+    private var canWatchPage: Bool {
+        isChatActive && scenePhase == .active && !devicePanel && provider.id == .chatGPT
+    }
+
     // A candidate needs a real window and layout. Stable identity keeps the
     // same WKWebView mounted when it becomes the only view in the stack.
     private var presentedChat: some View {
@@ -73,15 +78,38 @@ struct AIChatTabView: View {
                     .accessibilityHidden(layer !== active)
             }
         }
+        .task(id: [activeSessionID, recoveryID.uuidString, String(canWatchPage)]) {
+            guard canWatchPage else { return }
+            await active.watchVisibleChat { target, page in
+                guard refreshTask == nil, active === webViewStore, active.webView.url == target,
+                      !isKeyboardVisible, !Task.isCancelled else { return }
+                active.lastAutomaticRepair = target
+                hardRefreshCurrentSession(repairing: page)
+            } report: { detail in
+                guard refreshTask == nil, active === webViewStore, !Task.isCancelled else { return }
+                pageFailure = detail
+                if detail.isEmpty && active.lastAutomaticRepair != nil { refreshFailure = "" }
+                if !detail.isEmpty {
+                    DeveloperLiveInterceptorModel.native("webview", "page_check_failed", detail: detail)
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("CPChatRefreshRequested"))) { note in
+            if let sender = note.object as? WKWebView, sender === active.webView, canWatchPage {
+                hardRefreshCurrentSession()
+            }
+        }
         .overlay(alignment: .top) {
             if stagedChat != nil {
                 ProgressView("Refreshing ChatGPT…")
                     .padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                     .allowsHitTesting(false)
-            } else if !refreshFailure.isEmpty {
+            } else if !refreshFailure.isEmpty || !pageFailure.isEmpty {
                 HStack {
-                    Text(refreshFailure).font(.footnote).accessibilityIdentifier("chatRefreshFailure")
-                    Button { refreshFailure = "" } label: { Image(systemName: "xmark.circle.fill") }
+                    Text(refreshFailure.isEmpty ? pageFailure : refreshFailure)
+                        .font(.footnote).accessibilityIdentifier("chatRefreshFailure")
+                    Button("Retry") { hardRefreshCurrentSession() }
+                    Button { refreshFailure = ""; pageFailure = "" } label: { Image(systemName: "xmark.circle.fill") }
                         .accessibilityLabel("Dismiss refresh error")
                 }
                 .padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
@@ -156,6 +184,9 @@ struct AIChatTabView: View {
             }
             .onChange(of: actionBridge.actionRequestID) { _ in
                 handleRibbonActionRequest()
+            }
+            .onChange(of: canWatchPage) { visible in
+                if !visible && refreshTask != nil { cancelRefresh() }
             }
             .onChange(of: canPresentCommand) { visible in
                 commandPresentation.visible = visible
@@ -787,15 +818,18 @@ struct AIChatTabView: View {
         stagedChat?.retireForRecovery()
         stagedChat = nil
         refreshFailure = ""
+        pageFailure = ""
     }
 
-    private func hardRefreshCurrentSession() {
+    private func hardRefreshCurrentSession(repairing stalled: ChatGPTWebViewStore.ChatPage? = nil) {
         guard refreshTask == nil else { return }
         let session = activeSessionID
         let original = webViewStore
         let profile = activeProfile
         let target = original.refreshTarget
+        let touchCount = (original.webView as? ContextPortChatWebView)?.touchHitTests
         refreshFailure = ""
+        pageFailure = ""
         appModel.statusMessage = "Refreshing \(provider.displayName)…"
 
         refreshTask = Task { @MainActor in
@@ -806,6 +840,26 @@ struct AIChatTabView: View {
                 if !Task.isCancelled { appModel.statusMessage = "Refresh completed for \(original.provider.displayName)." }
                 return
             }
+            // A manual refresh remains available if the old page cannot
+            // answer. Automatic handoffs always need two matching reads.
+            let before: ChatGPTWebViewStore.ChatPage?
+            if let stalled {
+                before = stalled
+                DeveloperLiveInterceptorModel.native("webview", "render_stalled", detail: stalled.state)
+            } else {
+                before = try? await original.chatPage(at: target)
+            }
+            guard !Task.isCancelled, original === webViewStore, original.refreshTarget == target else { return }
+            guard before?.editing != true, !original.coordinator.hasPendingUploadURLs() else {
+                refreshFailure = "Finish editing or save your draft before refreshing."
+                return
+            }
+            let pending = before?.requiresReply == true || before?.state == "rendering paused" ||
+                before?.state == "streaming" ? (before?.userID ?? "") : ""
+            if before?.state == "streaming", pending.isEmpty || target.deletingLastPathComponent().lastPathComponent != "c" {
+                refreshFailure = "This response has no saved turn to restore yet. The current page is still open."
+                return
+            }
             guard let fresh = sessionPool.prepareChatRefresh(profile: profile, original: original, target: target,
                 onName: { id, name in
                     profileManager.updateDetectedDisplayName(name, for: id, providerID: .chatGPT)
@@ -814,19 +868,33 @@ struct AIChatTabView: View {
                 return
             }
             stagedChat = fresh
-            let problem = await fresh.verifyChatRefresh(target: target)
+            let problem = await fresh.verifyChatRefresh(target: target, pendingUserID: pending)
+            guard !Task.isCancelled, stagedChat === fresh else { return }
+            let verifiedURL = fresh.webView.url
+            let after = try? await original.chatPage(at: target)
             guard !Task.isCancelled, stagedChat === fresh else { return }
             stagedChat = nil
-            guard session == activeSessionID, original.refreshTarget == target else {
+            let touched = (original.webView as? ContextPortChatWebView)?.touchHitTests != touchCount
+            guard session == activeSessionID, original === webViewStore, original.refreshTarget == target,
+                  !touched, !original.coordinator.hasPendingUploadURLs(), after?.editing != true,
+                  stalled == nil || (after == stalled && !original.stoppedByUser) else {
                 fresh.retireForRecovery()
-                appModel.statusMessage = "Kept the chat you navigated to."
+                appModel.statusMessage = "Kept the active chat because it changed."
                 return
             }
-            if let problem {
+            let changedRoute = verifiedURL != fresh.webView.url
+            if let problem = problem ?? fresh.coordinator.mainNavigationFailure ?? (changedRoute ? "page changed during refresh" : nil) {
                 fresh.retireForRecovery()
                 refreshFailure = "Refresh failed (\(problem)). Kept the original page."
                 appModel.statusMessage = refreshFailure
                 DeveloperLiveInterceptorModel.native("webview", "refresh_failed", detail: problem)
+                return
+            }
+            // A send on the original page during a refresh must win.
+            if let after, (before != nil && after.userID != before?.userID) ||
+                (after.state == "streaming" && pending.isEmpty) || (before?.requiresReply == true && after.answered) {
+                fresh.retireForRecovery()
+                appModel.statusMessage = "Kept the new activity in this chat."
                 return
             }
             guard sessionPool.commitChatRefresh(profileID: profile.id, original: original, replacement: fresh) else {

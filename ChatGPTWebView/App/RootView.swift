@@ -887,7 +887,7 @@ private struct SettingsView: View {
                 } header: {
                     Text("Chat Performance")
                 } footer: {
-                    Text("Each render bucket represents five visible messages. Older loaded messages remain available to Save Context. Latest Exchange Only overrides the normal render window. ChatGPT Mobile Fallback adds mweb_fallback=1 only when the parameter is missing.")
+                    Text("Each render bucket represents five visible messages. Older loaded messages remain available to Save Context. Latest Exchange Only overrides the normal render window. ChatGPT Mobile Fallback adds mweb_fallback=1 to the next home or conversation request if missing. Changing this setting leaves the current page open.")
                 }
 
                 Section("Memory Sharing") {

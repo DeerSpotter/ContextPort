@@ -3,9 +3,7 @@
 #import <objc/runtime.h>
 
 @interface WKWebView (CPChatLifecycle)
-- (void)cp_registerTemporaryChatDefault;
 - (void)cp_installAssetFailureMonitorIfNeeded;
-- (void)cp_workNavigationCommitted:(NSNotification *)note;
 - (void)cp_assetNavigationCommitted:(NSNotification *)note;
 @end
 
@@ -19,10 +17,8 @@ static const void *CPConversationScrollGuardInstalledKey = &CPConversationScroll
 
 void CPInstallConversationScrollGuard(WKWebView *webView) {
     if ([objc_getAssociatedObject(webView, CPConversationScrollGuardInstalledKey) boolValue]) return;
-    [webView cp_registerTemporaryChatDefault];
     [webView cp_installAssetFailureMonitorIfNeeded];
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-    [center addObserver:webView selector:@selector(cp_workNavigationCommitted:) name:@"CPChatNavigationCommitted" object:webView];
     [center addObserver:webView selector:@selector(cp_assetNavigationCommitted:) name:@"CPChatNavigationCommitted" object:webView];
     [webView cp_installConversationScrollGuardIfNeeded];
 }
@@ -82,12 +78,13 @@ void CPInstallConversationScrollGuard(WKWebView *webView) {
     WKUserScript *script = [[WKUserScript alloc]
         initWithSource:source
         injectionTime:WKUserScriptInjectionTimeAtDocumentStart
-        forMainFrameOnly:YES];
+        forMainFrameOnly:YES
+        inContentWorld:WKContentWorld.defaultClientWorld];
     [self.configuration.userContentController addUserScript:script];
     objc_setAssociatedObject(self, CPConversationScrollGuardInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     if ([self cp_isChatGPTConversationScrollGuardURL:self.URL]) {
-        [self evaluateJavaScript:source completionHandler:nil];
+        [self evaluateJavaScript:source inFrame:nil inContentWorld:WKContentWorld.defaultClientWorld completionHandler:nil];
     }
 }
 

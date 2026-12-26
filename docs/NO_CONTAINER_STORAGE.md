@@ -33,17 +33,37 @@ Additional saved profiles use isolated nonpersistent stores with vault
 restoration. Guest profiles use a nonpersistent store without a vault.
 The Memory tab stores user-saved context independently of website data.
 
-Manual refresh stages an attached WebView using the same profile data store.
-The existing page stays in the session pool until the new page has a usable
-composer and, for saved chat URLs, a rendered turn in that conversation.
-A completed blank page can trigger one more GET after clearing only the
-ChatGPT and OAISTatic HTTP caches. No POST is replayed. A failed refresh
-keeps the original page and shows a native error.
+## ChatGPT navigation and recovery
 
-The simulator regression uses a loopback HTTPS origin and an injected mode
-flag. It exercises the WebView handoff, stalled response, blank page, and
-error paths. Only a physical installation can verify no-container access
-and an authenticated ChatGPT response on the device.
+ContextPort uses WebKit's mobile user agent for ChatGPT. It prepares the
+temporary-chat and mobile fallback query items before the first request.
+Mobile fallback defaults on and respects an explicit off setting. A saved
+conversation that returns to the home screen can open temporary chat only
+if the home composer is still empty. The site controls its own history.
+
+The foreground ChatGPT tab checks the rendered page independently of the
+command watcher. This covers in-page navigation that never starts a new
+document load. Two matching checks at least four seconds apart can trigger
+one recovery attempt for a blank page, an empty saved conversation, or
+stalled rendering. A pending saved message with a stable identifier gets
+at least 20 seconds before a read-only check for the completed reply.
+The check returns page state and a message identifier, without any message
+or draft text.
+
+Refresh stages an attached WebView using the same profile data store.
+The replacement needs a usable input, two animation frames and, for saved
+chat URLs, visible conversation content on the same route. A pending turn
+also requires the matching user identifier and a completed answer. Drafts,
+uploads, navigation and new touches protect the current page. A completed
+blank document gets one more GET after clearing only ChatGPT and OAISTatic
+HTTP caches. Recovery never resubmits a message. A failed refresh keeps
+the original page open and offers a native retry.
+
+The simulator suite uses a loopback HTTPS origin and a simulated storage
+mode. It covers a stalled sidebar selection, subsequent taps, streamed
+replies, unsent drafts, older replies, blank documents and HTTP errors.
+Only a physical installation can verify no-container access and an
+authenticated ChatGPT response on the device.
 
 The source contract is not proof of device access. After installation, verify
 that diagnostics report the no-container entitlement and a passed storage

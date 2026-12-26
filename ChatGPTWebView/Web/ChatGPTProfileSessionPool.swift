@@ -185,8 +185,6 @@ final class ChatGPTProfileSessionPool: NSObject, ObservableObject {
         let replacement = ChatGPTWebViewStore(provider: original.provider, preferredCheckpointURL: target,
             recoveryDataStore: original.webView.configuration.websiteDataStore,
             profile: profile, onDetectedDisplayName: onName)
-        replacement.updateChatPerformanceConfiguration(chatPerformanceConfiguration)
-        replacement.updateLatestExchangeConfiguration(chatPerformanceConfiguration)
         replacement.updateChatGPTMobileWebFallback(chatPerformanceConfiguration.chatGPTMobileWebFallbackEnabled)
         replacement.loadRecoveryPage(target)
         return replacement
@@ -198,8 +196,10 @@ final class ChatGPTProfileSessionPool: NSObject, ObservableObject {
         guard stores[key] === original else { return false }
         stores[key] = replacement
         replacement.activateAfterRefresh()
+        replacement.updateChatPerformanceConfiguration(chatPerformanceConfiguration)
+        replacement.updateLatestExchangeConfiguration(chatPerformanceConfiguration)
         original.retireForRecovery()
-        DeveloperLiveInterceptorModel.native("webview", "view_replaced", detail: "verified manual refresh")
+        DeveloperLiveInterceptorModel.native("webview", "view_replaced", detail: "verified rendered chat")
         return true
     }
 

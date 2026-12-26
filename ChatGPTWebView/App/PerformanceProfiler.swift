@@ -190,7 +190,7 @@ final class PerformanceProfiler: NSObject {
          "scope": "ContextPort app process; WebKit child CPU and RAM are not included. Display-link gaps and sample lateness are responsiveness proxies, not compositor FPS or definitive main-thread stalls.",
          "histograms": "Timings in milliseconds except process_cpu_percent_one_core (percent of one CPU core). Histogram overflow is the last bucket. No content, credentials, paths, or URLs collected."]
     }
-    // Read only existing aggregate page-world counters on explicit diagnostics.
+    // Read only existing aggregate isolated-world counters on explicit diagnostics.
     // Never enumerate content, use arbitrary script input, or report page strings.
     static func scrollWorkReport(_ web: WKWebView) async -> [String: Any] {
         let script = #"""
@@ -216,7 +216,7 @@ final class PerformanceProfiler: NSObject {
         });
         """#
         do {
-            guard let raw = try await ChatHealth.boundedRead(web, script: script, arguments: [:], world: .page) as? String,
+            guard let raw = try await ChatHealth.boundedRead(web, script: script, arguments: [:], world: .defaultClient) as? String,
                   raw.utf8.count <= 4096,
                   let object = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] else {
                 return ["available": false, "reason": "Scroll metrics not available in this page."]

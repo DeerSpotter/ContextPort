@@ -60,6 +60,9 @@ extension ChatGPTWebViewStore {
     func updateLatestExchangeConfiguration(_ configuration: ChatPerformanceConfiguration) {
         let box = LatestExchangeRegistry.shared.box(for: self)
         box.configuration = configuration
+        // A disabled feature has no document-startup work. If already
+        // installed, still deliver a disable to restore the current page.
+        guard box.isScriptInstalled || configuration.isLatestExchangeOnlyEnabled(for: provider.id) else { return }
 
         let installedNow = installLatestExchangeScriptIfNeeded(box: box)
         guard webView.url != nil else {
@@ -67,7 +70,7 @@ extension ChatGPTWebViewStore {
         }
 
         if installedNow {
-            webView.evaluateJavaScript(Self.latestExchangeBootstrapScript(for: provider.id)) { [weak self] _, _ in
+            webView.evaluateJavaScript(Self.latestExchangeBootstrapScript(for: provider.id), in: nil, in: .defaultClient) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.applyLatestExchangeConfigurationToPage()
                 }
@@ -103,7 +106,7 @@ extension ChatGPTWebViewStore {
         })();
         """#
 
-        webView.evaluateJavaScript(script) { _, _ in }
+        webView.evaluateJavaScript(script, in: nil, in: .defaultClient) { _ in }
     }
 
     private func installLatestExchangeScriptIfNeeded(box: LatestExchangeConfigurationBox) -> Bool {
@@ -113,12 +116,12 @@ extension ChatGPTWebViewStore {
 
         let bridge = LatestExchangeScriptBridge(store: self)
         let controller = webView.configuration.userContentController
-        controller.add(bridge, name: Self.latestExchangeReadyMessageName)
+        controller.add(bridge, contentWorld: .defaultClient, name: Self.latestExchangeReadyMessageName)
         controller.addUserScript(
             WKUserScript(
                 source: Self.latestExchangeBootstrapScript(for: provider.id),
                 injectionTime: .atDocumentEnd,
-                forMainFrameOnly: true
+                forMainFrameOnly: true, in: .defaultClient
             )
         )
 

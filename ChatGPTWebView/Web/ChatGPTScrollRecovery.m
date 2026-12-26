@@ -52,7 +52,7 @@ static void CPInitializeScrollRecovery(void) {
                         usingBlock:^(__unused NSNotification *notification) {
             for (WKWebView *webView in CPProgressiveAccessWebViews.allObjects) {
                 if (![webView cp_boolForKey:@"ChatGPTRunRecoveryOnMemoryWarningEnabled" defaultValue:NO]) continue;
-                [webView evaluateJavaScript:@"window.__contextPortMemoryPressureCleanup?.()" completionHandler:nil];
+                [webView evaluateJavaScript:@"window.__contextPortMemoryPressureCleanup?.()" inFrame:nil inContentWorld:WKContentWorld.defaultClientWorld completionHandler:nil];
                 [webView cp_scheduleChatGPTScrollRecovery];
             }
         }];
@@ -158,7 +158,7 @@ void CPAttachChatScrollRecovery(WKWebView *webView) {
 
 - (void)cp_documentReady:(NSNotification *)notification {
     if (![self cp_progressiveChatAccessEnabled] || ![self cp_isChatGPTScrollRecoveryURL:self.URL]) return;
-    [self evaluateJavaScript:[self cp_chatGPTScrollRecoveryScript] completionHandler:nil];
+    [self evaluateJavaScript:[self cp_chatGPTScrollRecoveryScript] inFrame:nil inContentWorld:WKContentWorld.defaultClientWorld completionHandler:nil];
 }
 
 - (void)cp_scheduleChatGPTScrollRecovery {
@@ -173,7 +173,7 @@ void CPAttachChatScrollRecovery(WKWebView *webView) {
 
     if (![self cp_progressiveChatAccessEnabled]) {
         if ([self cp_isChatGPTScrollRecoveryURL:self.URL]) {
-            [self evaluateJavaScript:@"window.__contextPortChatScrollRecoveryState?.dispose?.()" completionHandler:nil];
+            [self evaluateJavaScript:@"window.__contextPortChatScrollRecoveryState?.dispose?.()" inFrame:nil inContentWorld:WKContentWorld.defaultClientWorld completionHandler:nil];
         }
         return;
     }
@@ -235,7 +235,7 @@ void CPAttachChatScrollRecovery(WKWebView *webView) {
                         [webView cp_prepareNativeScrollViewForChatGPT];
                     }
                     [webView evaluateJavaScript:[webView cp_chatGPTScrollRecoveryScript]
-                              completionHandler:nil];
+                              inFrame:nil inContentWorld:WKContentWorld.defaultClientWorld completionHandler:nil];
                 }
             );
         }

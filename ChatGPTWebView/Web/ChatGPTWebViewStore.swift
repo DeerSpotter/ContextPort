@@ -47,7 +47,12 @@ private enum ContextPortSimulatorHTTPSFixture {
     static var initialURL: URL? {
         let arguments = ProcessInfo.processInfo.arguments
         let path: String
-        if let index = arguments.firstIndex(of: "-ContextPortRecoveryFixture"),
+        if let index = arguments.firstIndex(of: "-ContextPortRouteFixture"),
+           arguments.indices.contains(index + 1),
+           let run = UUID(uuidString: arguments[index + 1]) {
+            path = "/route/" + run.uuidString
+        }
+        else if let index = arguments.firstIndex(of: "-ContextPortRecoveryFixture"),
            arguments.indices.contains(index + 1),
            let run = UUID(uuidString: arguments[index + 1]) {
             path = "/recovery/" + run.uuidString
@@ -62,7 +67,13 @@ private enum ContextPortSimulatorHTTPSFixture {
 
     static func allows(_ url: URL) -> Bool {
         guard let initialURL else { return false }
-        return url == initialURL
+        if url == initialURL { return true }
+        return isSavedRoute(url)
+    }
+
+    static func isSavedRoute(_ url: URL) -> Bool {
+        guard let initialURL, initialURL.path.hasPrefix("/route/") || initialURL.path.hasPrefix("/recovery/") else { return false }
+        return url == URL(string: "https://127.0.0.1:18765/c/" + initialURL.lastPathComponent)
     }
 }
 #endif
@@ -94,6 +105,10 @@ final class ChatGPTWebViewStore: ObservableObject {
     private let onDetectedDisplayName: (String, String) -> Void
     private var didPrepareInitialLoad = false
     private var isStagingRefresh = false
+    private var homeObservation: NSKeyValueObservation?
+    var mobileFallbackEnabled = false
+    var lastAutomaticRepair: URL?
+    var stoppedByUser = false
     private var retired = false
     private var initialLoadTask: Task<Void, Never>?
     private var didDetectDisplayName = false
@@ -180,6 +195,9 @@ final class ChatGPTWebViewStore: ObservableObject {
             configuration.processPool = WKProcessPool()
         }
         configuration.allowsInlineMediaPlayback = true
+        if provider.id == .chatGPT {
+            configuration.defaultWebpagePreferences.preferredContentMode = .mobile
+        }
         if provider.id == .chatGPT || provider.id == .claude || provider.id == .grok || provider.id == .deepSeek {
             // ChatGPT can dispatch links through window.open after an asynchronous UI action.
             // Script-driven external destinations still require native confirmation.
@@ -199,14 +217,14 @@ final class ChatGPTWebViewStore: ObservableObject {
         }
         if isPersistentProfile {
             configuration.userContentController.add(
-                coordinator,
+                coordinator, contentWorld: .defaultClient,
                 name: SecureChatGPTWebViewCoordinator.profileLogoutMessageName
             )
             configuration.userContentController.addUserScript(
                 WKUserScript(
                     source: Self.persistentProfileLogoutDetectionScript,
                     injectionTime: .atDocumentStart,
-                    forMainFrameOnly: true
+                    forMainFrameOnly: true, in: .defaultClient
                 )
             )
 
@@ -219,7 +237,7 @@ final class ChatGPTWebViewStore: ObservableObject {
                     WKUserScript(
                         source: restoreScript,
                         injectionTime: .atDocumentStart,
-                        forMainFrameOnly: true
+                        forMainFrameOnly: true, in: .defaultClient
                     )
                 )
             }
@@ -234,7 +252,11 @@ final class ChatGPTWebViewStore: ObservableObject {
         webView.uiDelegate = coordinator
         webView.allowsBackForwardNavigationGestures = true
         webView.scrollView.keyboardDismissMode = .interactive
-        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1"
+        // Use the actual WebKit/iOS version for ChatGPT. Other providers'
+        // existing sign-in flows retain their configured browser identity.
+        if provider.id != .chatGPT {
+            webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1"
+        }
         self.webView = webView
         #if DEBUG && targetEnvironment(simulator)
         if fixtureURL?.path == "/profile" {
@@ -248,7 +270,10 @@ final class ChatGPTWebViewStore: ObservableObject {
         #endif
         if provider.id == .chatGPT {
             CPInstallConversationScrollGuard(webView)
-            CPInstallChatScrollRecovery(webView)
+            if !isStagingRefresh {
+                CPInstallChatScrollRecovery(webView)
+                observeNewChat()
+            }
         }
 
         coordinator.providerAuthenticationDidCompleteHandler = { [weak self] in
@@ -258,6 +283,7 @@ final class ChatGPTWebViewStore: ObservableObject {
         }
         coordinator.attachMainWebView(webView)
 
+        coordinator.navigationDidStartHandler = { [weak self] in self?.stoppedByUser = false }
         coordinator.navigationDidFinishHandler = { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -273,11 +299,36 @@ final class ChatGPTWebViewStore: ObservableObject {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    func isChatRouteFixture(_ url: URL) -> Bool {
+        ContextPortSimulatorHTTPSFixture.isSavedRoute(url)
+    }
+
     private static var isLinkRegressionFixture: Bool {
         ProcessInfo.processInfo.arguments.contains("-ContextPortLinkRegressionFixture")
     }
 
     #endif
+
+    var isRefreshCandidate: Bool { isStagingRefresh }
+
+    // WKWebView URL changes also cover in-page history transitions. Only
+    // convert a saved-chat -> fresh home transition, never the document that
+    // WebKit just committed or the query cleanup of a temporary session.
+    private func observeNewChat() {
+        guard provider.id == .chatGPT else { return }
+        homeObservation = webView.observe(\.url, options: [.old, .new]) { [weak self] _, change in
+            guard let old = change.oldValue ?? nil, let next = change.newValue ?? nil,
+                  old.host == "chatgpt.com", old.scheme == "https",
+                  old.deletingLastPathComponent().lastPathComponent == "c",
+                  next.host == old.host, next.path == "/" else { return }
+            Task { @MainActor [weak self] in
+                // Let the router unmount the old conversation before the empty-home check.
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                guard let self, !self.retired, !self.isStagingRefresh else { return }
+                await self.prepareNewHomeIfEmpty(next)
+            }
+        }
+    }
 
     func loadPresentedChatIfNeeded() {
         guard !didPrepareInitialLoad else { return }
@@ -307,11 +358,14 @@ final class ChatGPTWebViewStore: ObservableObject {
 
     func activateAfterRefresh() {
         isStagingRefresh = false
+        observeNewChat()
+        CPAttachChatScrollRecovery(webView)
         scheduleProfileStateCapture()
     }
 
     func retireForRecovery() {
         retired = true
+        homeObservation = nil
         sessionMutationGeneration += 1
         delayedCaptureTask?.cancel()
         stopCurrentActivity()
@@ -321,11 +375,13 @@ final class ChatGPTWebViewStore: ObservableObject {
 
     var refreshTarget: URL {
         #if DEBUG && targetEnvironment(simulator)
+        if let route = webView.url, isChatRouteFixture(route) { return route }
         if let fixture = ContextPortSimulatorHTTPSFixture.initialURL, profile.kind == .primary {
             return fixture
         }
         #endif
         if let url = webView.url, provider.isAuthenticatedContentURL(url) { return url }
+        if webView.url == nil, provider.isAuthenticatedContentURL(initialURL) { return initialURL }
         return provider.startURL
     }
 
@@ -339,6 +395,7 @@ final class ChatGPTWebViewStore: ObservableObject {
     }
 
     func stopCurrentActivity() {
+        stoppedByUser = true
         (webView as? ContextPortChatWebView)?.cancelPendingPresentation()
         initialLoadTask?.cancel()
         webView.stopLoading()
@@ -362,6 +419,7 @@ final class ChatGPTWebViewStore: ObservableObject {
     }
 
     func startNewChat() {
+        stoppedByUser = false
         didPrepareInitialLoad = true
         initialLoadTask?.cancel()
         if webView.isLoading {
@@ -748,6 +806,7 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
     static let profileLogoutMessageName = "chatGPTProfileLogout"
 
     private(set) var mainNavigationFailure: String?
+    var navigationDidStartHandler: (() -> Void)?
     var navigationDidFinishHandler: ((WKWebView) -> Void)?
     var logoutDetectedHandler: (() -> Void)?
     var providerAuthenticationDidCompleteHandler: (() -> Void)?
@@ -817,7 +876,8 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == Self.profileLogoutMessageName else { return }
+        guard message.name == Self.profileLogoutMessageName, message.frameInfo.isMainFrame,
+              message.webView === mainWebView else { return }
         if provider.id == .claude { claudeSessionCookieSeen = false }
         logoutDetectedHandler?()
     }
@@ -828,7 +888,10 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        if webView === mainWebView { mainNavigationFailure = nil }
+        if webView === mainWebView {
+            mainNavigationFailure = nil
+            navigationDidStartHandler?()
+        }
         recordNavigationPhase("started", webView: webView)
     }
 
@@ -911,7 +974,11 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
             "content_process_recovery_started",
             detail: "provider=\(provider.id.rawValue); attempt=\(recentWebContentProcessRecoveries.count); window_seconds=60"
         )
-        webView.reload()
+        if provider.id == .chatGPT, let target = webView.url, provider.isAuthenticatedContentURL(target) {
+            webView.load(URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData))
+        } else {
+            webView.reload()
+        }
     }
 
     func webView(_ webView: WKWebView,

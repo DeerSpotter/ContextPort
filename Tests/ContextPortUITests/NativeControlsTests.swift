@@ -165,7 +165,49 @@ final class NativeControlsTests: XCTestCase {
                       "Native Settings did not open after the streamed reply")
     }
 
-    private func refreshStalledChat(_ prompt: String) -> XCUIApplication {
+    private func openStalledRoute() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments += ["-ContextPortRouteFixture", UUID().uuidString,
+                                "-ContextPortForceContainerFree", "YES",
+                                "-MultiAIActiveProviderID", "chatgpt",
+                                "-device.autoStart", "NO",
+                                "-device.commandWatcherDisabled", "NO",
+                                "-CheckForUpdatesOnStart", "NO",
+                                "-restoreLastChatEnabled", "NO"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Open chats"].waitForExistence(timeout: 25))
+        app.buttons["Open chats"].tap()
+        app.buttons["Saved conversation"].tap()
+        XCTAssertTrue(app.staticTexts["Conversation pending"].waitForExistence(timeout: 5))
+        return app
+    }
+
+    func testSavedRouteRecoversAndAcceptsRepeatedInput() {
+        let app = openStalledRoute()
+        XCTAssertTrue(app.staticTexts["Saved answer rendered"].waitForExistence(timeout: 38),
+                      "A visible composer with no conversation was treated as ready")
+        app.buttons["Open menu"].tap()
+        app.buttons["Close menu"].tap()
+        XCTAssertTrue(app.buttons["Open menu"].exists)
+        let editor = app.textFields["Message"]
+        editor.tap()
+        editor.typeText("After recovery")
+        app.buttons["Send test message"].tap()
+        XCTAssertTrue(app.staticTexts["Network echo: After recovery"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Network reply complete"].waitForExistence(timeout: 10))
+    }
+
+    func testStalledRoutePreservesUnsentDraft() {
+        let app = openStalledRoute()
+        let editor = app.textFields["Message"]
+        editor.tap()
+        editor.typeText("Keep this draft")
+        XCTAssertFalse(app.staticTexts["Saved answer rendered"].waitForExistence(timeout: 14))
+        XCTAssertEqual(editor.value as? String, "Keep this draft")
+        XCTAssertTrue(app.staticTexts["Conversation pending"].exists)
+    }
+
+    private func refreshStalledChat(_ prompt: String, manual: Bool = true) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments += ["-ContextPortRecoveryFixture", UUID().uuidString,
                                 "-ContextPortForceContainerFree", "YES",
@@ -182,6 +224,7 @@ final class NativeControlsTests: XCTestCase {
         app.buttons["Send test message"].tap()
         XCTAssertTrue(app.staticTexts["Message accepted, waiting for reply"].waitForExistence(timeout: 10),
                       "Server did not accept the original message")
+        guard manual else { return app }
         let actions = app.buttons["contextPortChatActions"]
         XCTAssertTrue(actions.waitForExistence(timeout: 8))
         actions.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
@@ -189,6 +232,21 @@ final class NativeControlsTests: XCTestCase {
         XCTAssertTrue(refresh.waitForExistence(timeout: 8), "Refresh menu item missing")
         refresh.tap()
         return app
+    }
+
+    func testSavedReplyCanRecoverWithoutManualRefresh() {
+        let app = refreshStalledChat("Lost stream", manual: false)
+        XCTAssertTrue(app.staticTexts["Restored reply: Lost stream"].waitForExistence(timeout: 60))
+        XCTAssertTrue(app.staticTexts["Original POST count: 1"].exists)
+    }
+
+    func testOlderReplyCannotReplacePendingTurn() {
+        let app = refreshStalledChat("Stale reply")
+        let failure = app.staticTexts["chatRefreshFailure"]
+        XCTAssertTrue(failure.waitForExistence(timeout: 35))
+        XCTAssertTrue(failure.label.contains("latest reply has not finished"))
+        XCTAssertTrue(app.staticTexts["User sent: Stale reply"].exists)
+        XCTAssertFalse(app.staticTexts["Restored reply: Stale reply"].exists)
     }
 
     func testRefreshRecoversBlankPageWithoutRepostingStalledMessage() {

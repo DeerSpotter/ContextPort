@@ -93,7 +93,7 @@ jobs:
               // Prioritize actual diagnostics, not giant compiler invocations or archive summaries.
               // Preserve the first actionable error and nearby source/caret/note lines.
               const clean = line => line.replace(/\x1b\[[0-9;]*m/g, '').trimEnd();
-              const primary = /(?:^|\s)(?:fatal error|error):\s|^Traceback \(most recent call last\):|^(?:\w+\.)*\w*(?:Error|Exception):|^ld:|^Undefined symbols|^clang: error:|no app bundle was found/i;
+              const primary = /(?:^|\s)(?:fatal error|error):\s|^Traceback \(most recent call last\):|^(?:\w+\.)*\w*(?:Error|Exception):|^ld:|^Undefined symbols|^clang: error:|Timed out waiting for AX|^✖ |^AssertionError|no app bundle was found/i;
               const secondary = /(?:^|\s)(?:fatal:|failed:|permission denied|command not found|no such file or directory)|\*\* ARCHIVE FAILED \*\*/i;
               const selected = new Set();
               const diagnostics = [];
@@ -123,6 +123,13 @@ jobs:
                 (details.trim() ? details.split('\n').map(line => '    ' + line).join('\n') :
                   'The portable preflight did not produce a diagnostic log. Check the failed step in the run.');
             }
+            const head = context.payload.pull_request.head.sha;
+            const current = await github.rest.pulls.get({ ...context.repo, pull_number: context.issue.number });
+            if (current.data.head.sha !== head) return;
+            const revision = marker + '\n<!-- head:' + head + ' -->';
+            const boundary = '\n\n<!-- simulator -->\n';
+            const previous = existing?.body?.startsWith(revision) ? existing.body.slice(revision.length).split(boundary) : [];
+            body = revision + body.slice(marker.length) + (previous[1] ? boundary + previous[1] : '');
             if (existing) {
               await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
             } else {
@@ -351,6 +358,7 @@ jobs:
           } 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
 
       - name: Upload IPA
+        id: ipa_upload
         uses: actions/upload-artifact@v4
         with:
           name: ContextPort-${{ inputs.configuration || 'Release' }}-${{ env.SOURCE_SHA }}
@@ -384,6 +392,7 @@ jobs:
         uses: actions/github-script@v7
         env:
           BUILD_STATUS: ${{ job.status }}
+          IPA_ARTIFACT_URL: ${{ steps.ipa_upload.outputs.artifact-url }}
         with:
           script: |
             const fs = require('node:fs');
@@ -395,14 +404,14 @@ jobs:
               comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker));
             const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             const logFile = path.join(process.env.RUNNER_TEMP, 'contextport-build.log');
-            let body = `${marker}\n**iOS build passed.** [Download the IPA and separate rootless DEB from this run](${run}).`;
+            let body = `${marker}\n**iOS build passed.** [Download IPA and rootless DEB](${process.env.IPA_ARTIFACT_URL || run}) · [Build log](${run}).`;
             if (process.env.BUILD_STATUS === 'failure') {
               const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
               const lines = log.split(/\r?\n/);
               // Prioritize actual diagnostics, not giant compiler invocations or archive summaries.
               // Preserve the first actionable error and nearby source/caret/note lines.
               const clean = line => line.replace(/\x1b\[[0-9;]*m/g, '').trimEnd();
-              const primary = /(?:^|\s)(?:fatal error|error):\s|^Traceback \(most recent call last\):|^(?:\w+\.)*\w*(?:Error|Exception):|^ld:|^Undefined symbols|^clang: error:|no app bundle was found/i;
+              const primary = /(?:^|\s)(?:fatal error|error):\s|^Traceback \(most recent call last\):|^(?:\w+\.)*\w*(?:Error|Exception):|^ld:|^Undefined symbols|^clang: error:|Timed out waiting for AX|^✖ |^AssertionError|no app bundle was found/i;
               const secondary = /(?:^|\s)(?:fatal:|failed:|permission denied|command not found|no such file or directory)|\*\* ARCHIVE FAILED \*\*/i;
               const selected = new Set();
               const diagnostics = [];
@@ -432,6 +441,13 @@ jobs:
                 (details.trim() ? details.split('\n').map(line => '    ' + line).join('\n') :
                   'The build did not produce a compiler or packaging log. Check the failed step in the run.');
             }
+            const head = context.payload.pull_request.head.sha;
+            const current = await github.rest.pulls.get({ ...context.repo, pull_number: context.issue.number });
+            if (current.data.head.sha !== head) return;
+            const revision = marker + '\n<!-- head:' + head + ' -->';
+            const boundary = '\n\n<!-- simulator -->\n';
+            const previous = existing?.body?.startsWith(revision) ? existing.body.slice(revision.length).split(boundary) : [];
+            body = revision + body.slice(marker.length) + (previous[1] ? boundary + previous[1] : '');
             if (existing) {
               await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
             } else {
@@ -469,7 +485,7 @@ jobs:
             const existing = comments.find(comment =>
               comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker));
             if (existing) {
-              const previousRun = existing.body.match(/\/actions\/runs\/(\d+)/);
+              const previousRun = existing.body.split('<!-- simulator -->')[0].match(/\/actions\/runs\/(\d+)/);
               if (previousRun && (Number(previousRun[1]) > context.runId || (Number(previousRun[1]) === context.runId && !existing.body.includes('macOS build pending.')))) {
                 core.info('Current or newer build diagnostics are already present.');
                 return;
@@ -502,8 +518,15 @@ jobs:
                 : 'The in-job diagnostic reporter did not publish a result for this run.',
               ...failed
             ].join('\n');
-            const body = marker + '\n**iOS build did not complete.** [Open the run](' + run + ').\n\n' +
+            let body = marker + '\n**iOS build did not complete.** [Open the run](' + run + ').\n\n' +
               details.split('\n').map(line => '    ' + line).join('\n');
+            const head = context.payload.pull_request.head.sha;
+            const current = await github.rest.pulls.get({ ...context.repo, pull_number: context.issue.number });
+            if (current.data.head.sha !== head) return;
+            const revision = marker + '\n<!-- head:' + head + ' -->';
+            const boundary = '\n\n<!-- simulator -->\n';
+            const previous = existing?.body?.startsWith(revision) ? existing.body.slice(revision.length).split(boundary) : [];
+            body = revision + body.slice(marker.length) + (previous[1] ? boundary + previous[1] : '');
             if (existing) {
               await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
             } else {

@@ -78,10 +78,13 @@ enum DeveloperLiveInterceptorScript {
             state.nextHealth = now + 3000;
             const nav = performance.getEntriesByType('navigation')[0];
             const composer = !!document.querySelector('#prompt-textarea,textarea,[contenteditable=true]');
-            const streaming = !!document.querySelector('[data-testid=stop-button],[data-is-streaming=true]');
-            const turns = document.querySelectorAll('[data-message-author-role]');
-            const last = turns[turns.length - 1];
-            const role = last?.getAttribute('data-message-author-role');
+            const streaming = !!document.querySelector('[data-testid=stop-button],[data-is-streaming=true],[data-turn-finishing],[aria-label="Stop generating"],[aria-label="Stop response"]');
+            const modern = document.querySelectorAll('[data-turn-key]');
+            const turns = modern.length ? modern : document.querySelectorAll('[data-message-author-role]');
+            const messages = document.querySelectorAll('[data-message-author-role],[data-user-message-bubble],[data-turn-response="answer"],[data-local-conversation-final-assistant],[data-markdown-text-style="assistant-message"]');
+            const last = messages[messages.length - 1];
+            const role = last?.getAttribute('data-message-author-role') ||
+                (last?.matches('[data-user-message-bubble]') ? 'user' : last ? 'assistant' : 'other');
             const assistant = role === 'assistant';
             const replyLength = assistant ? (last.textContent || '').length : 0;
             const progress = turns.length + ':' + role + ':' + replyLength + ':' + streaming;
@@ -94,7 +97,7 @@ enum DeveloperLiveInterceptorScript {
                 'ready=' + document.readyState + ' visibility=' + document.visibilityState +
                 ' navigation=' + (nav?.type || 'unknown') + ' ageMs=' + Math.round(now) +
                 ' composer=' + composer + ' streamingMarker=' + streaming +
-                ' turns=' + turns.length + ' lastRole=' + (assistant ? 'assistant' : role === 'user' ? 'user' : 'other') +
+                ' turns=' + turns.length + ' modern=' + !!modern.length + ' lastRole=' + (assistant ? 'assistant' : role === 'user' ? 'user' : 'other') +
                 ' replyChars=' + replyLength + ' unchangedSeconds=' + idle});
         }
     }

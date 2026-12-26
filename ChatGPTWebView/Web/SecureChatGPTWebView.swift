@@ -15,7 +15,9 @@ struct SecureChatGPTWebView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> WKWebView {
-        if store.provider.id == .chatGPT { CPAttachChatScrollRecovery(store.webView) }
+        if store.provider.id == .chatGPT, !store.isRefreshCandidate {
+            CPAttachChatScrollRecovery(store.webView)
+        }
         startVisibleSession()
         return store.webView
     }
