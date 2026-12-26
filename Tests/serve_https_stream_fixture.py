@@ -102,6 +102,77 @@ document.getElementById('chat').onclick=()=>{
 };
 </script></body></html>"""
 
+# A chat footer outside main/form, like the Work interface. The first POST
+# succeeds but leaves the footer at keyboard height. The first saved GET
+# has the accepted prompt only. The next one contains its finished reply.
+# Row keys are intentionally local to the document.
+VIEWPORT = r"""<!doctype html><html><head>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{font:17px sans-serif;margin:12px}button,textarea{font:inherit;padding:10px}
+footer{display:flex;position:fixed;inset:auto 0 0;align-items:center;gap:6px;padding:10px}
+footer.held{bottom:44vh} [data-composer-input]{flex:1;min-width:0}
+textarea{box-sizing:border-box;width:100%;resize:none}
+</style></head><body>
+<button id="menu">Open menu</button>
+<main data-turn-key="live-row"></main>
+<p id="status">Ready</p>
+<footer data-thread-scroll-footer="true">
+<div data-composer-input><textarea rows="1" aria-label="Message"></textarea></div>
+<button id="send">Send</button>
+</footer>
+<script>
+const field=document.querySelector('textarea'), button=document.querySelector('#send');
+const statusLine=document.querySelector('#status'), thread=document.querySelector('main');
+const menu=document.querySelector('#menu');
+menu.onclick=()=>{menu.textContent=menu.textContent==='Open menu'?'Close menu':'Open menu'};
+button.onclick=async()=>{
+  const text=field.value.trim();
+  if(!text)return;
+  field.value='';
+  field.blur();
+  const first=location.pathname.startsWith('/viewport/');
+  const key=location.pathname.split('/').pop();
+  button.disabled=true;
+  try {
+    const response=await fetch(first?'/recovery/'+key:'/reply',{method:'POST',cache:'no-store',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt:text})});
+    if(!response.ok)throw new Error('HTTP '+response.status);
+    if(first){
+      const reader=response.body.getReader();
+      const chunk=await reader.read();
+      if(chunk.done)throw new Error('Missing acknowledgement');
+      history.pushState({},'', '/c/'+key);
+      const sent=document.createElement('p');
+      sent.setAttribute('data-accepted-prompt-id','accepted-1');
+      sent.textContent=text;
+      thread.append(sent);
+      document.querySelector('footer').className='held';
+      button.setAttribute('aria-label','Stop response');
+      statusLine.textContent='Accepted, reply pending';
+      return;
+    }
+    const data=await response.text();
+    const items=data.trim().split('\n\n').map(raw=>JSON.parse(raw.slice(6)));
+    if(items[0].text!=='Network echo: '+text||items[1].text!=='Network second chunk.'||!items[2].done)
+      throw new Error('Incomplete stream');
+    statusLine.textContent='Reply received for '+text;
+    button.disabled=false;
+  } catch(error) {statusLine.textContent='Failed: '+error.message;}
+};
+</script></body></html>"""
+
+
+def viewport_page(state):
+    prompt = '<p data-accepted-prompt-id="accepted-1">' + html.escape(state["prompt"]) + '</p>'
+    if state["reads"] > 1:
+        prompt += ('<div data-chatgpt-assistant-response data-final-response>Saved response visible</div>'
+                   f'<p>Original POST count: {state["posts"]}</p>'
+                   f'<p>Refresh GET count: {state["reads"]}</p>')
+    return VIEWPORT.replace('<main data-turn-key="live-row"></main>',
+                            '<main data-turn-key="saved-row">' + prompt + '</main>')
+
+
 def saved_page():
     restored = ('<section data-turn-key="a-turn"><p data-user-message-bubble>Earlier question</p>'
                 '<p data-turn-response="answer">Saved answer rendered</p></section>'
@@ -122,6 +193,8 @@ def recovery_page(path, *, saved_route=False):
         if not state:
             return 200, saved_page() if saved_route else PAGE
         state["reads"] += 1
+        if state["prompt"] == "Test":
+            return 200, viewport_page(state)
         if state["reads"] == 1:
             # A hidden textarea fooled the old "composer or message" check.
             return 200, "<!doctype html><body><textarea hidden></textarea></body>"
@@ -153,6 +226,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == "/links":
             self.send_bytes(200, "text/html; charset=utf-8", LINKS.encode())
+        elif re.fullmatch(r"/viewport/[A-F0-9-]{36}", path):
+            self.send_bytes(200, "text/html; charset=utf-8", VIEWPORT.encode())
         elif re.fullmatch(r"/route/[A-F0-9-]{36}", path):
             self.send_bytes(200, "text/html; charset=utf-8", ROUTE.encode())
         elif re.fullmatch(r"/c/[A-F0-9-]{36}", path):

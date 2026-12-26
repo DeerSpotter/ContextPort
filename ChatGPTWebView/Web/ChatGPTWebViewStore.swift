@@ -52,6 +52,11 @@ private enum ContextPortSimulatorHTTPSFixture {
            let run = UUID(uuidString: arguments[index + 1]) {
             path = "/route/" + run.uuidString
         }
+        else if let index = arguments.firstIndex(of: "-ContextPortViewportFixture"),
+           arguments.indices.contains(index + 1),
+           let run = UUID(uuidString: arguments[index + 1]) {
+            path = "/viewport/" + run.uuidString
+        }
         else if let index = arguments.firstIndex(of: "-ContextPortRecoveryFixture"),
            arguments.indices.contains(index + 1),
            let run = UUID(uuidString: arguments[index + 1]) {
@@ -72,7 +77,9 @@ private enum ContextPortSimulatorHTTPSFixture {
     }
 
     static func isSavedRoute(_ url: URL) -> Bool {
-        guard let initialURL, initialURL.path.hasPrefix("/route/") || initialURL.path.hasPrefix("/recovery/") else { return false }
+        guard let initialURL, ["/route/", "/recovery/", "/viewport/"].contains(where: { initialURL.path.hasPrefix($0) }) else {
+            return false
+        }
         return url == URL(string: "https://127.0.0.1:18765/c/" + initialURL.lastPathComponent)
     }
 }
@@ -108,6 +115,9 @@ final class ChatGPTWebViewStore: ObservableObject {
     private var homeObservation: NSKeyValueObservation?
     var mobileFallbackEnabled = false
     var lastAutomaticRepair: URL?
+    // No text is retained. A later timeout can only recover this exact
+    // saved turn, and only if there has been no further input.
+    var pendingTurn: (url: URL, id: String, touches: Int)?
     var stoppedByUser = false
     private var retired = false
     private var initialLoadTask: Task<Void, Never>?
@@ -283,7 +293,10 @@ final class ChatGPTWebViewStore: ObservableObject {
         }
         coordinator.attachMainWebView(webView)
 
-        coordinator.navigationDidStartHandler = { [weak self] in self?.stoppedByUser = false }
+        coordinator.navigationDidStartHandler = { [weak self] in
+            self?.pendingTurn = nil
+            self?.stoppedByUser = false
+        }
         coordinator.navigationDidFinishHandler = { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -433,6 +446,7 @@ final class ChatGPTWebViewStore: ObservableObject {
         typingPriorityActive = isTyping
 
         if isTyping {
+            pendingTurn = nil
             if delayedCaptureTask != nil {
                 captureDeferredForTyping = true
             }

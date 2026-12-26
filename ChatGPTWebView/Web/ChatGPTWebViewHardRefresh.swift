@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import WebKit
 
 @MainActor
@@ -37,21 +38,55 @@ extension ChatGPTWebViewStore {
         let editing: Bool
 
         var mayRepair: Bool {
-            !editing && (state == "blank page" || state == "conversation still empty" || state == "rendering paused" ||
-                (state == "awaiting reply" && !userID.isEmpty))
+            !editing && (state == "blank page" || state == "conversation still empty" || stalledDisplay ||
+                (requiresReply && !userID.isEmpty))
         }
 
+        var stalledDisplay: Bool {
+            state == "rendering paused" || state == "viewport still reduced" || state == "WebKit stopped responding"
+        }
         var requiresReply: Bool { state == "awaiting reply" }
+        var protectsTurn: Bool {
+            requiresReply || state == "streaming" || state == "unsaved turn" ||
+                (stalledDisplay && !userID.isEmpty)
+        }
+    }
+
+    func isSavedConversation(_ url: URL) -> Bool {
+        url.deletingLastPathComponent().lastPathComponent == "c" && !url.lastPathComponent.isEmpty
     }
 
     func chatPage(at target: URL, verifyPaint: Bool = false) async throws -> ChatPage {
-        let expected = target.deletingLastPathComponent().lastPathComponent == "c"
-            ? target.lastPathComponent : ""
-        let result = try await ChatHealth.boundedRead(webView, script: Self.chatPageProbe,
-            arguments: ["chatID": expected, "verifyPaint": verifyPaint], seconds: 2)
+        let expected = isSavedConversation(target) ? target.lastPathComponent : ""
+        let size = webView.bounds.inset(by: webView.safeAreaInsets).size
+        let view = webView as? ContextPortChatWebView
+        let touches = view?.touchHitTests
+        let result: Any
+        do {
+            result = try await ChatHealth.boundedRead(webView, script: Self.chatPageProbe,
+                arguments: ["chatID": expected, "verifyPaint": verifyPaint,
+                            "nativeWidth": Double(size.width), "nativeHeight": Double(size.height)], seconds: 2)
+        } catch let timeout as ChatHealth.ReadTimeout {
+            try Task.checkCancellation()
+            // If even the frame timer stopped running, a previous read may
+            // still identify a pending prompt. Never use this as proof that
+            // a replacement loaded, or infer a turn from the URL alone.
+            guard !verifyPaint, !isRefreshCandidate, !webView.isLoading, !stoppedByUser,
+                  webView.url == target, let turn = pendingTurn, turn.url == target,
+                  turn.touches == view?.touchHitTests, !coordinator.hasPendingUploadURLs() else { throw timeout }
+            return ChatPage(state: "WebKit stopped responding", userID: turn.id, answered: false, editing: false)
+        }
         try Task.checkCancellation()
         guard let json = result as? String else { throw NativeFileError("Missing WebKit page state.") }
-        return try JSONDecoder().decode(ChatPage.self, from: Data(json.utf8))
+        let page = try JSONDecoder().decode(ChatPage.self, from: Data(json.utf8))
+        if !verifyPaint && !isRefreshCandidate {
+            pendingTurn = nil
+            if !expected.isEmpty, webView.url == target, !page.editing, !page.answered,
+               page.protectsTurn, !page.userID.isEmpty, let touches, touches == view?.touchHitTests {
+                pendingTurn = (target, page.userID, touches)
+            }
+        }
+        return page
     }
 
     // Only monitor the visible ChatGPT home or saved conversation. The
@@ -73,7 +108,7 @@ extension ChatGPTWebViewStore {
         var reported: String?
         var incompleteSince: TimeInterval?
         var lastRoute: URL?
-        var delay: UInt64 = 4
+        var delay: UInt64 = 2
         while !Task.isCancelled {
             do { try await Task.sleep(nanoseconds: delay * 1_000_000_000) } catch { return }
             delay = 8
@@ -123,19 +158,21 @@ extension ChatGPTWebViewStore {
                         reported = nil
                     }
                 }
-                guard page.mayRepair, target != lastAutomaticRepair else {
+                guard page.mayRepair, (!page.protectsTurn || isSavedConversation(target)),
+                      target != lastAutomaticRepair else {
                     if page.state == "ready" { lastAutomaticRepair = nil }
                     previous = nil
                     continue
                 }
                 guard let (url, prior, since) = previous, url == target, prior == page else {
                     previous = (target, page, now)
-                    delay = page.requiresReply ? 10 : 4
+                    delay = page.requiresReply ? 10 : (page.stalledDisplay ? 2 : 4)
                     continue
                 }
                 // Slow replies get a read-only check for a finished copy,
                 // never a restart or resubmission of the user's message.
-                guard now - since >= (page.requiresReply ? 20 : 4) else { delay = 4; continue }
+                let minimum: TimeInterval = page.requiresReply ? 20 : (page.stalledDisplay ? 2 : 4)
+                guard now - since >= minimum else { delay = page.requiresReply ? 10 : 2; continue }
                 previous = nil
                 guard !stoppedByUser, !coordinator.hasPendingUploadURLs() else { continue }
                 onStall(target, page)
@@ -145,18 +182,22 @@ extension ChatGPTWebViewStore {
                 previous = nil
                 guard webView.url == target, !stoppedByUser, !Task.isCancelled else { continue }
                 let failure = error as NSError
-                let detail = "WebKit page check failed (\(failure.domain) \(failure.code))"
+                let detail = error is ChatHealth.ReadTimeout ? "WebKit did not respond. Tap Retry to reload." :
+                    "WebKit page check failed (\(failure.domain) \(failure.code))"
                 if reported != detail { report(detail); reported = detail }
             }
         }
     }
 
-    // Verify the replacement with the old page still mounted. Retry a
-    // completed blank document once, with a GET of the original route.
-    func verifyChatRefresh(target: URL, pendingUserID: String = "") async -> String? {
+    // Verify the replacement with the old page still mounted. One extra
+    // GET is allowed for a blank document and one for a prompt-only copy.
+    func verifyChatRefresh(target: URL, pendingUserID: String, progress: (String) -> Void) async -> String? {
         let deadline = ProcessInfo.processInfo.systemUptime + 25
         var blankSince: TimeInterval?
-        var retried = false
+        var pendingSince: TimeInterval?
+        var retriedBlank = false
+        var retriedPending = false
+        var consecutiveErrors = 0
         var lastState = "no document"
         while ProcessInfo.processInfo.systemUptime < deadline {
             do {
@@ -168,21 +209,48 @@ extension ChatGPTWebViewStore {
                     continue
                 }
                 let snapshot = try await chatPage(at: target, verifyPaint: true)
-                guard page == webView.url else { blankSince = nil; continue }
+                consecutiveErrors = 0
+                guard page == webView.url else { blankSince = nil; pendingSince = nil; continue }
                 if let failure = coordinator.mainNavigationFailure { return failure }
                 lastState = snapshot.state
                 if lastState == "ready" {
                     if pendingUserID.isEmpty || (snapshot.userID == pendingUserID && snapshot.answered) { return nil }
                     lastState = "latest reply has not finished"
                 }
-                guard lastState == "blank page", !webView.isLoading, !retried, page.path == target.path else {
+                // A live page may still be displaying a completed GET that
+                // contained just the prompt. Re-read that saved URL once.
+                // Never restart a partial answer or submit from either page.
+                if snapshot.requiresReply && !pendingUserID.isEmpty && snapshot.userID == pendingUserID &&
+                    !webView.isLoading && page.path == target.path {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    let since = pendingSince ?? now
+                    pendingSince = since
+                    if !retriedPending && now - since >= 4 {
+                        retriedPending = true
+                        progress("Checking for the saved reply…")
+                        loadRecoveryPage(target)
+                        continue
+                    }
+                } else {
+                    pendingSince = nil
+                }
+                switch lastState {
+                case "awaiting reply", "latest reply has not finished", "streaming":
+                    progress("Waiting for the latest reply…")
+                case "no usable composer": progress("Waiting for the message field…")
+                case "conversation still empty", "waiting for content": progress("Loading messages…")
+                case "blank page": progress("Checking an empty page…")
+                case "rendering paused", "viewport still reduced": progress("Waiting for ChatGPT to redraw…")
+                default: progress("Loading ChatGPT…")
+                }
+                guard lastState == "blank page", !webView.isLoading, !retriedBlank, page.path == target.path else {
                     blankSince = nil
                     continue
                 }
                 let now = ProcessInfo.processInfo.systemUptime
                 guard let start = blankSince else { blankSince = now; continue }
                 guard now - start >= 3 else { continue }
-                retried = true
+                retriedBlank = true
                 DeveloperLiveInterceptorModel.native("webview", "refresh_blank_retry", detail: "empty document after load")
                 await clearChatHTTPResponseCache()
                 try Task.checkCancellation()
@@ -195,8 +263,13 @@ extension ChatGPTWebViewStore {
                 return "cancelled"
             } catch {
                 blankSince = nil
-                let error = error as NSError
-                lastState = "WebKit callback failed \(error.domain) (\(error.code))"
+                pendingSince = nil
+                consecutiveErrors += 1
+                let failure = error as NSError
+                lastState = error is ChatHealth.ReadTimeout ? "WebKit did not respond" :
+                    "WebKit callback failed \(failure.domain) (\(failure.code))"
+                if consecutiveErrors >= 2 { return lastState }
+                progress("Rechecking WebKit…")
             }
         }
         return "timed out waiting for ChatGPT, \(lastState)"
@@ -227,51 +300,84 @@ extension ChatGPTWebViewStore {
         return !!hit && (hit === el || el.contains(hit));
       };
       const editors = Array.from(document.querySelectorAll(
-        '#prompt-textarea,main textarea,form textarea,main [contenteditable="true"],form [contenteditable="true"]'
+        '#prompt-textarea,main textarea,form textarea,main [contenteditable="true"],form [contenteditable="true"],' +
+        '[data-composer-input] textarea,[data-composer-input] [contenteditable="true"],' +
+        '[data-composer-markdown][contenteditable="true"],[data-testid="composer"] [contenteditable="true"]'
       ));
       // Sending can leave an empty editor focused. Treat actual input,
       // attachment previews, and selected files as work to preserve.
       editing = editors.some(e => !!(e.value || e.textContent || '').trim()) ||
-        !!document.querySelector('form [data-testid="attachment"],form [data-testid^="attachment-"]:not(button),form [data-testid*="file-preview"]') ||
+        !!document.querySelector('form [data-testid="attachment"],form [data-testid^="attachment-"]:not(button),form [data-testid*="file-preview"],' +
+          '[data-composer-attachments-scroll-container] [aria-label^="Remove"],[data-composer-input] [data-testid*="file-chip"]') ||
         Array.from(document.querySelectorAll('input[type=file]')).some(e => e.files?.length);
       if (document.querySelector('[aria-modal=true]:not([aria-hidden=true]),dialog[open],#challenge-form,input[type=password]'))
         return result('dialog');
-      const composer = editors.some(interactive);
-      if (!composer && !document.querySelector('[data-turn-key],[data-message-author-role]')) {
+      const composer = editors.find(interactive);
+      const turn = '[data-turn-key],[data-message-author-role],[data-accepted-prompt-id],[data-conversation-role],[data-user-message-bubble]';
+      if (!composer && !document.querySelector(turn)) {
         if (document.readyState === 'complete' && !document.body.innerText.trim() &&
             !Array.from(document.querySelectorAll('iframe,canvas,video,img,button,input')).some(painted))
           return result('blank page');
         return result('no usable composer');
       }
       const busy = !!document.querySelector('[data-testid="stop-button"],[aria-label="Stop generating"],[aria-label="Stop response"],[aria-label="Stop streaming"],[data-is-streaming="true"],[data-turn-finishing]');
-      const user = '[data-user-message-bubble],[data-message-author-role="user"],[data-turn="user"]';
-      const answer = '[data-turn-response="answer"],[data-local-conversation-final-assistant],[data-markdown-text-style="assistant-message"],[data-message-author-role="assistant"],[data-turn="assistant"]';
+      const user = '[data-accepted-prompt-id],[data-user-message-bubble],[data-conversation-role="user"],[data-message-author-role="user"],[data-turn="user"]';
+      const answer = '[data-turn-response="answer"],[data-local-conversation-final-assistant],[data-markdown-text-style="assistant-message"],' +
+        '[data-chatgpt-assistant-response][data-final-response],[data-final-response] [data-conversation-role="assistant"],' +
+        '[data-conversation-role="assistant"][data-final-response],[data-message-author-role="assistant"],[data-turn="assistant"]';
       const messages = document.querySelectorAll(user + ',' + answer);
-      let hasContent = false;
+      let hasContent = false, hasUser = false;
       for (let i = messages.length - 1; i >= 0; --i) {
         const el = messages[i];
         if (!painted(el) || !(el.textContent.trim() || el.querySelector('img,video,audio'))) continue;
         hasContent = true;
         if (el.matches(user)) {
-          userID = (el.closest('[data-message-id]')?.getAttribute('data-message-id') ||
+          hasUser = true;
+          // The transient row key can change between sending and reading
+          // a saved chat. Use the accepted prompt ID on both layouts first.
+          userID = (el.closest('[data-accepted-prompt-id]')?.getAttribute('data-accepted-prompt-id') ||
+            el.closest('[data-message-id]')?.getAttribute('data-message-id') ||
+            el.closest('[data-chatgpt-search-message-ids]')?.getAttribute('data-chatgpt-search-message-ids')?.split(' ')[0] ||
             el.closest('[data-turn-key]')?.getAttribute('data-turn-key') || '').slice(0, 160);
           break;
         }
         answered = true;
       }
+      // A spinner without a known prompt is never a safe handoff, even
+      // if no animation frame arrives and the document looks empty.
+      if ((!chatID && hasUser) || (!userID && (busy || (hasUser && !answered))))
+        return result('unsaved turn');
       if (chatID && !hasContent) {
         // An existing but unknown turn layout or a partial stream is not
         // evidence of an empty conversation. Leave it on screen.
-        if (busy || document.querySelector('[data-turn-key],[data-testid^="conversation-turn-"],[data-message-author-role]'))
+        if (document.querySelector(turn + ',[data-testid^="conversation-turn-"]'))
           return result('waiting for content');
         return result('conversation still empty');
+      }
+      if (chatID && userID && !editing) {
+        // Compare aspect ratios so CSS zoom and the device pixel ratio do
+        // not masquerade as a keyboard. Only examine a thread's docked
+        // footer, never the intentionally centered new-chat composer.
+        const view = document.defaultView, viewport = view?.visualViewport;
+        const width = viewport?.width || view?.innerWidth;
+        const height = viewport?.height || view?.innerHeight;
+        if (typeof nativeWidth === 'number' && nativeWidth > 0 && nativeHeight > 0 &&
+            width > 0 && height > 0 && Math.abs((viewport?.scale || 1) - 1) < 0.02) {
+          const expected = nativeHeight * width / nativeWidth;
+          const footer = composer?.closest('[data-thread-scroll-footer]');
+          const bottom = footer?.getBoundingClientRect().bottom - (viewport?.offsetTop || 0);
+          const limit = Math.max(120, expected * 0.25);
+          if (expected - height > limit || (bottom > 0 && height - bottom > limit))
+            return result('viewport still reduced');
+        }
       }
       if (chatID && userID && !answered) return result('awaiting reply');
       if (busy) return result('streaming');
       return result(composer ? 'ready' : 'no usable composer');
     };
     const first = check();
-    if (first.state !== 'ready' || (!verifyPaint && first.editing)) return JSON.stringify(first);
+    if (!['ready','awaiting reply','streaming'].includes(first.state) || (!verifyPaint && first.editing))
+      return JSON.stringify(first);
     // A timer callback alone does not demonstrate that WebKit paints frames.
     // Bound outstanding frame requests even when rendering has stopped.
     const painted = await new Promise(resolve => {
@@ -282,6 +388,6 @@ extension ChatGPTWebViewStore {
       });
     });
     if (!painted) return JSON.stringify({...first, state: 'rendering paused'});
-    return JSON.stringify(verifyPaint ? check() : first);
+    return JSON.stringify(verifyPaint || first.state !== 'ready' ? check() : first);
     """#
 }

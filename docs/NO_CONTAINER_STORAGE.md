@@ -41,29 +41,42 @@ Mobile fallback defaults on and respects an explicit off setting. A saved
 conversation that returns to the home screen can open temporary chat only
 if the home composer is still empty. The site controls its own history.
 
-The foreground ChatGPT tab checks the rendered page independently of the
-command watcher. This covers in-page navigation that never starts a new
-document load. Two matching checks at least four seconds apart can trigger
-one recovery attempt for a blank page, an empty saved conversation, or
-stalled rendering. A pending saved message with a stable identifier gets
-at least 20 seconds before a read-only check for the completed reply.
-The check returns page state and a message identifier, without any message
-or draft text.
+The ChatGPT web view stays attached while the system keyboard layout
+guide adjusts its bottom edge. After keyboard dismissal or a return to
+the chat tab, ContextPort compares the visible page and the thread footer
+to the available native height. A centered home composer, pinch zoom and
+unsent drafts do not count as a keyboard gap.
 
-Refresh stages an attached WebView using the same profile data store.
-The replacement needs a usable input, two animation frames and, for saved
-chat URLs, visible conversation content on the same route. A pending turn
-also requires the matching user identifier and a completed answer. Drafts,
-uploads, navigation and new touches protect the current page. A completed
-blank document gets one more GET after clearing only ChatGPT and OAISTatic
-HTTP caches. Recovery never resubmits a message. A failed refresh keeps
-the original page open and offers a native retry.
+The foreground tab checks the page independently of the command watcher.
+It checks animation frames during reply generation as well as after load.
+Two matching checks at least two seconds apart can trigger one recovery
+for a stalled display. Blank pages and empty saved conversations get at
+least four seconds. An ordinary pending reply gets at least 20 seconds.
+If WebKit stops answering altogether, automatic recovery from the timeout
+requires a previously observed pending prompt on the same saved URL with
+no intervening touch, keyboard input or upload. The check retains only
+structural state and an identifier. It collects no message or draft text.
 
-The simulator suite uses a loopback HTTPS origin and a simulated storage
-mode. It covers a stalled sidebar selection, subsequent taps, streamed
-replies, unsent drafts, older replies, blank documents and HTTP errors.
-Only a physical installation can verify no-container access and an
-authenticated ChatGPT response on the device.
+Refresh keeps the current view attached and stages another view with the
+same profile data store. The replacement needs a usable input, two animation
+frames and visible content on the requested conversation route. A pending
+turn also requires a finished answer for the same prompt. The accepted
+prompt ID takes precedence over a temporary row key. A completed blank
+document gets one more GET after clearing only ChatGPT and OAISTatic HTTP
+caches. A saved page still showing only the matching prompt gets one more
+GET after four seconds. Recovery never resubmits a message. Refresh shows
+progress and can be cancelled. A failure keeps the current page and offers
+a native retry.
+
+The simulator suite uses loopback HTTPS and a simulated storage mode. Its
+keyboard test uses the software keyboard and a test page that intentionally
+leaves the footer at keyboard height after Send. It checks that opening and
+closing Settings, recovering the saved response, operating the web menu
+and sending a follow-up restore the input at the original height. Other
+cases cover a stalled sidebar selection, cancellation, streamed replies,
+unsent drafts, older replies, blank documents and HTTP errors. A physical
+installation is needed to verify no-container access and authenticated
+ChatGPT responses on the device.
 
 The source contract is not proof of device access. After installation, verify
 that diagnostics report the no-container entitlement and a passed storage

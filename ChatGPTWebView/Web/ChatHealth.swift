@@ -449,6 +449,10 @@ enum ChatHealth {
             detail: "Recheck latest rendered command and retained results.")
     }
 
+    struct ReadTimeout: LocalizedError {
+        var errorDescription: String? { "WebKit did not respond before the read deadline." }
+    }
+
     // Native deadlines release read-only WebKit callbacks that stall across
     // suspension. The late callback is ignored, not cancelled or executed again.
     static func boundedRead(_ web: WKWebView, script: String, arguments: [String: Any],
@@ -466,7 +470,7 @@ enum ChatHealth {
             }
             web.callAsyncJavaScript(script, arguments: arguments, in: nil, in: world) { result in finish(result) }
             DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
-                finish(.failure(NativeFileError("Read-only WebKit callback timed out; foreground watcher will recheck.")))
+                finish(.failure(ReadTimeout()))
             }
         }
     }

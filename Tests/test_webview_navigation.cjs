@@ -150,3 +150,71 @@ test('a focused empty editor after Send is distinct from unsaved text and files'
   doc.querySelectorAll = selector => selector === 'input[type=file]' ? [{files:[{}]}] : elements(selector);
   assert.equal((await read()).editing, true);
 });
+
+test('a reply can stop painting even while the Stop button is visible', async () => {
+  const {turns, el, doc, location} = fixture();
+  turns.push(el('user', 'pending-id', 'Sent text'));
+  doc.busy = true;
+  const readFrozen = new AsyncFunction('document','location','chatID','verifyPaint','getComputedStyle',
+    'requestAnimationFrame','cancelAnimationFrame','setTimeout','clearTimeout',
+    script('ChatGPTWebViewHardRefresh.swift','let chatPageProbe'));
+  const read = async () => JSON.parse(await readFrozen(doc,location,'a',false,
+    ()=>({visibility:'visible',opacity:1}),()=>42,()=>{},fn=>queueMicrotask(fn),()=>{}));
+  assert.deepEqual(await read(), {state:'rendering paused',userID:'pending-id',answered:false,editing:false});
+  turns.push(el('assistant','pending-id','One partial chunk'));
+  assert.deepEqual(await read(), {state:'rendering paused',userID:'pending-id',answered:true,editing:false});
+});
+
+test('the accepted prompt survives a new row key and a Work composer outside the form',async()=>{
+  const {editor,el,turns,doc,location}=fixture();
+  const ask=el('user','client-row','Private input');
+  ask.matches=selector=>selector.includes('[data-accepted-prompt-id]');
+  const identify=(row)=>selector=>{
+    if(selector==='[data-accepted-prompt-id]')return {getAttribute:()=> 'saved-id'};
+    if(selector==='[data-turn-key]')return {getAttribute:()=>row};
+    return null;
+  };
+  ask.closest=identify('client-row');
+  turns.push(ask);
+  const query=doc.querySelectorAll.bind(doc);
+  doc.querySelectorAll=selector=>{
+    if(selector.includes('#prompt-textarea'))return selector.includes('[data-composer-input] textarea')?[editor]:[];
+    return query(selector);
+  };
+  const viewport={width:390,height:774,scale:1,offsetTop:0};
+  doc.defaultView={visualViewport:viewport};
+  let bottom=428;
+  editor.closest=selector=>selector==='[data-thread-scroll-footer]'?
+    {getBoundingClientRect:()=>({bottom})}:null;
+  const measure=new AsyncFunction('document','location','chatID','verifyPaint','getComputedStyle',
+    'requestAnimationFrame','nativeWidth','nativeHeight',script('ChatGPTWebViewHardRefresh.swift','let chatPageProbe'));
+  const read=async(chat='a')=>JSON.parse(await measure(doc,location,chat,true,
+    ()=>({visibility:'visible',opacity:1}),fn=>fn(),390,774));
+  assert.deepEqual(await read(),{state:'viewport still reduced',userID:'saved-id',answered:false,editing:false});
+  assert.equal((await read('')).state,'unsaved turn');
+  editor.textContent='Unsent';
+  assert.deepEqual(await read(),{state:'awaiting reply',userID:'saved-id',answered:false,editing:true});
+  editor.textContent='';
+  viewport.scale=1.5;
+  assert.equal((await read()).state,'awaiting reply');
+  viewport.scale=1;
+  viewport.height=428;
+  assert.equal((await read()).state,'viewport still reduced');
+  viewport.height=bottom=774;
+  ask.closest=identify('restored-row');
+  assert.equal((await read()).state,'awaiting reply');
+  turns.push(el('assistant','restored-row','Finished response'));
+  assert.deepEqual(await read(),{state:'ready',userID:'saved-id',answered:true,editing:false});
+  doc.busy=true;
+  assert.equal((await read()).state,'streaming');
+});
+
+test('a stop control or user bubble without a stable ID cannot authorize a handoff', async () => {
+  const {turns,doc,el,read}=fixture();
+  doc.busy=true;
+  assert.equal((await read()).state,'unsaved turn');
+  doc.busy=false;
+  turns.push(el('user','','Unidentified message'));
+  assert.equal((await read()).state,'unsaved turn');
+  assert.equal((await read('')).state,'unsaved turn');
+});

@@ -86,6 +86,53 @@ final class NativeControlsTests: XCTestCase {
         XCTAssertTrue(diagnostic.contains("Embedded MCP: passed"), diagnostic)
     }
 
+    func testChatFooterReturnsAfterKeyboardDismissalAndSettings() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-ContextPortViewportFixture", UUID().uuidString,
+                                "-ContextPortForceContainerFree", "YES",
+                                "-MultiAIActiveProviderID", "chatgpt",
+                                "-device.autoStart", "NO",
+                                "-device.commandWatcherDisabled", "YES",
+                                "-ProgressiveChatAccessEnabled", "NO",
+                                "-ChatGPTMobileWebFallbackEnabled", "NO",
+                                "-StartChatGPTChatsAsTemporary", "NO",
+                                "-CheckForUpdatesOnStart", "NO",
+                                "-restoreLastChatEnabled", "NO"]
+        app.launch()
+        let editor = app.webViews.descendants(matching: .any).matching(identifier: "Message").firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 30), "Missing chat footer")
+        let initialY = editor.frame.midY
+        let settings = app.buttons["contextPortSettings"]
+        XCTAssertGreaterThan(initialY, app.frame.height * 0.7)
+        editor.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "Software keyboard did not open")
+        editor.typeText("Test")
+        XCTAssertLessThan(editor.frame.midY, initialY - 100, "The keyboard covered the message field")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.staticTexts["Accepted, reply pending"].waitForExistence(timeout: 10))
+        XCTAssertTrue(settings.isHittable)
+        settings.tap()
+        let done = app.buttons["contextPortSettingsDone"]
+        XCTAssertTrue(done.waitForExistence(timeout: 15))
+        done.tap()
+
+        XCTAssertTrue(app.staticTexts["Saved response visible"].waitForExistence(timeout: 35),
+                      "The new chat stalled at keyboard height after Send")
+        XCTAssertTrue(app.staticTexts["Original POST count: 1"].exists, "Sent the same message twice")
+        XCTAssertTrue(app.staticTexts["Refresh GET count: 2"].exists, "Did not re-read the pending reply")
+        XCTAssertTrue(editor.isHittable)
+        XCTAssertEqual(editor.frame.midY, initialY, accuracy: 24, "Footer failed to return to full height")
+        app.buttons["Open menu"].tap()
+        app.buttons["Close menu"].tap()
+        editor.tap()
+        editor.typeText("Follow up")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.staticTexts["Reply received for Follow up"].waitForExistence(timeout: 15))
+        XCTAssertEqual(editor.frame.midY, initialY, accuracy: 24, "Normal send left a keyboard-sized gap")
+        XCTAssertTrue(editor.isHittable)
+        XCTAssertTrue(settings.isHittable)
+    }
+
     func testContainerlessChatReceivesRealHTTPSStream() {
         let app = XCUIApplication()
         app.launchArguments += ["-ContextPortHTTPSStreamFixture",
@@ -238,6 +285,19 @@ final class NativeControlsTests: XCTestCase {
         let app = refreshStalledChat("Lost stream", manual: false)
         XCTAssertTrue(app.staticTexts["Restored reply: Lost stream"].waitForExistence(timeout: 60))
         XCTAssertTrue(app.staticTexts["Original POST count: 1"].exists)
+    }
+
+    func testCancellingRefreshKeepsThePendingChatInteractive() {
+        let app = refreshStalledChat("Stale reply")
+        let cancel = app.buttons["cancelChatRefresh"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 10))
+        cancel.tap()
+        XCTAssertTrue(app.staticTexts["User sent: Stale reply"].exists)
+        let editor = app.textFields["Message"]
+        editor.tap()
+        editor.typeText("Still here")
+        XCTAssertEqual(editor.value as? String, "Still here")
+        XCTAssertFalse(cancel.exists)
     }
 
     func testOlderReplyCannotReplacePendingTurn() {

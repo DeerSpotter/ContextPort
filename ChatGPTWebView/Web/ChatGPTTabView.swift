@@ -45,6 +45,7 @@ struct AIChatTabView: View {
     @State private var recoveryID = UUID()
     @State private var refreshTask: Task<Void, Never>?
     @State private var stagedChat: ChatGPTWebViewStore?
+    @State private var refreshProgress = ""
     @State private var refreshFailure = ""
     @State private var pageFailure = ""
     @State private var isKeyboardVisible = false
@@ -78,8 +79,11 @@ struct AIChatTabView: View {
                     .accessibilityHidden(layer !== active)
             }
         }
-        .task(id: [activeSessionID, recoveryID.uuidString, String(canWatchPage)]) {
-            guard canWatchPage else { return }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: [activeSessionID, recoveryID.uuidString, String(canWatchPage), String(isKeyboardVisible)]) {
+            // A keyboard transition is legitimate viewport motion. Start a
+            // fresh comparison only after dismissal or returning to the tab.
+            guard canWatchPage, !isKeyboardVisible else { return }
             await active.watchVisibleChat { target, page in
                 guard refreshTask == nil, active === webViewStore, active.webView.url == target,
                       !isKeyboardVisible, !Task.isCancelled else { return }
@@ -101,9 +105,17 @@ struct AIChatTabView: View {
         }
         .overlay(alignment: .top) {
             if stagedChat != nil {
-                ProgressView("Refreshing ChatGPT…")
-                    .padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                    .allowsHitTesting(false)
+                HStack {
+                    ProgressView()
+                    Text(refreshProgress).font(.footnote)
+                    Button("Cancel") {
+                        active.lastAutomaticRepair = active.refreshTarget
+                        cancelRefresh()
+                        appModel.statusMessage = "Refresh cancelled. Kept the current chat."
+                    }
+                    .accessibilityIdentifier("cancelChatRefresh")
+                }
+                .padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
             } else if !refreshFailure.isEmpty || !pageFailure.isEmpty {
                 HStack {
                     Text(refreshFailure.isEmpty ? pageFailure : refreshFailure)
@@ -140,7 +152,7 @@ struct AIChatTabView: View {
                 let web = webViewStore.webView
                 await ChatHealth.monitor(web, activeSessionID, canPresent: { gate.visible && WatcherScrollPause.shared.permits(web) })
             }
-            .ignoresSafeArea(.keyboard, edges: .bottom)
+            .ignoresSafeArea(provider.id == .chatGPT ? [] : .keyboard, edges: .bottom)
             .onAppear {
                 if provider.id == .chatGPT { scrollPause.activate(webViewStore.webView) }
                 commandPresentation.visible = canPresentCommand
@@ -854,9 +866,8 @@ struct AIChatTabView: View {
                 refreshFailure = "Finish editing or save your draft before refreshing."
                 return
             }
-            let pending = before?.requiresReply == true || before?.state == "rendering paused" ||
-                before?.state == "streaming" ? (before?.userID ?? "") : ""
-            if before?.state == "streaming", pending.isEmpty || target.deletingLastPathComponent().lastPathComponent != "c" {
+            let pending = before?.protectsTurn == true ? (before?.userID ?? "") : ""
+            if before?.protectsTurn == true, pending.isEmpty || !original.isSavedConversation(target) {
                 refreshFailure = "This response has no saved turn to restore yet. The current page is still open."
                 return
             }
@@ -867,8 +878,12 @@ struct AIChatTabView: View {
                 refreshFailure = "The active ChatGPT session changed before refresh."
                 return
             }
+            refreshProgress = "Loading ChatGPT…"
             stagedChat = fresh
-            let problem = await fresh.verifyChatRefresh(target: target, pendingUserID: pending)
+            let problem = await fresh.verifyChatRefresh(target: target, pendingUserID: pending) { detail in
+                guard !Task.isCancelled, stagedChat === fresh else { return }
+                if refreshProgress != detail { refreshProgress = detail }
+            }
             guard !Task.isCancelled, stagedChat === fresh else { return }
             let verifiedURL = fresh.webView.url
             let after = try? await original.chatPage(at: target)
@@ -892,7 +907,7 @@ struct AIChatTabView: View {
             }
             // A send on the original page during a refresh must win.
             if let after, (before != nil && after.userID != before?.userID) ||
-                (after.state == "streaming" && pending.isEmpty) || (before?.requiresReply == true && after.answered) {
+                (after.protectsTurn && pending.isEmpty) || (before?.requiresReply == true && after.answered) {
                 fresh.retireForRecovery()
                 appModel.statusMessage = "Kept the new activity in this chat."
                 return
