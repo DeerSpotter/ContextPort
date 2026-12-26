@@ -333,6 +333,22 @@ final class NativeControlsTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Message accepted, waiting for reply"].exists)
     }
 
+    private func closeLinkBrowser(in app: XCUIApplication, after link: String) {
+        let done = app.buttons["Done"]
+        let ready = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND enabled == true AND hittable == true"),
+            object: done)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 20), .completed,
+                       "Safari's Done button never became tappable after \(link)")
+        // On the iOS 18 simulator, tap() targeted the corner of the remote Safari button.
+        XCTAssertTrue(app.frame.contains(done.frame), "Safari's Done button is off screen")
+        done.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                              object: done)
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 10), .completed,
+                       "Safari stayed open after tapping Done for \(link)")
+    }
+
     func testExternalWebLinksOpenAndReturnToChat() {
         let app = XCUIApplication()
         app.launchArguments += ["-ContextPortLinkRegressionFixture", "YES",
@@ -342,10 +358,11 @@ final class NativeControlsTests: XCTestCase {
         let ordinary = app.links["Ordinary external link"]
         XCTAssertTrue(ordinary.waitForExistence(timeout: 25), "Local HTTPS link fixture did not load")
         ordinary.tap()
-        let done = app.buttons["Done"]
-        XCTAssertTrue(done.waitForExistence(timeout: 20), "Ordinary link did not open an in-app browser")
-        done.tap()
-        XCTAssertTrue(ordinary.waitForExistence(timeout: 10), "Ordinary link replaced the chat")
+        closeLinkBrowser(in: app, after: "ordinary link")
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 10) && ordinary.isHittable,
+                      "Chat link unavailable after Safari closed")
+        XCTAssertTrue(app.staticTexts["Links tapped: 1"].waitForExistence(timeout: 5),
+                      "Ordinary link did not preserve the original document")
         let popup = app.links["New window link"]
         XCTAssertTrue(popup.waitForExistence(timeout: 10), "New-window fixture missing")
         popup.tap()
@@ -353,14 +370,18 @@ final class NativeControlsTests: XCTestCase {
         if confirmation.waitForExistence(timeout: 3) {
             confirmation.buttons["Open Link"].tap()
         }
-        XCTAssertTrue(done.waitForExistence(timeout: 20), "New-window link did not open a browser")
-        done.tap()
+        closeLinkBrowser(in: app, after: "new-window link")
+        XCTAssertTrue(app.staticTexts["Links tapped: 2"].waitForExistence(timeout: 10),
+                      "New-window link did not preserve the original document")
         let scripted = app.buttons["Scripted external link"]
         XCTAssertTrue(scripted.waitForExistence(timeout: 10), "Chat was not retained after popup")
         scripted.tap()
         XCTAssertTrue(confirmation.waitForExistence(timeout: 15), "Scripted link was silently discarded or launched without approval")
         confirmation.buttons["Cancel"].tap()
-        XCTAssertTrue(scripted.waitForExistence(timeout: 10), "Cancellation did not preserve chat")
+        XCTAssertTrue(scripted.waitForExistence(timeout: 10) && scripted.isHittable,
+                      "Chat unavailable after cancelling the scripted link")
+        XCTAssertTrue(app.staticTexts["Links tapped: 3"].waitForExistence(timeout: 5),
+                      "Cancellation did not preserve the original document")
     }
 
     func testScanActionDisplaysStatusAndSettingsStillOpens() {

@@ -11,7 +11,7 @@ function fixture() {
   const context = {repo:{owner:'owner',repo:'app'}, payload:{pull_request:pull},
     runId:101, serverUrl:'https://github.com'};
   const job = {id:12, name:'Build ContextPort iOS IPA', status:'completed', conclusion:'cancelled',
-    run_attempt:1, labels:['macos-15'], runner_id:0, runner_name:'', steps:[]};
+    run_attempt:1, labels:['macos-15-intel'], runner_id:0, runner_name:'', steps:[]};
   const comments = [], failures = [];
   const messages = [{annotation_level:'failure', message:'The job was not acquired by Runner of type hosted even after multiple attempts'}];
   const github = {
@@ -35,12 +35,15 @@ test('assignment failures update one PR comment and retain both sections',async(
   await report(f,'build');
   assert.match(f.body(),/not acquired by Runner/);
   assert.match(f.body(),/No job steps ran/);
-  assert.match(f.body(),/Intel macOS pool/);
+  assert.match(f.body(),/Apple silicon macOS pool/);
   assert.equal(f.failures.length,1);
   f.job.name='regression';
+  f.job.labels=['macos-15'];
   f.job.id=14;
   f.context.runId=102;
   await report(f,'simulator');
+  assert.match(f.body(),/Intel macOS pool/);
+  assert.match(f.body(),/Apple silicon macOS pool/);
   assert.match(f.body(),/runs\/101/);
   assert.match(f.body(),/runs\/102/);
   assert.equal(f.comments.length,1);
@@ -57,7 +60,7 @@ test('completion handler repairs a skipped reporter once from the failed run',as
   await report(f,'build');
   assert.match(f.body(),/runs\/101/);
   assert.doesNotMatch(f.body(),/runs\/777/);
-  assert.match(f.body(),/no runner for macos-15/);
+  assert.match(f.body(),/no runner for macos-15-intel/);
   f.github.rest.issues.updateComment=()=>assert.fail('duplicate notification');
   await report(f,'build');
   assert.equal(f.comments.length,1);

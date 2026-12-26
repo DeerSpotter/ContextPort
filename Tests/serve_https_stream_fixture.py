@@ -15,6 +15,16 @@ LINKS = r"""<!doctype html><html><head><meta name="viewport" content="width=devi
 <p><a href="https://example.com/">Ordinary external link</a></p>
 <p><a href="https://example.com/" target="_blank" rel="noopener">New window link</a></p>
 <p><button onclick="setTimeout(function(){window.open('https://example.com/','_blank')},250)">Scripted external link</button></p>
+<p id="taps">Links tapped: 0</p>
+<script>
+// State lives only in this document. A replacement or reload resets the count.
+let taps = 0;
+for (const control of document.querySelectorAll('a, button')) {
+    control.addEventListener('click', () => {
+        document.getElementById('taps').textContent = 'Links tapped: ' + (++taps);
+    });
+}
+</script>
 </body></html>"""
 
 PAGE = r"""<!doctype html>

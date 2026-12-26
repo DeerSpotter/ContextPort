@@ -44,8 +44,10 @@ module.exports = async function reportRunner({github, context, core}, section) {
   if (unassigned) {
     const label = job.labels?.join(', ') || 'hosted runner';
     details.push('GitHub assigned no runner for ' + label + '. No job steps ran.');
-    if (job === mac && job.run_attempt === 1)
-      details.push('Re-run failed jobs to use the Intel macOS pool.');
+    if (job === mac && job.run_attempt === 1) {
+      const alternate = job.labels?.includes('macos-15-intel') ? 'Apple silicon' : 'Intel';
+      details.push('Re-run failed jobs to use the ' + alternate + ' macOS pool.');
+    }
   } else {
     for (const step of steps) {
       if (['failure', 'cancelled'].includes(step.conclusion)) details.push(step.name + ' — ' + step.conclusion);
