@@ -20,8 +20,10 @@ jobs:
     concurrency:
       group: contextport-ios-regression-${{ github.event.pull_request.head.ref || github.ref }}
       cancel-in-progress: false
-    runs-on: macos-15-intel
-    # A cold Intel build can take 30 minutes before XCTest starts.
+    # Keep the same OS and SDK family. A re-run uses a separate host pool
+    # without starting two macOS jobs for one request.
+    runs-on: ${{ github.run_attempt == '1' && 'macos-15' || 'macos-15-intel' }}
+    # A cold build can take 30 minutes before XCTest starts.
     timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
@@ -278,57 +280,27 @@ jobs:
               await github.rest.issues.createComment({ ...issue, body });
             }
 
-  report-runner-cancellation:
+  report-missing-diagnostics:
+    name: Check for missing iOS diagnostics
     needs: regression
     if: >-
       always() && github.event_name == 'pull_request' &&
       github.event.label.name == 'test-ios' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      needs.regression.result == 'cancelled'
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    concurrency:
+      group: contextport-ios-diagnostic-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
     steps:
-      - name: Update PR with runner diagnostics
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Report runner or missing step diagnostics
         uses: actions/github-script@v7
         with:
           script: |
-            const marker = '<!-- contextport-ios-build -->';
-            const issue = { ...context.repo, issue_number: context.issue.number };
-            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
-              ...context.repo, run_id: context.runId, per_page: 100
-            });
-            const job = jobs.find(item => item.name === 'regression');
-            const messages = [];
-            if (job?.check_run_url) {
-              const check_run_id = Number(job.check_run_url.split('/').pop());
-              try {
-                const annotations = await github.paginate(github.rest.checks.listAnnotations, {
-                  ...context.repo, check_run_id, per_page: 100
-                });
-                for (const annotation of annotations) {
-                  if (annotation.message) messages.push(annotation.message);
-                }
-              } catch (error) {
-                messages.push(`Could not read runner annotations: ${error.message}`);
-              }
-            }
-            if (!messages.length) messages.push(`Regression job: ${job?.conclusion || 'no job result available'}.`);
-            let body = `${marker}\n**iOS regression did not complete.** [Open the run](${run}).\n\n` +
-              messages.join('\n\n').slice(0, 9000);
-            const comments = await github.paginate(github.rest.issues.listComments, issue);
-            const existing = comments.find(comment =>
-              comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker));
-            const head = context.payload.pull_request.head.sha;
-            const current = await github.rest.pulls.get({ ...context.repo, pull_number: context.issue.number });
-            if (current.data.head.sha !== head) return;
-            const revision = marker + '\n<!-- head:' + head + ' -->';
-            const boundary = '\n\n<!-- simulator -->\n';
-            const previous = existing?.body?.startsWith(revision) ? existing.body.slice(revision.length).split(boundary) : [];
-            body = revision + (previous[0] || '') + boundary + body.slice(marker.length);
-            if (existing) {
-              await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
-            } else {
-              await github.rest.issues.createComment({ ...issue, body });
-            }
-            core.setFailed('The regression job was cancelled before completion.');
+            const report = require('./.github/scripts/report-ios-runner.cjs');
+            await report({github, context, core}, 'simulator');
