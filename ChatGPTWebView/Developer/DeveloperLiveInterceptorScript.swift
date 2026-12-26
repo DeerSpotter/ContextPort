@@ -1,86 +1,121 @@
 import Foundation
 
 enum DeveloperLiveInterceptorScript {
-    static let disable = #"""
+    // Runs only in WKContentWorld.defaultClient. Resource Timing exposes metadata,
+    // not message bodies, socket frames or the HTTP method on iOS 16.
+    // Capture early script events before the first Live poll. No response bodies or query strings.
+    static let scriptHealth = """
     (() => {
-      const bridge = window.__contextPortLiveInterceptorV1;
-      if (bridge) bridge.enabled = false;
-      return true;
+        if (location.origin !== 'https://chatgpt.com' || window.__cpScriptHealth) return;
+        const h = window.__cpScriptHealth = {loaded:0, failed:0, failures:[]};
+        function observe(event) {
+            const el = event.target;
+            if (el?.tagName !== 'SCRIPT' || !el.src) return;
+            let url;
+            try { url = new URL(el.src); } catch { return; }
+            if (url.origin !== location.origin || !url.pathname.startsWith('/cdn/assets/')) return;
+            if (event.type === 'load') { h.loaded++; return; }
+            h.failed++;
+            if (h.failures.length >= 32) h.failures.shift();
+            h.failures.push({url:url.pathname.slice(0,512),timestamp:Date.now()});
+        }
+        addEventListener('load',observe,true);
+        addEventListener('error',observe,true);
     })();
-    """#
+    """
 
-    static func installAndDrain(captureBodyPreviews: Bool) -> String {
-        let enabled = captureBodyPreviews ? "true" : "false"
-        return source.replacingOccurrences(of: "__CAPTURE_BODIES__", with: enabled)
+    static let disable = """
+    const key = '__cpPassiveResources';
+    window[key]?.observer?.disconnect();
+    window[key]?.detachInput?.();
+    delete window[key];
+    return true;
+    """
+
+    static let installAndDrain = """
+    const key = '__cpPassiveResources';
+    let state = window[key];
+    if (!state) {
+        state = { events: [], dropped: 0, sequence: 0 };
+        const record = event => {
+            if (state.events.length >= 500) { state.events.shift(); state.dropped++; }
+            state.events.push({ ...event, timestamp: Date.now(), id: String(performance.timeOrigin || Date.now()) + '-' + (++state.sequence) });
+        };
+        state.record = record;
+        if (location.hostname === 'chatgpt.com' || location.hostname === 'claude.ai') {
+            const counts = state.input = {touchstart:0, touchend:0, touchcancel:0, click:0, cancelledClicks:0, errors:0, rejections:0};
+            const observe = e => {
+                if (!e.isTrusted) return;
+                counts[e.type]++;
+                if (e.type === 'click') queueMicrotask(() => { if (e.defaultPrevented) counts.cancelledClicks++; });
+            };
+            const error = e => { if (e.target === window) counts.errors++; };
+            const rejected = () => { counts.rejections++; };
+            const types = ['touchstart','touchend','touchcancel','click'];
+            for (const type of types) window.addEventListener(type,observe,{capture:true,passive:true});
+            window.addEventListener('error',error,true);
+            window.addEventListener('unhandledrejection',rejected,true);
+            state.detachInput = () => {
+                for (const type of types) window.removeEventListener(type,observe,true);
+                window.removeEventListener('error',error,true);
+                window.removeEventListener('unhandledrejection',rejected,true);
+            };
+        }
+        record({kind:'navigation',phase:'document',url:location.href,detail:'Passive timing only. Browser body previews unavailable.'});
+        state.observer = new PerformanceObserver(list => {
+            for (const e of list.getEntries()) {
+                record({kind:'resource',phase:'complete',url:e.name.slice(0,4096),
+                    duration:e.duration, transferSize:e.transferSize || null,
+                    status:e.responseStatus || null, detail:e.initiatorType + (e.name.includes("/cdn/assets/") ? " encoded=" + (e.encodedBodySize ?? "unknown") + " decoded=" + (e.decodedBodySize ?? "unknown") : "")});
+            }
+        });
+        state.observer.observe({entryTypes:['resource']});
+        window[key] = state;
     }
-
-    private static let source = #"""
-    (() => {
-      const KEY='__contextPortLiveInterceptorV1', MAX=500, PREVIEW=8192, RESPONSE=65536;
-      const old=window[KEY];
-      if(old&&old.version===1){old.enabled=true;old.captureBodies=__CAPTURE_BODIES__;return JSON.stringify(old.drain());}
-
-      const b={version:1,enabled:true,captureBodies:__CAPTURE_BODIES__,sequence:0,buffer:[],dropped:0,
-        id(prefix){this.sequence+=1;return `${prefix}-${Date.now()}-${this.sequence}`;},
-        text(value,max=PREVIEW){if(value===undefined||value===null)return null;const s=String(value);return s.length<=max?s:`${s.slice(0,max)}\n… [truncated by ContextPort]`;},
-        body(value){if(!this.captureBodies||value===undefined||value===null)return null;try{
-          if(typeof value==='string')return this.text(value);
-          if(value instanceof URLSearchParams)return this.text(value.toString());
-          if(typeof FormData!=='undefined'&&value instanceof FormData){const a=[];for(const [k,v] of value.entries())a.push(typeof File!=='undefined'&&v instanceof File?`${k}=[File ${v.name} ${v.type||'unknown'} ${v.size} bytes]`:`${k}=${String(v)}`);return this.text(a.join('&'));}
-          if(typeof Blob!=='undefined'&&value instanceof Blob)return `[Blob ${value.type||'unknown'} ${value.size} bytes]`;
-          if(value instanceof ArrayBuffer)return `[ArrayBuffer ${value.byteLength} bytes]`;
-          if(ArrayBuffer.isView(value))return `[TypedArray ${value.byteLength} bytes]`;
-          return this.text(JSON.stringify(value));
-        }catch(_){return `[${Object.prototype.toString.call(value)}]`; }},
-        push(event){if(!this.enabled)return;const e=Object.assign({id:this.id(event.kind||'event'),timestamp:Date.now(),phase:'event'},event||{});if(this.buffer.length>=MAX){this.buffer.shift();this.dropped+=1;}this.buffer.push(e);},
-        drain(){const out={events:this.buffer.splice(0),dropped:this.dropped};this.dropped=0;return out;}
-      };
-      window[KEY]=b;
-      const url=v=>b.text(v,4096)||'', err=e=>b.text(e&&(e.stack||e.message||e),4096);
-
-      try{if(typeof window.fetch==='function'){
-        const nativeFetch=window.fetch;
-        window.fetch=function(input,init){let u='',m='GET',body=null;try{if(typeof Request!=='undefined'&&input instanceof Request){u=input.url||'';m=(init&&init.method)||input.method||'GET';}else{u=String(input||'');m=(init&&init.method)||'GET';}body=b.body(init&&init.body);}catch(_){}
-          const id=b.id('fetch'), started=performance.now();m=String(m).toUpperCase();b.push({id,kind:'fetch',phase:'request',method:m,url:url(u),requestBody:body});
-          return Reflect.apply(nativeFetch,this,arguments).then(response=>{const type=response.headers&&response.headers.get?response.headers.get('content-type'):null;const length=response.headers&&response.headers.get?Number(response.headers.get('content-length')||0):0;
-            b.push({id:`${id}-response`,kind:'fetch',phase:'response',method:m,url:url(response.url||u),status:response.status,duration:performance.now()-started,mimeType:b.text(type,256),transferSize:length>0?length:null});
-            if(b.captureBodies&&length>0&&length<=RESPONSE&&type&&!/text\/event-stream/i.test(type)&&/(json|text|xml|javascript|html|css)/i.test(type)){try{response.clone().text().then(text=>b.push({id:`${id}-body`,kind:'fetch',phase:'body',method:m,url:url(response.url||u),status:response.status,mimeType:b.text(type,256),responseBody:b.text(text,RESPONSE)})).catch(()=>{});}catch(_){}}
-            return response;
-          },error=>{b.push({id:`${id}-error`,kind:'fetch',phase:'error',method:m,url:url(u),duration:performance.now()-started,detail:err(error)});throw error;});
-        };
-      }}catch(_){}
-
-      try{if(typeof XMLHttpRequest!=='undefined'){
-        const states=new WeakMap(), open=XMLHttpRequest.prototype.open, send=XMLHttpRequest.prototype.send;
-        XMLHttpRequest.prototype.open=function(method,target){states.set(this,{id:b.id('xhr'),method:String(method||'GET').toUpperCase(),url:url(target),started:0,listeners:false});return Reflect.apply(open,this,arguments);};
-        XMLHttpRequest.prototype.send=function(body){const s=states.get(this)||{id:b.id('xhr'),method:'GET',url:'',started:0,listeners:false};s.started=performance.now();states.set(this,s);b.push({id:s.id,kind:'xhr',phase:'request',method:s.method,url:s.url,requestBody:b.body(body)});
-          if(!s.listeners){s.listeners=true;this.addEventListener('loadend',()=>{let responseBody=null,type=null;try{if(b.captureBodies&&(this.responseType===''||this.responseType==='text')&&typeof this.responseText==='string'&&this.responseText.length<=RESPONSE)responseBody=b.text(this.responseText,RESPONSE);}catch(_){}try{type=this.getResponseHeader('content-type');}catch(_){}
-            b.push({id:`${s.id}-response`,kind:'xhr',phase:'response',method:s.method,url:url(this.responseURL||s.url),status:Number(this.status)||null,duration:performance.now()-s.started,mimeType:b.text(type,256),responseBody});},{once:true});
-            this.addEventListener('error',()=>b.push({id:`${s.id}-error`,kind:'xhr',phase:'error',method:s.method,url:s.url,duration:performance.now()-s.started,detail:'XMLHttpRequest network error'}),{once:true});}
-          return Reflect.apply(send,this,arguments);
-        };
-      }}catch(_){}
-
-      try{if(typeof WebSocket!=='undefined'){
-        const Native=WebSocket, Wrapped=function(target,protocols){const socket=protocols===undefined?new Native(target):new Native(target,protocols), id=b.id('websocket'), u=url(target), started=performance.now();b.push({id,kind:'websocket',phase:'connect',url:u});
-          socket.addEventListener('open',()=>b.push({id:`${id}-open`,kind:'websocket',phase:'open',url:u,duration:performance.now()-started}));
-          socket.addEventListener('message',e=>b.push({id:`${id}-message-${Date.now()}`,kind:'websocket',phase:'message',url:u,responseBody:b.body(e.data)}));
-          socket.addEventListener('close',e=>b.push({id:`${id}-close`,kind:'websocket',phase:'close',url:u,status:e.code,detail:b.text(e.reason,1024)}));
-          socket.addEventListener('error',()=>b.push({id:`${id}-error`,kind:'websocket',phase:'error',url:u}));
-          const nativeSend=socket.send;socket.send=function(data){b.push({id:`${id}-send-${Date.now()}`,kind:'websocket',phase:'send',url:u,requestBody:b.body(data)});return Reflect.apply(nativeSend,this,arguments);};return socket;};
-        Object.setPrototypeOf(Wrapped,Native);Wrapped.prototype=Native.prototype;window.WebSocket=Wrapped;
-      }}catch(_){}
-
-      try{if(typeof EventSource!=='undefined'){
-        const Native=EventSource, Wrapped=function(target,config){const source=new Native(target,config),id=b.id('eventsource'),u=url(target),started=performance.now();b.push({id,kind:'eventsource',phase:'connect',url:u});source.addEventListener('open',()=>b.push({id:`${id}-open`,kind:'eventsource',phase:'open',url:u,duration:performance.now()-started}));source.addEventListener('message',e=>b.push({id:`${id}-message-${Date.now()}`,kind:'eventsource',phase:'message',url:u,responseBody:b.body(e.data)}));source.addEventListener('error',()=>b.push({id:`${id}-error`,kind:'eventsource',phase:'error',url:u}));return source;};
-        Object.setPrototypeOf(Wrapped,Native);Wrapped.prototype=Native.prototype;window.EventSource=Wrapped;
-      }}catch(_){}
-
-      try{if(typeof navigator!=='undefined'&&typeof navigator.sendBeacon==='function'){const native=navigator.sendBeacon.bind(navigator);navigator.sendBeacon=function(target,data){b.push({kind:'beacon',phase:'send',method:'POST',url:url(target),requestBody:b.body(data)});return native(target,data);};}}catch(_){}
-
-      try{const observer=new PerformanceObserver(list=>{for(const e of list.getEntries())b.push({kind:'resource',phase:'complete',method:'GET',url:url(e.name),duration:Number(e.duration)||null,transferSize:Number(e.transferSize)||null,detail:b.text(e.initiatorType,128)});});observer.observe({type:'resource',buffered:false});}catch(_){}
-      b.push({kind:'navigation',phase:'document',method:'GET',url:url(location.href),detail:b.text(document.title,512)});
-      return JSON.stringify(b.drain());
-    })();
-    """#
+    if (location.hostname === 'chatgpt.com' || location.hostname === 'claude.ai') {
+        const now = performance.now();
+        if (!state.nextHealth || now >= state.nextHealth) {
+            state.nextHealth = now + 3000;
+            const nav = performance.getEntriesByType('navigation')[0];
+            const composer = !!document.querySelector('#prompt-textarea,textarea,[contenteditable=true]');
+            const streaming = !!document.querySelector('[data-testid=stop-button],[data-is-streaming=true],[data-turn-finishing],[aria-label="Stop generating"],[aria-label="Stop response"]');
+            const modern = document.querySelectorAll('[data-turn-key]');
+            const turns = modern.length ? modern : document.querySelectorAll('[data-message-author-role]');
+            const messages = document.querySelectorAll('[data-message-author-role],[data-user-message-bubble],[data-turn-response="answer"],[data-local-conversation-final-assistant],[data-markdown-text-style="assistant-message"]');
+            const last = messages[messages.length - 1];
+            const role = last?.getAttribute('data-message-author-role') ||
+                (last?.matches('[data-user-message-bubble]') ? 'user' : last ? 'assistant' : 'other');
+            const assistant = role === 'assistant';
+            const replyLength = assistant ? (last.textContent || '').length : 0;
+            const progress = turns.length + ':' + role + ':' + replyLength + ':' + streaming;
+            if (state.turnProgress !== progress) {
+                state.turnProgress = progress;
+                state.lastProgressAt = now;
+            }
+            const idle = Math.floor((now - state.lastProgressAt) / 1000);
+            state.record({kind:'health',phase:'page_probe',detail:
+                'ready=' + document.readyState + ' visibility=' + document.visibilityState +
+                ' navigation=' + (nav?.type || 'unknown') + ' ageMs=' + Math.round(now) +
+                ' composer=' + composer + ' streamingMarker=' + streaming +
+                ' turns=' + turns.length + ' modern=' + !!modern.length + ' lastRole=' + (assistant ? 'assistant' : role === 'user' ? 'user' : 'other') +
+                ' replyChars=' + replyLength + ' unchangedSeconds=' + idle});
+        }
+    }
+    if (state.input) {
+        const detail = JSON.stringify(state.input);
+        if (detail !== state.previousInput) {
+            state.previousInput = detail;
+            state.record({kind:'health',phase:'input_state',detail});
+        }
+    }
+    const health = window.__cpScriptHealth;
+    if (health && state.lastCounts !== health.loaded + ':' + health.failed) {
+        state.lastCounts = health.loaded + ':' + health.failed;
+        state.record({kind:'script',phase:'summary',detail:'element loads=' + health.loaded + ', errors=' + health.failed});
+        for (const failure of health.failures.splice(0)) state.record({kind:'script',phase:'error',...failure});
+    }
+    const result = JSON.stringify({events:state.events.splice(0),dropped:state.dropped});
+    state.dropped = 0;
+    return result;
+    """
 }

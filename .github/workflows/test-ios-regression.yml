@@ -1,0 +1,334 @@
+name: ContextPort iOS regression tests (On Request)
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pull-requests: write
+  actions: read
+  checks: read
+env:
+  XCODEGEN_VERSION: "2.49.1"
+  XCODEGEN_SHA256: "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b"
+jobs:
+  regression:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.label.name == 'test-ios' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    concurrency:
+      group: contextport-ios-regression-${{ github.event.pull_request.head.ref || github.ref }}
+      cancel-in-progress: false
+    runs-on: macos-15-intel
+    # A cold Intel build can take 30 minutes before XCTest starts.
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Command capture and Swift parser fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash Tests/preflight.sh 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+      - name: Cache verified Python support archive
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/contextport-python
+          key: contextport-python-support-${{ hashFiles('prepare-python.sh') }}
+
+      - name: Restore cached XcodeGen release
+        id: xcodegen_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/contextport-xcodegen
+          key: contextport-xcodegen-${{ runner.os }}-${{ runner.arch }}-${{ env.XCODEGEN_VERSION }}
+
+      - name: Use cached or checksum-verified XcodeGen
+        id: xcodegen
+        shell: bash
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/contextport-build.log") 2>&1
+          cache_root="$RUNNER_TEMP/contextport-xcodegen"
+          binary="$cache_root/xcodegen/bin/xcodegen"
+          if [[ ! -x "$binary" ]]; then
+            archive="$RUNNER_TEMP/xcodegen-$XCODEGEN_VERSION.zip"
+            curl --fail --location --retry 3 --silent --show-error \
+              "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip" \
+              --output "$archive"
+            printf '%s  %s\n' "$XCODEGEN_SHA256" "$archive" | shasum -a 256 --check
+            mkdir -p "$cache_root"
+            unzip -q "$archive" -d "$cache_root"
+          fi
+          test -x "$binary"
+          version="$("$binary" --version)"
+          case "$version" in
+            *"$XCODEGEN_VERSION"*) ;;
+            *) echo "error: Expected XcodeGen $XCODEGEN_VERSION, got $version" >&2; exit 1 ;;
+          esac
+          echo "$cache_root/xcodegen/bin" >> "$GITHUB_PATH"
+          echo "Using XcodeGen $version"
+
+      - name: Identify simulator and toolchain
+        id: simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/contextport-build.log") 2>&1
+          python3 - <<'PY'
+          import json, os, subprocess
+          devices = json.loads(subprocess.check_output(
+              ["xcrun", "simctl", "list", "devices", "available", "-j"]))["devices"]
+          candidates = [(runtime, device["name"], device["udid"])
+                        for runtime, entries in devices.items() if "iOS" in runtime
+                        for device in entries if device.get("isAvailable")
+                        and device["name"].startswith("iPhone")]
+          if not candidates:
+              raise SystemExit("error: No available iPhone simulator on runner.")
+          def preference(entry):
+              runtime, name, _ = entry
+              version = tuple(map(int, runtime.split("iOS-")[-1].split("-")))
+              return (version[0] == 16, version[0] == 18, version, name == "iPhone 13", name == "iPhone 16", name)
+          runtime, name, udid = max(candidates, key=preference)
+          print(f"Simulator: {runtime}, {name} ({udid})")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"device-id={udid}", file=output)
+              print(f"runtime={runtime}", file=output)
+              print(f"device-name={name}", file=output)
+          PY
+          toolchain="$(
+            {
+              xcodebuild -version
+              xcrun --sdk iphonesimulator --show-sdk-build-version
+              xcodegen --version
+              sw_vers -buildVersion
+              uname -m
+            } | shasum -a 256 | cut -d ' ' -f 1
+          )"
+          echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
+
+      # Give the accessibility service time to come up during the build.
+      - name: Boot the simulator before compiling UI tests
+        shell: bash
+        env:
+          SIMULATOR_ID: ${{ steps.simulator.outputs.device-id }}
+        run: |
+          set -euo pipefail
+          {
+            defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+            xcrun simctl bootstatus "$SIMULATOR_ID" -b
+          } 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+
+      - name: Restore Swift package downloads
+        id: packages-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/Library/Caches/ContextPort/SourcePackages
+          key: contextport-spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.simulator.outputs.toolchain }}-${{ hashFiles('project.yml') }}
+
+      - name: Restore simulator build products
+        id: simulator-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/Library/Developer/Xcode/DerivedData/ContextPortRegression/Build/Products
+            ~/Library/Developer/Xcode/DerivedData/ContextPortRegression/Build/Intermediates.noindex
+          key: contextport-simulator-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.simulator.outputs.toolchain }}-${{ steps.simulator.outputs.runtime }}-${{ hashFiles('project.yml', 'prepare-python.sh', '.github/workflows/test-ios-regression.yml') }}-${{ hashFiles('ChatGPTWebView/**', 'AppMemory/**', 'Tests/ContextPortUITests/**', 'ios-mcp/**') }}
+          restore-keys: |
+            contextport-simulator-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.simulator.outputs.toolchain }}-${{ steps.simulator.outputs.runtime }}-${{ hashFiles('project.yml', 'prepare-python.sh', '.github/workflows/test-ios-regression.yml') }}-
+
+      - name: Prepare iOS simulator project
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            mkdir -p "$HOME/Library/Caches/ContextPort/SourcePackages"
+            bash prepare-python.sh
+            xcodegen generate
+            xcodebuild -list -json -project ChatGPTWebView.xcodeproj \
+              -clonedSourcePackagesDirPath "$HOME/Library/Caches/ContextPort/SourcePackages" \
+              > "$RUNNER_TEMP/contextport-schemes.json"
+            python3 Tests/verify_xcode_schemes.py "$RUNNER_TEMP/contextport-schemes.json"
+          } 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+
+      - name: Build simulator test products
+        id: simulator-build
+        shell: bash
+        env:
+          SIMULATOR_ID: ${{ steps.simulator.outputs.device-id }}
+        run: |
+          set -euo pipefail
+          xcodebuild build-for-testing -project ChatGPTWebView.xcodeproj -scheme ContextPortRegression \
+            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -derivedDataPath "$HOME/Library/Developer/Xcode/DerivedData/ContextPortRegression" \
+            -clonedSourcePackagesDirPath "$HOME/Library/Caches/ContextPort/SourcePackages" \
+            -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+
+      - name: Save Swift package downloads
+        if: steps.packages-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/Library/Caches/ContextPort/SourcePackages
+          key: ${{ steps.packages-cache.outputs.cache-primary-key }}
+
+      - name: Save simulator build products
+        if: steps.simulator-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/Library/Developer/Xcode/DerivedData/ContextPortRegression/Build/Products
+            ~/Library/Developer/Xcode/DerivedData/ContextPortRegression/Build/Intermediates.noindex
+          key: ${{ steps.simulator-cache.outputs.cache-primary-key }}
+
+      - name: Test native controls and HTTPS streamed replies in iOS simulator
+        shell: bash
+        env:
+          SIMULATOR_ID: ${{ steps.simulator.outputs.device-id }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          runs=("$HOME/Library/Developer/Xcode/DerivedData/ContextPortRegression/Build/Products/"*.xctestrun)
+          if [[ ${#runs[@]} -ne 1 ]]; then
+            echo "error: Expected one simulator xctestrun file, found ${#runs[@]}." | tee -a "$RUNNER_TEMP/contextport-build.log"
+            exit 1
+          fi
+          bash Tests/with_https_stream_fixture.sh "$SIMULATOR_ID" \
+            xcodebuild test-without-building -xctestrun "${runs[0]}" \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 240 \
+            -maximum-test-execution-time-allowance 300 \
+            -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/ContextPortRegression.xcresult" \
+            2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
+      - name: Upload simulator results
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ContextPortRegression
+          path: |
+            ${{ runner.temp }}/ContextPortRegression.xcresult
+            ${{ runner.temp }}/contextport-build.log
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Update PR build diagnostics
+        if: always() && github.event_name == 'pull_request' && !cancelled()
+        uses: actions/github-script@v7
+        env:
+          BUILD_STATUS: ${{ job.status }}
+        with:
+          script: |
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const marker = '<!-- contextport-ios-build -->';
+            const issue = { ...context.repo, issue_number: context.issue.number };
+            const comments = await github.paginate(github.rest.issues.listComments, issue);
+            const existing = comments.find(comment =>
+              comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker));
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const logFile = path.join(process.env.RUNNER_TEMP, 'contextport-build.log');
+            let body = `${marker}\n**iOS regression tests passed.** [View simulator and fixture results](${run}).`;
+            if (process.env.BUILD_STATUS === 'failure') {
+              const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
+              const lines = log.split(/\r?\n/);
+              // Prioritize actual diagnostics, not giant compiler invocations or archive summaries.
+              // Preserve the first actionable error and nearby source/caret/note lines.
+              const clean = line => line.replace(/\x1b\[[0-9;]*m/g, '').trimEnd();
+              const primary = /(?:^|\s)(?:fatal error|error):\s|^Traceback \(most recent call last\):|^\w+(?:Error|Exception):|^ld:|^Undefined symbols|^clang: error:|Timed out waiting for AX|^✖ |^AssertionError|no app bundle was found|XCTAssert\w* failed|Test Case .* failed/i;
+              const secondary = /(?:^|\s)(?:fatal:|failed:|permission denied|command not found|no such file or directory)|\*\* ARCHIVE FAILED \*\*/i;
+              const selected = new Set();
+              const diagnostics = [];
+              const add = (line) => {
+                const value = clean(line);
+                if (!value.trim() || selected.has(value)) return;
+                selected.add(value);
+                diagnostics.push(value.length > 1000 ? value.slice(0, 1000) + ' … [line truncated]' : value);
+              };
+              for (let i = 0; i < lines.length; i++) {
+                const line = clean(lines[i]);
+                if (line.length > 2500 || !primary.test(line)) continue;
+                add(line);
+                for (let j = i + 1; j <= Math.min(i + 4, lines.length - 1); j++) {
+                  const next = clean(lines[j]);
+                  if (next.length <= 500 && /(?:note:|^\s*\d+\s*\||^\s*\||^\s*[\^~]|^\s*File ")/.test(next)) add(next);
+                }
+              }
+              for (const line of lines) {
+                if (line.length <= 1500 && secondary.test(clean(line))) add(line);
+              }
+              if (!diagnostics.length) {
+                for (const line of lines.filter(line => line.trim() && line.length <= 1000).slice(-20)) add(line);
+              }
+              const details = diagnostics.join('\n').slice(0, 9000);
+              body = `${marker}\n**iOS regression tests failed.** [Open the run](${run}).\n\n` +
+                (details.trim() ? details.split('\n').map(line => '    ' + line).join('\n') :
+                  'The test run did not produce a captured diagnostic. Check the failed step in the run.');
+            }
+            const head = context.payload.pull_request.head.sha;
+            const current = await github.rest.pulls.get({ ...context.repo, pull_number: context.issue.number });
+            if (current.data.head.sha !== head) return;
+            const revision = marker + '\n<!-- head:' + head + ' -->';
+            const boundary = '\n\n<!-- simulator -->\n';
+            const previous = existing?.body?.startsWith(revision) ? existing.body.slice(revision.length).split(boundary) : [];
+            body = revision + (previous[0] || '') + boundary + body.slice(marker.length);
+            if (existing) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...issue, body });
+            }
+
+  report-runner-cancellation:
+    needs: regression
+    if: >-
+      always() && github.event_name == 'pull_request' &&
+      github.event.label.name == 'test-ios' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.regression.result == 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Update PR with runner diagnostics
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const marker = '<!-- contextport-ios-build -->';
+            const issue = { ...context.repo, issue_number: context.issue.number };
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+              ...context.repo, run_id: context.runId, per_page: 100
+            });
+            const job = jobs.find(item => item.name === 'regression');
+            const messages = [];
+            if (job?.check_run_url) {
+              const check_run_id = Number(job.check_run_url.split('/').pop());
+              try {
+                const annotations = await github.paginate(github.rest.checks.listAnnotations, {
+                  ...context.repo, check_run_id, per_page: 100
+                });
+                for (const annotation of annotations) {
+                  if (annotation.message) messages.push(annotation.message);
+                }
+              } catch (error) {
+                messages.push(`Could not read runner annotations: ${error.message}`);
+              }
+            }
+            if (!messages.length) messages.push(`Regression job: ${job?.conclusion || 'no job result available'}.`);
+            let body = `${marker}\n**iOS regression did not complete.** [Open the run](${run}).\n\n` +
+              messages.join('\n\n').slice(0, 9000);
+            const comments = await github.paginate(github.rest.issues.listComments, issue);
+            const existing = comments.find(comment =>
+              comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker));
+            const head = context.payload.pull_request.head.sha;
+            const current = await github.rest.pulls.get({ ...context.repo, pull_number: context.issue.number });
+            if (current.data.head.sha !== head) return;
+            const revision = marker + '\n<!-- head:' + head + ' -->';
+            const boundary = '\n\n<!-- simulator -->\n';
+            const previous = existing?.body?.startsWith(revision) ? existing.body.slice(revision.length).split(boundary) : [];
+            body = revision + (previous[0] || '') + boundary + body.slice(marker.length);
+            if (existing) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...issue, body });
+            }
+            core.setFailed('The regression job was cancelled before completion.');

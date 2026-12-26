@@ -1,13 +1,26 @@
 import Foundation
 import WebKit
 
-func developerCookieHeader(for webView: WKWebView) async -> String? {
-    let cookies = await withCheckedContinuation { continuation in
+@MainActor
+func timedDeveloperCookies(_ webView: WKWebView) async throws -> [HTTPCookie] {
+    try await withCheckedThrowingContinuation { continuation in
+        var finished = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            guard !finished else { return }
+            finished = true
+            continuation.resume(throwing: NSError(domain: "ContextPort.Static", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Static source cookie lookup timed out after 5 seconds."]))
+        }
         webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
+            guard !finished else { return }
+            finished = true
             continuation.resume(returning: cookies)
         }
     }
+}
 
+func developerCookieHeader(for webView: WKWebView) async -> String? {
+    guard let cookies = try? await timedDeveloperCookies(webView) else { return nil }
     guard !cookies.isEmpty else { return nil }
     return HTTPCookie.requestHeaderFields(with: cookies)["Cookie"]
 }
@@ -39,7 +52,8 @@ func loadExternalDeveloperSources(
     pageURL: String,
     userAgent: String?,
     cookieHeader: String?,
-    budget: DeveloperSourceCaptureBudget
+    budget: DeveloperSourceCaptureBudget,
+    progress: (@MainActor (Int, Int) -> Void)? = nil
 ) async -> [DeveloperSourceFile] {
     guard !descriptors.isEmpty else { return [] }
 
@@ -49,6 +63,7 @@ func loadExternalDeveloperSources(
     for descriptor in descriptors {
         guard !Task.isCancelled else { return loaded }
 
+        await progress?(loaded.count + 1, descriptors.count)
         loaded.append(
             await loadExternalDeveloperSource(
                 descriptor,
@@ -135,7 +150,10 @@ private func loadExternalDeveloperSource(
         if let userAgent, !userAgent.isEmpty {
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         }
-        if let cookieHeader, !cookieHeader.isEmpty {
+        request.httpShouldHandleCookies = false
+        if let page = URL(string: pageURL), let host = page.host?.lowercased(),
+           page.scheme == "https", url.scheme == "https", host == url.host?.lowercased(),
+           (page.port ?? 443) == (url.port ?? 443), let cookieHeader, !cookieHeader.isEmpty {
             request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
         }
         request.setValue(pageURL, forHTTPHeaderField: "Referer")

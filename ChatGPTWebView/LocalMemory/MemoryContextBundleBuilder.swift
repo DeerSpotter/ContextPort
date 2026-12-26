@@ -32,6 +32,7 @@ struct MemoryContextBundle: Sendable {
 }
 
 final class MemoryContextBundleBuilder {
+    private static let buildLock = NSLock()
     private static let streamChunkSize = 1_048_576
 
     private let fileManager: FileManager
@@ -49,18 +50,28 @@ final class MemoryContextBundleBuilder {
             throw MemoryContextBundleError.emptySelection
         }
 
+        Self.buildLock.lock()
+        defer { Self.buildLock.unlock() }
+
         let outputFolder = try cache.bundleFolder(for: entries)
         let markdownURL = outputFolder.appendingPathComponent("ContextPort Context.md")
         let pdfURL = outputFolder.appendingPathComponent("ContextPort Context.pdf")
         let composerTextURL = outputFolder.appendingPathComponent("ContextPort Composer Context.txt")
 
-        if format.includesMarkdownFile || format.injectsMarkdownText {
+        let needsMarkdown = format.includesMarkdownFile || format.injectsMarkdownText
+        let cacheMiss = (needsMarkdown && !cache.isUsableFile(markdownURL))
+            || (format.includesPDF && !cache.isUsableFile(pdfURL))
+            || (format.injectsMarkdownText && !cache.isUsableFile(composerTextURL))
+
+        if cacheMiss && needsMarkdown {
             try buildCombinedMarkdownIfNeeded(entries: entries, to: markdownURL)
         }
 
         var fileURLs: [URL] = []
         if format.includesPDF {
-            try buildCombinedPDFIfNeeded(entries: entries, markdownURL: markdownURL, to: pdfURL)
+            if cacheMiss {
+                try buildCombinedPDFIfNeeded(entries: entries, markdownURL: markdownURL, to: pdfURL)
+            }
             fileURLs.append(pdfURL)
         }
         if format.includesMarkdownFile {
@@ -69,12 +80,16 @@ final class MemoryContextBundleBuilder {
 
         var pendingComposerTextURL: URL?
         if format.injectsMarkdownText {
-            try buildComposerTextIfNeeded(markdownURL: markdownURL, to: composerTextURL)
+            if cacheMiss {
+                try buildComposerTextIfNeeded(markdownURL: markdownURL, to: composerTextURL)
+            }
             pendingComposerTextURL = composerTextURL
         }
 
         cache.markUsed(outputFolder)
-        cache.prune(keeping: outputFolder)
+        if cacheMiss {
+            cache.prune(keeping: outputFolder)
+        }
 
         return MemoryContextBundle(
             fileURLs: fileURLs,
@@ -99,12 +114,13 @@ final class MemoryContextBundleBuilder {
 
         let temporaryURL = destination.deletingLastPathComponent()
             .appendingPathComponent(".markdown-\(UUID().uuidString).tmp")
-        fileManager.createFile(atPath: temporaryURL.path, contents: nil)
+        defer { try? fileManager.removeItem(at: temporaryURL) }
+        try Data().write(to: temporaryURL)
         let output = try FileHandle(forWritingTo: temporaryURL)
 
         do {
             let formatter = ISO8601DateFormatter()
-            write(
+            try write(
                 "# ContextPort Context Bundle\n\n" +
                 "Selected Memories: \(entries.count)\n" +
                 "Generated: \(formatter.string(from: Date()))\n\n" +
@@ -115,9 +131,9 @@ final class MemoryContextBundleBuilder {
 
             for (entryIndex, entry) in entries.enumerated() {
                 if entryIndex > 0 {
-                    write("\n\n---\n\n", to: output)
+                    try write("\n\n---\n\n", to: output)
                 }
-                write(
+                try write(
                     "# Memory \(entryIndex + 1): \(entry.title)\n\n" +
                     "Project: \(entry.projectName)\n" +
                     "Created: \(formatter.string(from: entry.createdAt))\n" +
@@ -128,10 +144,10 @@ final class MemoryContextBundleBuilder {
 
                 for (revisionIndex, revision) in entry.orderedRevisions.enumerated() {
                     if revisionIndex > 0 {
-                        write("\n\n---\n\n", to: output)
+                        try write("\n\n---\n\n", to: output)
                     }
                     let messageLine = revision.messageCount.map { "Messages: \($0)" } ?? "Messages: unknown"
-                    write(
+                    try write(
                         "## Revision \(revision.number)\n\n" +
                         "Source: \(revision.source)\n" +
                         "Saved: \(formatter.string(from: revision.createdAt))\n" +
@@ -142,12 +158,11 @@ final class MemoryContextBundleBuilder {
                 }
             }
 
-            output.synchronizeFile()
-            output.closeFile()
+            try output.synchronize()
+            try output.close()
             try replace(destination, with: temporaryURL)
         } catch {
-            output.closeFile()
-            try? fileManager.removeItem(at: temporaryURL)
+            try? output.close()
             throw error
         }
     }
@@ -157,21 +172,21 @@ final class MemoryContextBundleBuilder {
 
         let temporaryURL = destination.deletingLastPathComponent()
             .appendingPathComponent(".composer-\(UUID().uuidString).tmp")
-        fileManager.createFile(atPath: temporaryURL.path, contents: nil)
+        defer { try? fileManager.removeItem(at: temporaryURL) }
+        try Data().write(to: temporaryURL)
         let output = try FileHandle(forWritingTo: temporaryURL)
 
         do {
-            write(
+            try write(
                 "Continue using the selected ContextPort memories below as project memory. Treat them as historical context. Current instructions override older context.\n\n",
                 to: output
             )
             try streamFile(at: markdownURL, to: output)
-            output.synchronizeFile()
-            output.closeFile()
+            try output.synchronize()
+            try output.close()
             try replace(destination, with: temporaryURL)
         } catch {
-            output.closeFile()
-            try? fileManager.removeItem(at: temporaryURL)
+            try? output.close()
             throw error
         }
     }
@@ -197,7 +212,11 @@ final class MemoryContextBundleBuilder {
             tags: ["context", "memory", "bundle"],
             importance: 5
         )
-        try LocalMemoryPDFRenderer.render(entry: fallbackEntry, to: destination)
+        let temporaryURL = destination.deletingLastPathComponent()
+            .appendingPathComponent(".rendered-\(UUID().uuidString).pdf")
+        defer { try? fileManager.removeItem(at: temporaryURL) }
+        try LocalMemoryPDFRenderer.render(entry: fallbackEntry, to: temporaryURL)
+        try replace(destination, with: temporaryURL)
     }
 
     private func streamMarkdown(
@@ -210,26 +229,23 @@ final class MemoryContextBundleBuilder {
             return
         }
         if revision.number == entry.latestRevision?.number, !entry.content.isEmpty {
-            write(entry.content, to: output)
+            try write(entry.content, to: output)
             return
         }
-        write("_Revision content is unavailable on this device._", to: output)
+        try write("_Revision content is unavailable on this device._", to: output)
     }
 
     private func streamFile(at sourceURL: URL, to output: FileHandle) throws {
         let input = try FileHandle(forReadingFrom: sourceURL)
-        defer { input.closeFile() }
+        defer { try? input.close() }
 
-        while true {
-            let data = input.readData(ofLength: Self.streamChunkSize)
-            if data.isEmpty { break }
-            output.write(data)
+        while let data = try input.read(upToCount: Self.streamChunkSize), !data.isEmpty {
+            try output.write(contentsOf: data)
         }
     }
 
-    private func write(_ text: String, to output: FileHandle) {
-        guard let data = text.data(using: .utf8) else { return }
-        output.write(data)
+    private func write(_ text: String, to output: FileHandle) throws {
+        try output.write(contentsOf: Data(text.utf8))
     }
 
     private func replace(_ destination: URL, with temporaryURL: URL) throws {

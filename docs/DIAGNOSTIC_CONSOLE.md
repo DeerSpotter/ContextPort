@@ -1,0 +1,30 @@
+# Diagnostic Console
+
+ContextPort implements an independent, Antoine-inspired diagnostic console and chat-controlled capture service. Source reference: [Antoine](https://github.com/NSAntoine/Antoine). Supplied Antoine 1.3.1 IPA SHA-256: 2ae3e5bf7f9e03857363d92b2acd5016eedaf29f034c3071c1684ea086c0220b. The actual IPA declares the com.serena.antoine.logfile JSON UTI, and includes the native LoggingSupport activity-stream lifecycle and OSActivityLogMessageEvent decoder. Upstream source corroborates the filter and CodableEntry contracts.
+
+## Local console
+
+Workspace or Server Tools → Diagnostic Console. Choose ContextPort, a selected PID, or OS-visible device-wide logs. Start explicitly. Filters combine message, process, subsystem, category, and severity with AND. Each text filter supports contains, equals, notContains, notEquals, prefix, suffix (case insensitive). Configure historical, debug, info options and 1–10 second display refresh. Severity colors can be toggled. Tap an entry for structured metadata. A separate snapshot button preserves the public OSLogStore current-process reader. Crash report listing and text/JSON import remain available. Local streaming stops on exit/background; its buffer clears on exit, restart, or Clear. No automatic local export.
+
+The .antoinelog UTI is registered as an alternate viewer, not a replacement for Antoine. Open In and document picker imports use the same bounded reader. Export an individual record explicitly to a chosen destination only when the complete Antoine CodableEntry schema can be encoded, or the imported record validates against that schema. Missing fields are not fabricated. Original source logs and explicit user exports are outside the volatile capture buffer.
+
+## Reviewed chat captures
+
+Enable Allow reviewed temporary captures. Each start requires approval of scope, exact filters, duration, background option and report release to the originating authorized chat. Permission can persist; capture state never persists.
+
+Operations:
+- log_capture_start: params {"tool":"timed","limit":30,"text":"optional plain message filter"}. Mode manual waits for stop (maximum 900s, or lower limit). Timed durations 1–900s. text may instead contain a JSON-encoded DiagnosticStreamOptions object.
+- Example structured options: {"scope":"pid","pid":123,"subsystem":{"value":"specific subsystem","match":"equals"},"levels":["error","fault"],"includeDebug":false,"includeInfo":false,"historical":false,"background":true}. Scope current is default. Scope device with an exact process-name equals rule captures a named process across PID changes; broad device-wide viewing remains local-only. Noncurrent PID requires a positive message/subsystem/category filter. Message/process/subsystem/category rules contain value and match. No arbitrary flags.
+- log_capture_stop: params {"request_id":"capture UUID"}. log_capture_status: empty params. Start acknowledgment contains capture ID, completion ID, and native status, not logs. A request to start is not proof of stream delivery.
+- Timed deadline, manual stop, local Stop, native failure and background expiration produce a bounded report. Background false stops at backgrounding. Background true requests Apple's finite background task allowance; duration is not guaranteed. No location-service keepalive.
+- Separate GF_COMPLETE id log-<capture UUID> is delivered to the original authorized chat once idle with an empty composer. No log payload enters the durable command receipt ledger. Only control acknowledgments use durable receipts. Five-minute pending expiry; no resend after uncertain insertion/submission. A composer draft already inserted or delivered transcript may remain outside the buffer.
+
+## Native implementation and limits
+
+NativeLogStream dynamically resolves LoggingSupport, os_activity_stream_for_pid, os_activity_stream_set_event_handler, os_activity_stream_resume, os_activity_stream_cancel, OSActivityLogMessageEvent, initWithEntry and required selectors. The ABI prefix and fields are based on Antoine's published ActivityStreamSPI/Entry definitions. Mandatory no-sensitive stream option, no raw private payload decoding, no global diagnostic flag changes. Actual OS redaction/access applies. The logging.stream entitlement is included in privileged signing; other Antoine entitlements are not copied. Event callbacks produce structured records: timestamp, PID, process, sender, subsystem, category, severity, event type, thread/trace/activity IDs, message, and optional full Antoine metadata when native selectors provide it. A token isolates each stream's lifecycle; native stop cancels outside the callback lock. At most 400 messages per second are decoded; ring buffer holds at most 200 records or 12,000 encoded record bytes. Filtered, dropped, evicted and truncated counts are explicit. Report data and UI copies are memory-only; OS unified logs, WebView/provider storage, crash files and explicit exports are not erased by the capture service. Fresh app launch is always Off.
+
+## Verification and intentional differences
+
+Actual Antoine's private-data switch changes host diagnostic flags, and indefinite background mode uses location permissions. Neither is reproduced. OS-limited background execution and ordinary OS redaction replace those behaviors. System-wide local viewing and exact-name/PID remote capture use the operating system's existing access, not an access bypass. Native API availability, code-signing compatibility, stream delivery, and actual document round-trip require iOS 16.6.1 device verification.
+
+Acceptance: verify both IPA and separate DEB launch, local current/PID/device stream and precise event fields, each filter and severity, historical option, import/export with real Antoine record; reviewed timed/manual and exact process-name capture, background expiration, revocation, restart Off, correct originating-chat delivery, buffer cleanup and no durable log payload. Verify explicit native errors when unsupported. Source inspection and a successful build do not establish device capability.

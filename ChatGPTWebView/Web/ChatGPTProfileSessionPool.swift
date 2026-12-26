@@ -93,12 +93,10 @@ final class ChatGPTProfileSessionPool: NSObject, ObservableObject {
         onDetectedDisplayName: @escaping (String, String) -> Void
     ) -> ChatGPTWebViewStore {
         let key = AIProfileSessionKey(providerID: provider.id, profileID: profile.id)
+        // The view calls this lookup during body evaluation. A cached store must
+        // be returned without enqueuing any work in the web content process.
+        // Configuration changes are delivered by updateChatPerformanceConfiguration.
         if let existing = stores[key] {
-            existing.updateChatPerformanceConfiguration(chatPerformanceConfiguration)
-            existing.updateLatestExchangeConfiguration(chatPerformanceConfiguration)
-            existing.updateChatGPTMobileWebFallback(
-                chatPerformanceConfiguration.chatGPTMobileWebFallbackEnabled
-            )
             return existing
         }
 
@@ -149,10 +147,10 @@ final class ChatGPTProfileSessionPool: NSObject, ObservableObject {
             storageProfileID: storageProfileID,
             browserStateVault: browserStateVault
         )
-        let initialURL = checkpointURL ?? (profile.kind == .saved ? provider.loginURL : nil)
         let store = ChatGPTWebViewStore(
             provider: provider,
-            initialURL: initialURL,
+            initialURL: profile.kind == .saved ? provider.loginURL : nil,
+            preferredCheckpointURL: checkpointURL,
             profile: webViewProfile,
             cookieVault: cookieVault,
             browserStateVault: browserStateVault,
@@ -175,15 +173,34 @@ final class ChatGPTProfileSessionPool: NSObject, ObservableObject {
         )
         stores[key] = store
 
-        if let checkpointURL {
-            enforceCheckpointAfterInitialSessionRestore(
-                checkpointURL,
-                store: store,
-                key: key
-            )
-        }
-
         return store
+    }
+
+    // Keep all consumers (watcher, agents, developer tools) on the presented
+    // session until the replacement is attached and has rendered a usable page.
+    func prepareChatRefresh(profile: ChatGPTProfile, original: ChatGPTWebViewStore, target: URL,
+                            onName: @escaping (String, String) -> Void) -> ChatGPTWebViewStore? {
+        let key = AIProfileSessionKey(providerID: .chatGPT, profileID: profile.id)
+        guard stores[key] === original else { return nil }
+        let replacement = ChatGPTWebViewStore(provider: original.provider, preferredCheckpointURL: target,
+            recoveryDataStore: original.webView.configuration.websiteDataStore,
+            profile: profile, onDetectedDisplayName: onName)
+        replacement.updateChatGPTMobileWebFallback(chatPerformanceConfiguration.chatGPTMobileWebFallbackEnabled)
+        replacement.loadRecoveryPage(target)
+        return replacement
+    }
+
+    func commitChatRefresh(profileID: String, original: ChatGPTWebViewStore,
+                           replacement: ChatGPTWebViewStore) -> Bool {
+        let key = AIProfileSessionKey(providerID: .chatGPT, profileID: profileID)
+        guard stores[key] === original else { return false }
+        stores[key] = replacement
+        replacement.activateAfterRefresh()
+        replacement.updateChatPerformanceConfiguration(chatPerformanceConfiguration)
+        replacement.updateLatestExchangeConfiguration(chatPerformanceConfiguration)
+        original.retireForRecovery()
+        DeveloperLiveInterceptorModel.native("webview", "view_replaced", detail: "verified rendered chat")
+        return true
     }
 
     func updateChatPerformanceConfiguration(_ configuration: ChatPerformanceConfiguration) {
@@ -235,6 +252,10 @@ final class ChatGPTProfileSessionPool: NSObject, ObservableObject {
         .sorted {
             $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
         }
+    }
+
+    func existingStore(providerID: AIProviderID, profileID: String) -> ChatGPTWebViewStore? {
+        stores[AIProfileSessionKey(providerID: providerID, profileID: profileID)]
     }
 
     func checkpointAllSessionURLs() {
@@ -351,36 +372,5 @@ final class ChatGPTProfileSessionPool: NSObject, ObservableObject {
     private func clearSavedSessionURLs() {
         sessionURLCheckpoint.deleteAll()
         ChatGPTProfileBrowserStateVault().clearAllLastURLs()
-    }
-
-    private func enforceCheckpointAfterInitialSessionRestore(
-        _ checkpointURL: URL,
-        store: ChatGPTWebViewStore,
-        key: AIProfileSessionKey
-    ) {
-        Task { @MainActor [weak self, weak store] in
-            try? await Task.sleep(nanoseconds: 1_250_000_000)
-            guard let self,
-                  self.restoreLastChatEnabled,
-                  let store,
-                  self.stores[key] === store else {
-                return
-            }
-
-            guard store.provider.isAuthenticatedContentURL(checkpointURL) else {
-                return
-            }
-
-            let currentURL = store.webView.url
-            guard currentURL?.absoluteString != checkpointURL.absoluteString else {
-                return
-            }
-
-            // This task exists only for a newly created store. It lets the existing
-            // cookie restore begin first, then makes the fast URL checkpoint authoritative
-            // when the slower browser-state snapshot still points at an older page.
-            store.webView.stopLoading()
-            store.webView.load(URLRequest(url: checkpointURL))
-        }
     }
 }

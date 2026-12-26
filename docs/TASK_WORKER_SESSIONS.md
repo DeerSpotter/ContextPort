@@ -1,0 +1,17 @@
+# Task-owned provider sessions and extension API v2
+
+The server icon opens the existing Connect & Test panel, now named ContextPort Server. Newer orchestration, permissions, extensions, cloud watches, MCP setup, package exports and recovery links are moved here. Original general settings and server controls remain.
+
+## Session lifecycle
+Each enrolled login slot retains its agent UUID. New tasks default to an independent worker WebView with a durable session UUID. The account's existing isolated WebKit website data store is reused internally, without exporting or copying credentials. A cold worker prepares the existing profile store, then opens the provider's normal new conversation route. Claude's captured /new -> /chat/<UUID> transition motivated this design. The first approved prompt is inserted and submitted using provider-specific DOM controls. Before mutation, intent is durably recorded. The worker records the resulting conversation candidate after send intent, then binds it only after matching the exact unique user prompt. ChatGPT uses its existing active-branch reader; other providers use final-action evidence and stable snapshots. A completed result requires local release. Up to four workers are retained at once; additional approved tasks queue. Driver operations are serial, while provider generation may overlap. Separate WebViews share the account's data store, not independent authenticated account identities.
+
+An existing bound route can be chosen explicitly at approval. Older approved tasks retain their originally authorized target, and get a session ID on migration. The driver may restore a recorded candidate or bound route after restart. If a first-send intent was persisted but no route was recorded before interruption, no blind replay occurs. A local manual result or cancellation remains available. Guest profiles, changed account availability, unknown routes, unrelated drafts, missing controls, and sign-in challenges fail closed. Dedicated worker views do not run the chat command bridge. No iOS background execution guarantee. Provider route and DOM markers other than the captured Claude sequence remain candidates that need live validation. No provider login bypass.
+
+## Extension API v2
+Existing version 1 manifests remain valid. New version 2 packages can use the finite native workflow step `agentRequest`. Use a text input or an earlier Python step producing JSON:
+```json
+{"operation":"agent_delegate","params":{"agent_id":"enrolled UUID","text":"bounded task prompt"}}
+```
+Also supports `agent_list` with empty params and `agent_status` with optional request_id. The workflow step returns native JSON; delegation returns a queued task, not a completed answer. Use a separate reviewed invocation for status if necessary. The native bridge binds the origin to the already-approved chat custom-tool invocation; it does not accept caller-supplied origin, provider URLs, raw JS, credentials, WebView handles, arbitrary native calls, automatic approval or result release. The existing approval queue and permission checks still apply. Native live steps cannot execute inside fixture tests or an unscoped manual Studio run. The native session create/restore/bind/send/observe/close operations are managed internally, not exposed as arbitrary Python functions. Future orchestration logic can be replaced through the installed .cpx package without a rebuild, within this API surface.
+
+Compilation and physical-device verification remain pending. No additional IPA build was started.

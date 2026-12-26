@@ -2,13 +2,27 @@ import SwiftUI
 
 @main
 struct ChatGPTWebViewApp: App {
-    @StateObject private var appModel = AppModel()
-    @StateObject private var updateChecker = AppUpdateChecker()
-    @StateObject private var providerManager = AIProviderManager()
-    @StateObject private var profileManager = ChatGPTProfileManager()
-    @StateObject private var profileSessionPool = ChatGPTProfileSessionPool()
-    @StateObject private var memoryLaunchSettings = MemoryLaunchSettings()
-    @StateObject private var chatPerformanceSettings = ChatPerformanceSettings()
+    @StateObject private var appModel: AppModel
+    @StateObject private var updateChecker: AppUpdateChecker
+    @StateObject private var providerManager: AIProviderManager
+    @StateObject private var profileManager: ChatGPTProfileManager
+    @StateObject private var profileSessionPool: ChatGPTProfileSessionPool
+    @StateObject private var memoryLaunchSettings: MemoryLaunchSettings
+    @StateObject private var chatPerformanceSettings: ChatPerformanceSettings
+
+    init() {
+        ContextPortStorage.bootstrap()
+        _appModel = StateObject(wrappedValue: AppModel())
+        _updateChecker = StateObject(wrappedValue: AppUpdateChecker())
+        _providerManager = StateObject(wrappedValue: AIProviderManager())
+        _profileManager = StateObject(wrappedValue: ChatGPTProfileManager())
+        let performanceSettings = ChatPerformanceSettings()
+        let sessionPool = ChatGPTProfileSessionPool()
+        sessionPool.updateChatPerformanceConfiguration(performanceSettings.configuration)
+        _profileSessionPool = StateObject(wrappedValue: sessionPool)
+        _memoryLaunchSettings = StateObject(wrappedValue: MemoryLaunchSettings())
+        _chatPerformanceSettings = StateObject(wrappedValue: performanceSettings)
+    }
 
     var body: some Scene {
         WindowGroup {
