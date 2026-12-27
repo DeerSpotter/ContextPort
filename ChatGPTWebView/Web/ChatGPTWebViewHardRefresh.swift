@@ -152,12 +152,14 @@ extension ChatGPTWebViewStore {
                 reported = nil
                 lastRoute = webView.url
             }
-            guard let target = webView.url else {
+            guard let target = webView.url, !webView.isLoading || coordinator.committedMainDocument != nil else {
                 if incompleteSince == nil { incompleteSince = now }
                 if now - (incompleteSince ?? now) >= 20, reported == nil {
-                    reported = "ChatGPT did not start loading."
-                    report("ChatGPT did not start loading.")
+                    let message = webView.url == nil ? "ChatGPT did not start loading." : "Waiting for the first page response."
+                    reported = message
+                    report(message)
                 }
+                previous = nil
                 continue
             }
             guard monitoredRoute(target) else { previous = nil; continue }
@@ -232,18 +234,32 @@ extension ChatGPTWebViewStore {
         var retriedModule = false
         var consecutiveErrors = 0
         var lastState = "no document"
+        var inspectedDocument: UUID?
         while ProcessInfo.processInfo.systemUptime < deadline {
             do {
                 try await Task.sleep(nanoseconds: 400_000_000)
                 if let failure = coordinator.mainNavigationFailure { return failure }
+                // Do not start the short script deadline during network or
+                // process startup. The overall refresh deadline still applies.
+                guard let document = coordinator.committedMainDocument else {
+                    lastState = webView.window == nil ? "waiting for layout" : "waiting for the page response"
+                    continue
+                }
+                if inspectedDocument != document {
+                    inspectedDocument = document
+                    blankSince = nil
+                    pendingSince = nil
+                    consecutiveErrors = 0
+                }
                 guard let page = webView.url, page.scheme == "https", page.host == target.host,
                       page.port == target.port, webView.window != nil else {
                     blankSince = nil
+                    lastState = "waiting for the requested page"
                     continue
                 }
                 let snapshot = try await chatPage(at: target, verifyPaint: true)
                 consecutiveErrors = 0
-                guard page == webView.url else { blankSince = nil; pendingSince = nil; continue }
+                guard document == coordinator.committedMainDocument, page == webView.url else { continue }
                 if let failure = coordinator.mainNavigationFailure { return failure }
                 lastState = snapshot.state
                 if let issue = snapshot.modules, issue.required {
@@ -302,14 +318,17 @@ extension ChatGPTWebViewStore {
                 DeveloperLiveInterceptorModel.native("webview", "refresh_blank_retry", detail: "empty document after load")
                 await clearChatHTTPResponseCache()
                 try Task.checkCancellation()
-                guard webView.url == page, !webView.isLoading else { continue }
+                guard document == coordinator.committedMainDocument, webView.url == page, !webView.isLoading else { continue }
                 let state = try await chatPage(at: target)
-                if state.state == "blank page", webView.url == page, !webView.isLoading {
+                if state.state == "blank page", document == coordinator.committedMainDocument,
+                   webView.url == page, !webView.isLoading {
                     loadRecoveryPage(target)
                 }
             } catch is CancellationError {
                 return "cancelled"
             } catch {
+                if let failure = coordinator.mainNavigationFailure { return failure }
+                guard inspectedDocument == coordinator.committedMainDocument else { continue }
                 blankSince = nil
                 pendingSince = nil
                 consecutiveErrors += 1

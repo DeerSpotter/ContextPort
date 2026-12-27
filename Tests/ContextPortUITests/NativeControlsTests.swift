@@ -86,6 +86,23 @@ final class NativeControlsTests: XCTestCase {
         XCTAssertTrue(diagnostic.contains("Embedded MCP: passed"), diagnostic)
     }
 
+    private func assertRecoveredChat(_ app: XCUIApplication, showing reply: String,
+                                     timeout: TimeInterval = 35, file: StaticString = #filePath, line: UInt = #line) {
+        guard app.staticTexts[reply].waitForExistence(timeout: timeout) else {
+            let failure = app.staticTexts["chatRefreshFailure"]
+            let reason = failure.exists ? failure.label : "No response became visible before the deadline"
+            XCTFail("Missing '\(reply)' during recovery. \(reason)", file: file, line: line)
+            return
+        }
+        let committed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                                  object: app.buttons["cancelChatRefresh"])
+        XCTAssertEqual(XCTWaiter.wait(for: [committed], timeout: 5), .completed,
+                       "A reply was exposed before the refresh completed", file: file, line: line)
+        XCTAssertTrue(app.staticTexts[reply].exists, "The replacement was discarded", file: file, line: line)
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "Message").count, 1,
+                       "Expected one accessible composer after refresh", file: file, line: line)
+    }
+
     func testChatFooterReturnsAfterKeyboardDismissalAndSettings() {
         let app = XCUIApplication()
         app.launchArguments += ["-ContextPortViewportFixture", UUID().uuidString,
@@ -99,7 +116,7 @@ final class NativeControlsTests: XCTestCase {
                                 "-CheckForUpdatesOnStart", "NO",
                                 "-restoreLastChatEnabled", "NO"]
         app.launch()
-        let editor = app.webViews.descendants(matching: .any).matching(identifier: "Message").firstMatch
+        let editor = app.textViews["Message"]
         XCTAssertTrue(editor.waitForExistence(timeout: 30), "Missing chat footer")
         let initialY = editor.frame.midY
         let settings = app.buttons["contextPortSettings"]
@@ -116,8 +133,7 @@ final class NativeControlsTests: XCTestCase {
         XCTAssertTrue(done.waitForExistence(timeout: 15))
         done.tap()
 
-        XCTAssertTrue(app.staticTexts["Saved response visible"].waitForExistence(timeout: 35),
-                      "The new chat stalled at keyboard height after Send")
+        assertRecoveredChat(app, showing: "Saved response visible")
         XCTAssertTrue(app.staticTexts["Original POST count: 1"].exists, "Sent the same message twice")
         XCTAssertTrue(app.staticTexts["Refresh GET count: 2"].exists, "Did not re-read the pending reply")
         XCTAssertTrue(editor.isHittable)
@@ -147,8 +163,7 @@ final class NativeControlsTests: XCTestCase {
         app.buttons["Send"].tap()
         XCTAssertTrue(app.staticTexts["Reply script unavailable"].waitForExistence(timeout: 12),
                       "The HTTPS fixture did not exercise the failed script")
-        XCTAssertTrue(app.staticTexts["Saved module reply"].waitForExistence(timeout: 35),
-                      "The missing reply module never ran in the recovered conversation")
+        assertRecoveredChat(app, showing: "Saved module reply")
         XCTAssertTrue(app.staticTexts["Original POST count: 1"].exists, "Replayed the accepted message")
         XCTAssertTrue(app.staticTexts["Refresh GET count: 1"].exists, "The cache refill was late")
         app.buttons["Open menu"].tap()
@@ -254,8 +269,7 @@ final class NativeControlsTests: XCTestCase {
 
     func testSavedRouteRecoversAndAcceptsRepeatedInput() {
         let app = openStalledRoute()
-        XCTAssertTrue(app.staticTexts["Saved answer rendered"].waitForExistence(timeout: 38),
-                      "A visible composer with no conversation was treated as ready")
+        assertRecoveredChat(app, showing: "Saved answer rendered", timeout: 38)
         app.buttons["Open menu"].tap()
         app.buttons["Close menu"].tap()
         XCTAssertTrue(app.buttons["Open menu"].exists)
@@ -306,7 +320,7 @@ final class NativeControlsTests: XCTestCase {
 
     func testSavedReplyCanRecoverWithoutManualRefresh() {
         let app = refreshStalledChat("Lost stream", manual: false)
-        XCTAssertTrue(app.staticTexts["Restored reply: Lost stream"].waitForExistence(timeout: 60))
+        assertRecoveredChat(app, showing: "Restored reply: Lost stream", timeout: 60)
         XCTAssertTrue(app.staticTexts["Original POST count: 1"].exists)
     }
 
@@ -314,6 +328,11 @@ final class NativeControlsTests: XCTestCase {
         let app = refreshStalledChat("Stale reply")
         let cancel = app.buttons["cancelChatRefresh"]
         XCTAssertTrue(cancel.waitForExistence(timeout: 10))
+        // Both documents have an editor now. Only the original is usable.
+        XCTAssertTrue(app.staticTexts["Waiting for the latest reply…"].waitForExistence(timeout: 18))
+        XCTAssertEqual(app.textFields.matching(identifier: "Message").count, 1)
+        XCTAssertTrue(app.textFields["Message"].isHittable)
+        XCTAssertFalse(app.staticTexts["Restored reply: Stale reply"].exists)
         cancel.tap()
         XCTAssertTrue(app.staticTexts["User sent: Stale reply"].exists)
         let editor = app.textFields["Message"]
@@ -334,11 +353,11 @@ final class NativeControlsTests: XCTestCase {
 
     func testRefreshRecoversBlankPageWithoutRepostingStalledMessage() {
         let app = refreshStalledChat("Recover me")
-        XCTAssertTrue(app.staticTexts["Restored reply: Recover me"].waitForExistence(timeout: 35),
-                      "Hard refresh accepted a white page or failed to recover the stored reply")
+        assertRecoveredChat(app, showing: "Restored reply: Recover me")
         XCTAssertTrue(app.staticTexts["Original POST count: 1"].exists, "Refresh replayed the message")
         XCTAssertTrue(app.staticTexts["Refresh GET count: 2"].exists, "Expected one retry of the blank document")
         let editor = app.textFields["Message"]
+        XCTAssertTrue(editor.isHittable, "Restored composer is not interactive")
         editor.tap()
         editor.typeText("Follow up")
         app.buttons["Send test message"].tap()

@@ -252,26 +252,32 @@ def recovery_page(path, *, saved_route=False):
         state["reads"] += 1
         if state["prompt"] == "Load modules":
             return 200, module_page(path.rsplit("/", 1)[-1], state)
-        if state["prompt"] == "Test":
-            return 200, viewport_page(state)
+        state = state.copy()
+    if state["prompt"] == "Test":
+        # Keep the first saved chat provisional longer than two JavaScript
+        # deadlines. On commit it still contains only the pending message.
         if state["reads"] == 1:
-            # A hidden textarea fooled the old "composer or message" check.
-            return 200, "<!doctype html><body><textarea hidden></textarea></body>"
-        if state["prompt"] == "Fail refresh":
-            return 503, "Fixture unavailable"
-        turn_id = "older-turn" if state["prompt"] == "Stale reply" else "sent-turn"
-        saved = (
-            f'<p data-message-id="{turn_id}" data-message-author-role="user">Earlier message</p>'
-            '<div id="restored" data-message-author-role="assistant">'
-            f'<p>Restored reply: {html.escape(state["prompt"])}</p>'
-            f'<p>Original POST count: {state["posts"]}</p>'
-            f'<p>Refresh GET count: {state["reads"]}</p></div>'
-        )
-        return 200, PAGE.replace('<p id="sent">', saved + '<p id="sent">')
+            time.sleep(6)
+        return 200, viewport_page(state)
+    if state["reads"] == 1:
+        # A hidden textarea fooled the old "composer or message" check.
+        return 200, "<!doctype html><body><textarea hidden></textarea></body>"
+    if state["prompt"] == "Fail refresh":
+        return 503, "Fixture unavailable"
+    turn_id = "older-turn" if state["prompt"] == "Stale reply" else "sent-turn"
+    saved = (
+        f'<p data-message-id="{turn_id}" data-message-author-role="user">Earlier message</p>'
+        '<div id="restored" data-message-author-role="assistant">'
+        f'<p>Restored reply: {html.escape(state["prompt"])}</p>'
+        f'<p>Original POST count: {state["posts"]}</p>'
+        f'<p>Refresh GET count: {state["reads"]}</p></div>'
+    )
+    return 200, PAGE.replace('<p id="sent">', saved + '<p id="sent">')
 
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 15
 
     def send_bytes(self, status, content_type, data):
         self.send_response(status)
@@ -371,7 +377,9 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", 18765), Handler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(args.cert, args.key)
-    server.socket = context.wrap_socket(server.socket, server_side=True)
+    # Perform TLS on the worker's first read. A speculative connection
+    # without a ClientHello must not block the listener for every other tab.
+    server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     print("HTTPS fixture listening on 127.0.0.1:18765", flush=True)
     server.serve_forever()
 

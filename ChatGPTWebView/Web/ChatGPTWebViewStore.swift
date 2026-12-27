@@ -343,6 +343,10 @@ final class ChatGPTWebViewStore: ObservableObject {
 
     var isRefreshCandidate: Bool { isStagingRefresh }
 
+    func isReplacement(for original: ChatGPTWebViewStore) -> Bool {
+        isStagingRefresh && !retired && self !== original && storageProfileID == original.storageProfileID
+    }
+
     // WKWebView URL changes also cover in-page history transitions. Only
     // convert a saved-chat -> fresh home transition, never the document that
     // WebKit just committed or the query cleanup of a temporary session.
@@ -391,7 +395,6 @@ final class ChatGPTWebViewStore: ObservableObject {
     func activateAfterRefresh() {
         isStagingRefresh = false
         observeNewChat()
-        CPAttachChatScrollRecovery(webView)
         scheduleProfileStateCapture()
     }
 
@@ -419,6 +422,7 @@ final class ChatGPTWebViewStore: ObservableObject {
 
     func loadRecoveryPage(_ url: URL) {
         didPrepareInitialLoad = true
+        coordinator.beginMainNavigation()
         let request = URLRequest(url: preparedChatURL(url), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
         guard let view = webView as? ContextPortChatWebView else { webView.load(request); return }
         view.whenPresented { [weak self] in
@@ -839,6 +843,15 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
     static let profileLogoutMessageName = "chatGPTProfileLogout"
 
     private(set) var mainNavigationFailure: String?
+    // A provisional URL is visible before there is a document to inspect.
+    // Same-URL reloads also need a distinct identity for in-flight reads.
+    private(set) var committedMainDocument: UUID?
+
+    func beginMainNavigation() {
+        committedMainDocument = nil
+        mainNavigationFailure = nil
+    }
+
     var navigationDidStartHandler: (() -> Void)?
     var navigationDidFinishHandler: ((WKWebView) -> Void)?
     var logoutDetectedHandler: (() -> Void)?
@@ -922,13 +935,14 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         if webView === mainWebView {
-            mainNavigationFailure = nil
+            beginMainNavigation()
             navigationDidStartHandler?()
         }
         recordNavigationPhase("started", webView: webView)
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        if webView === mainWebView { committedMainDocument = UUID() }
         recordNavigationPhase("committed", webView: webView)
     }
 
@@ -972,6 +986,7 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         let isMainWebView = webView === mainWebView
+        if isMainWebView { committedMainDocument = nil }
         DeveloperLiveInterceptorModel.native(
             "webview",
             "content_process_terminated",

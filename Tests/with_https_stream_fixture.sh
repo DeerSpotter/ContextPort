@@ -65,4 +65,16 @@ if [[ "$ready" != true ]]; then
   echo "error: HTTPS fixture did not start on 127.0.0.1:18765" >&2
   exit 1
 fi
+# A parked connection must not prevent WebKit's replacement page from loading.
+python3 - "$work/ca.pem" <<'PY'
+import http.client, socket, ssl, sys
+address = ("127.0.0.1", 18765)
+with socket.create_connection(address, timeout=3) as pending:
+    client = http.client.HTTPSConnection(*address, context=ssl.create_default_context(cafile=sys.argv[1]), timeout=3)
+    client.request("GET", "/health")
+    result = client.getresponse()
+    if result.status != 200 or result.read() != b"ready":
+        raise RuntimeError("HTTPS fixture failed to serve a second connection during TLS setup")
+    client.close()
+PY
 "$@"

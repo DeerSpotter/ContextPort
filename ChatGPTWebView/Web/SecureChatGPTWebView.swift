@@ -7,10 +7,39 @@ import WebKit
 // the part of that space actually covered by a docked keyboard.
 @MainActor
 private final class ChatViewport: UIView {
-    init(webView: WKWebView) {
-        super.init(frame: .zero)
+    private var current: WKWebView?
+    private var candidate: WKWebView?
+
+    // Keep the verification document in the window for layout and painting,
+    // but only the foreground chat owns input and the accessibility tree.
+    // Promotion removes the old document without detaching the new one.
+    func present(_ store: ChatGPTWebViewStore, checking staged: ChatGPTWebViewStore?) {
+        let active = store.webView
+        let next = staged?.isReplacement(for: store) == true ? staged?.webView : nil
+        if candidate !== next && candidate !== active {
+            candidate?.removeFromSuperview()
+        }
+        if current !== active {
+            current?.removeFromSuperview()
+            if active.superview !== self { mount(active) }
+            active.isUserInteractionEnabled = true
+            active.accessibilityElementsHidden = false
+            accessibilityElements = [active]
+            current = active
+            CPAttachChatScrollRecovery(active)
+        }
+        if let next, next !== candidate {
+            next.isUserInteractionEnabled = false
+            next.accessibilityElementsHidden = true
+            mount(next)
+        }
+        candidate = next
+        store.loadPresentedChatIfNeeded()
+    }
+
+    private func mount(_ webView: WKWebView) {
         webView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(webView)
+        insertSubview(webView, at: 0)
         NSLayoutConstraint.activate([
             webView.leadingAnchor.constraint(equalTo: leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -18,28 +47,25 @@ private final class ChatViewport: UIView {
             webView.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor)
         ])
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("ChatViewport requires a live web view") }
 }
 
 struct SecureChatGPTWebView: UIViewRepresentable {
     @ObservedObject var store: ChatGPTWebViewStore
+    var staged: ChatGPTWebViewStore?
 
     func makeUIView(context: Context) -> UIView {
         guard store.provider.id == .chatGPT else {
             store.loadIfNeeded()
             return store.webView
         }
-        let viewport = ChatViewport(webView: store.webView)
-        if !store.isRefreshCandidate { CPAttachChatScrollRecovery(store.webView) }
-        store.loadPresentedChatIfNeeded()
+        let viewport = ChatViewport(frame: .zero)
+        viewport.present(store, checking: staged)
         return viewport
     }
 
     func updateUIView(_ view: UIView, context: Context) {
-        if store.provider.id == .chatGPT {
-            store.loadPresentedChatIfNeeded()
+        if let viewport = view as? ChatViewport {
+            viewport.present(store, checking: staged)
         } else {
             store.loadIfNeeded()
         }

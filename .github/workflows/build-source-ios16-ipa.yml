@@ -146,9 +146,9 @@ jobs:
     concurrency:
       group: contextport-ios-ipa-${{ github.event.pull_request.head.ref || github.ref }}
       cancel-in-progress: true
-    # When both labels are requested, reserve Apple silicon for the simulator.
-    # Retry on the other pool without duplicating the archive job.
-    runs-on: ${{ github.run_attempt == '1' && 'macos-15-intel' || 'macos-15' }}
+    # Use the same Apple silicon pool as the simulator. A re-run can still
+    # use Intel without starting a second archive job for the same request.
+    runs-on: ${{ github.run_attempt == '1' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 30
 
     steps:

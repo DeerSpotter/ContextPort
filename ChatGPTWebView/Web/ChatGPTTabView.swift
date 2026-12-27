@@ -67,18 +67,11 @@ struct AIChatTabView: View {
         isChatActive && scenePhase == .active && !devicePanel && provider.id == .chatGPT
     }
 
-    // A candidate needs a real window and layout. Stable identity keeps the
-    // same WKWebView mounted when it becomes the only view in the stack.
+    // The native viewport stays mounted across a refresh of this session.
     private var presentedChat: some View {
         let active = webViewStore
-        let layers = stagedChat.map { [$0, active] } ?? [active]
-        return ZStack {
-            ForEach(layers, id: \.webView) { layer in
-                SecureChatGPTWebView(store: layer)
-                    .allowsHitTesting(layer === active)
-                    .accessibilityHidden(layer !== active)
-            }
-        }
+        return SecureChatGPTWebView(store: active, staged: stagedChat)
+        .id(activeSessionID)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: [activeSessionID, recoveryID.uuidString, String(canWatchPage), String(isKeyboardVisible)]) {
             // A keyboard transition is legitimate viewport motion. Start a
@@ -87,7 +80,6 @@ struct AIChatTabView: View {
             await active.watchVisibleChat { target, page in
                 guard refreshTask == nil, active === webViewStore, active.webView.url == target,
                       !isKeyboardVisible, !Task.isCancelled else { return }
-                active.lastAutomaticRepair = target
                 hardRefreshCurrentSession(repairing: page)
             } report: { detail in
                 guard refreshTask == nil, active === webViewStore, !Task.isCancelled else { return }
@@ -881,6 +873,7 @@ struct AIChatTabView: View {
             }
             guard !Task.isCancelled, stagedChat === fresh else { return }
             let verifiedURL = fresh.webView.url
+            let verifiedDocument = fresh.coordinator.committedMainDocument
             let after = try? await original.chatPage(at: target)
             guard !Task.isCancelled, stagedChat === fresh else { return }
             stagedChat = nil
@@ -892,9 +885,13 @@ struct AIChatTabView: View {
                 appModel.statusMessage = "Kept the active chat because it changed."
                 return
             }
-            let changedRoute = verifiedURL != fresh.webView.url
-            if let problem = problem ?? fresh.coordinator.mainNavigationFailure ?? (changedRoute ? "page changed during refresh" : nil) {
+            let changed = verifiedURL != fresh.webView.url || verifiedDocument == nil ||
+                verifiedDocument != fresh.coordinator.committedMainDocument
+            if let problem = problem ?? fresh.coordinator.mainNavigationFailure ?? (changed ? "page changed during refresh" : nil) {
                 fresh.retireForRecovery()
+                // A tab switch or an interrupted verification must leave the
+                // next foreground check eligible to recover this same turn.
+                if stalled != nil { original.lastAutomaticRepair = target }
                 refreshFailure = "Refresh failed (\(problem)). Kept the original page."
                 appModel.statusMessage = refreshFailure
                 DeveloperLiveInterceptorModel.native("webview", "refresh_failed", detail: problem)
