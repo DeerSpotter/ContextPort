@@ -2,11 +2,6 @@
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 
-@interface WKWebView (CPChatLifecycle)
-- (void)cp_installAssetFailureMonitorIfNeeded;
-- (void)cp_assetNavigationCommitted:(NSNotification *)note;
-@end
-
 static const void *CPConversationScrollGuardInstalledKey = &CPConversationScrollGuardInstalledKey;
 
 @interface WKWebView (ContextPortConversationScrollGuard)
@@ -17,9 +12,6 @@ static const void *CPConversationScrollGuardInstalledKey = &CPConversationScroll
 
 void CPInstallConversationScrollGuard(WKWebView *webView) {
     if ([objc_getAssociatedObject(webView, CPConversationScrollGuardInstalledKey) boolValue]) return;
-    [webView cp_installAssetFailureMonitorIfNeeded];
-    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-    [center addObserver:webView selector:@selector(cp_assetNavigationCommitted:) name:@"CPChatNavigationCommitted" object:webView];
     [webView cp_installConversationScrollGuardIfNeeded];
 }
 

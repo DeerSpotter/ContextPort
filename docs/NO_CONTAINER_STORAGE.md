@@ -47,6 +47,22 @@ the chat tab, ContextPort compares the visible page and the thread footer
 to the available native height. A centered home composer, pinch zoom and
 unsent drafts do not count as a keyboard gap.
 
+The app links the system WebKit, JavaScriptCore and SafariServices frameworks.
+JavaScriptCore checks the syntax of the bundled ChatGPTModules.js resource
+once. WebKit runs it in the isolated client world at document start.
+On engines without modulepreload support, it warms the HTTP cache from
+the page's own same-origin module hints under /cdn/assets/. Requests are
+deduplicated with at most four in flight. WebKit handles imports and
+execution. The loader never evaluates downloaded text or replaces page APIs.
+
+Script error events remain observable after Send and across in-page
+navigation. A failed module gets one cache refill per URL per document.
+A successful download alone cannot mark a broken document healthy. Two
+matching checks of a failed import can stage a fresh document if the
+turn and draft guards allow it. A failed speculative preload by itself
+does not trigger replacement. Dev shows module counts and failures without
+query strings. Packaging verifies the loader contents and framework links.
+
 The foreground tab checks the page independently of the command watcher.
 It checks animation frames during reply generation as well as after load.
 Two matching checks at least two seconds apart can trigger one recovery
@@ -68,7 +84,10 @@ GET after four seconds. Recovery never resubmits a message. Refresh shows
 progress and can be cancelled. A failure keeps the current page and offers
 a native retry.
 
-The simulator suite uses loopback HTTPS and a simulated storage mode. Its
+The simulator suite uses loopback HTTPS and a simulated storage mode. The
+module test selects the legacy preload path even on newer WebKit, returns
+HTTP 503 for a reply script after Send, and requires the recovered module
+to render the saved answer after exactly one message submission. Its
 keyboard test uses the software keyboard and a test page that intentionally
 leaves the footer at keyboard height after Send. It checks that opening and
 closing Settings, recovering the saved response, operating the web menu

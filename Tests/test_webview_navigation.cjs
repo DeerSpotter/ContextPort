@@ -112,16 +112,32 @@ test('protect drafts, dialogs, and a reply that changes during paint', async()=>
 });
 
 test('all scroll and profile scripts use the isolated world, including delayed retries',()=>{
-  for (const name of ['ChatGPTConversationScrollGuard.m','ChatGPTScrollRecovery.m','ChatGPTAssetFailureRecovery.m']) {
+  for (const name of ['ChatGPTConversationScrollGuard.m','ChatGPTScrollRecovery.m']) {
     const code=source(name);
     for (const match of code.matchAll(/(?:evaluateJavaScript:|initWithSource:)[^;]*?(?:completionHandler:|\];)/gs))
       assert.match(match[0],/inContentWorld:WKContentWorld.defaultClientWorld/, name);
   }
+  assert.match(source('ChatGPTWebViewStore.swift'),
+    /source: loader \+ invocation, injectionTime: \.atDocumentStart,\s+forMainFrameOnly: true, in: \.defaultClient/);
+  assert.match(source('ChatGPTAssetFailureRecovery.m'), /JSCheckScriptSyntax\(/);
   for (const file of ['ChatGPTWebViewChatPerformance.swift','ChatGPTWebViewLatestExchange.swift']) {
     const code=source(file);
     assert.match(code,/controller.add\(bridge, contentWorld: .defaultClient/);
     assert.match(code,/guard box.isScriptInstalled \|\|/);
   }
+});
+
+test('the page probe keeps the accepted turn and the module error together without exporting text',async()=>{
+  const {turns,doc,location,el}=fixture();
+  turns.push(el('user','accepted','Private prompt'));
+  doc.busy=true;
+  const issue={required:true,retrying:false,refilled:true,count:1,reason:'script load failed'};
+  const read = new AsyncFunction('window','document','location','chatID','verifyPaint','getComputedStyle',
+    'requestAnimationFrame',script('ChatGPTWebViewHardRefresh.swift','let chatPageProbe'));
+  const value=await read({__cpScriptHealth:{issue}},doc,location,'a',false,
+    ()=>({visibility:'visible',opacity:1}),fn=>fn());
+  assert.deepEqual(JSON.parse(value),
+    {state:'awaiting reply',userID:'accepted',answered:false,editing:false,modules:issue});
 });
 
 test('an event loop that still runs timers but never paints cannot pass refresh',async () => {

@@ -98,11 +98,6 @@ struct AIChatTabView: View {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("CPChatRefreshRequested"))) { note in
-            if let sender = note.object as? WKWebView, sender === active.webView, canWatchPage {
-                hardRefreshCurrentSession()
-            }
-        }
         .overlay(alignment: .top) {
             if stagedChat != nil {
                 HStack {

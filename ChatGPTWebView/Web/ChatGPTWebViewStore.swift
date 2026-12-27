@@ -52,6 +52,11 @@ private enum ContextPortSimulatorHTTPSFixture {
            let run = UUID(uuidString: arguments[index + 1]) {
             path = "/route/" + run.uuidString
         }
+        else if let index = arguments.firstIndex(of: "-ContextPortModuleFixture"),
+           arguments.indices.contains(index + 1),
+           let run = UUID(uuidString: arguments[index + 1]) {
+            path = "/modules/" + run.uuidString
+        }
         else if let index = arguments.firstIndex(of: "-ContextPortViewportFixture"),
            arguments.indices.contains(index + 1),
            let run = UUID(uuidString: arguments[index + 1]) {
@@ -77,7 +82,7 @@ private enum ContextPortSimulatorHTTPSFixture {
     }
 
     static func isSavedRoute(_ url: URL) -> Bool {
-        guard let initialURL, ["/route/", "/recovery/", "/viewport/"].contains(where: { initialURL.path.hasPrefix($0) }) else {
+        guard let initialURL, ["/route/", "/recovery/", "/viewport/", "/modules/"].contains(where: { initialURL.path.hasPrefix($0) }) else {
             return false
         }
         return url == URL(string: "https://127.0.0.1:18765/c/" + initialURL.lastPathComponent)
@@ -112,6 +117,7 @@ final class ChatGPTWebViewStore: ObservableObject {
     private let onDetectedDisplayName: (String, String) -> Void
     private var didPrepareInitialLoad = false
     private var isStagingRefresh = false
+    private(set) var dependencyLoadError: String?
     private var homeObservation: NSKeyValueObservation?
     var mobileFallbackEnabled = false
     var lastAutomaticRepair: URL?
@@ -220,9 +226,22 @@ final class ChatGPTWebViewStore: ObservableObject {
         #endif
 
         if provider.id == .chatGPT {
-            configuration.userContentController.addUserScript(WKUserScript(
-                source: DeveloperLiveInterceptorScript.scriptHealth, injectionTime: .atDocumentStart,
-                forMainFrameOnly: true, in: .defaultClient))
+            if let loader = CPChatDependencyScript() {
+                var invocation = "('https://chatgpt.com', false);"
+                #if DEBUG && targetEnvironment(simulator)
+                // Exercise the iOS 16 preload path in the loopback test even on a newer simulator.
+                if fixtureURL?.path.hasPrefix("/modules/") == true {
+                    invocation = "('https://127.0.0.1:18765', true);"
+                }
+                #endif
+                configuration.userContentController.addUserScript(WKUserScript(
+                    source: loader + invocation, injectionTime: .atDocumentStart,
+                    forMainFrameOnly: true, in: .defaultClient))
+            } else {
+                dependencyLoadError = "ContextPort could not load ChatGPTModules.js. Check the installed build."
+                DeveloperLiveInterceptorModel.native("webview", "module_loader_unavailable",
+                    detail: "Bundled ChatGPTModules.js missing or incompatible.")
+            }
             WatcherScrollPause.shared.install(on: configuration.userContentController)
         }
         if isPersistentProfile {
@@ -911,9 +930,6 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         recordNavigationPhase("committed", webView: webView)
-        if webView === mainWebView, provider.id == .chatGPT, !isAuthPopup(webView) {
-            NotificationCenter.default.post(name: Notification.Name("CPChatNavigationCommitted"), object: webView)
-        }
     }
 
     private func recordNavigationPhase(_ phase: String, webView: WKWebView) {

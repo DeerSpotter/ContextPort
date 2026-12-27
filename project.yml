@@ -29,12 +29,19 @@ targets:
     deploymentTarget: "16.0"
     sources:
       - path: ChatGPTWebView
+        excludes:
+          - Resources/ChatGPTModules.js
+      - path: ChatGPTWebView/Resources/ChatGPTModules.js
+        buildPhase: resources
       - path: AppMemory
       - path: ios-mcp/runtime_tools.py
         buildPhase: resources
       - path: ios-mcp/file_service.py
         buildPhase: resources
     dependencies:
+      - sdk: WebKit.framework
+      - sdk: JavaScriptCore.framework
+      - sdk: SafariServices.framework
       - package: SwiftTerm
       - package: ZIPFoundation
       - framework: Python.xcframework

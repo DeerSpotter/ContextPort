@@ -183,6 +183,53 @@ def viewport_page(state):
                             '<main data-turn-key="saved-row">' + prompt + '</main>')
 
 
+# The first reply module fails after the server has accepted a real POST.
+# The visible chat keeps its working composer and Stop control. A separate
+# script GET must succeed before the saved document can render the answer.
+MODULE_PAGE = r"""<!doctype html><html><head>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="modulepreload" href="/cdn/assets/RUN/menu.mjs">
+<style>body{font:18px sans-serif}button,input{font:inherit;padding:12px;margin:6px}</style>
+</head><body>
+<button id="menu">Open menu</button><main id="messages"></main>
+<p id="status">Ready</p><input id="prompt-textarea" aria-label="Message">
+<button id="send">Send</button>
+<script>
+const menu=document.getElementById('menu');
+menu.onclick=()=>{menu.textContent=menu.textContent==='Open menu'?'Close menu':'Open menu'};
+const editor=document.querySelector('input'), button=document.getElementById('send');
+button.onclick=async()=>{
+  const prompt=editor.value;
+  editor.value='';editor.blur();button.disabled=true;
+  const response=await fetch('/recovery/RUN',{method:'POST',body:JSON.stringify({prompt})});
+  const reader=response.body.getReader();
+  if((await reader.read()).done) throw new Error('No acknowledgement');
+  history.pushState({},'', '/c/RUN');
+  const question=document.createElement('p');
+  question.dataset.acceptedPromptId='module-turn';question.textContent=prompt;
+  document.querySelector('main').append(question);
+  button.setAttribute('aria-label','Stop response');
+  const script=document.createElement('script');
+  script.type='module';script.src='/cdn/assets/RUN/reply.js';
+  script.onerror=()=>{document.getElementById('status').textContent='Reply script unavailable'};
+  document.head.append(script);
+};
+</script></body></html>"""
+
+
+def module_page(key, state):
+    ready = state.get('requests', 0) >= 2 and key in preloaded
+    question = '<p data-accepted-prompt-id="module-turn">Load modules</p>'
+    counts = f'<p>Original POST count: {state["posts"]}</p><p>Refresh GET count: {state["reads"]}</p>'
+    reply = ('<p id="reply" data-turn-response="answer"></p>'
+             f'<script type="module" src="/cdn/assets/{key}/reply.js"></script>') if ready else ''
+    return MODULE_PAGE.replace('RUN', key).replace('<main id="messages"></main>',
+        '<main id="messages">' + question + reply + counts + '</main>')
+
+
+preloaded = set()
+
+
 def saved_page():
     restored = ('<section data-turn-key="a-turn"><p data-user-message-bubble>Earlier question</p>'
                 '<p data-turn-response="answer">Saved answer rendered</p></section>'
@@ -203,6 +250,8 @@ def recovery_page(path, *, saved_route=False):
         if not state:
             return 200, saved_page() if saved_route else PAGE
         state["reads"] += 1
+        if state["prompt"] == "Load modules":
+            return 200, module_page(path.rsplit("/", 1)[-1], state)
         if state["prompt"] == "Test":
             return 200, viewport_page(state)
         if state["reads"] == 1:
@@ -234,7 +283,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == "/links":
+        module = re.fullmatch(r"/cdn/assets/([A-F0-9-]{36})/(menu[.]mjs|reply[.]js)", path)
+        if module:
+            key, name = module.groups()
+            with recovery_lock:
+                if name == "menu.mjs":
+                    preloaded.add(key)
+                    status, data = 200, b"export const name = 'menu';"
+                else:
+                    state = sessions["/recovery/" + key]
+                    state["requests"] = state.get("requests", 0) + 1
+                    if state["requests"] == 1:
+                        status, data = 503, b"Unavailable"
+                    else:
+                        status, data = 200, b"document.getElementById('reply').textContent='Saved module reply';"
+            self.send_bytes(status, "text/javascript", data)
+        elif re.fullmatch(r"/modules/[A-F0-9-]{36}", path):
+            page = MODULE_PAGE.replace("RUN", path.rsplit("/", 1)[-1])
+            self.send_bytes(200, "text/html; charset=utf-8", page.encode())
+        elif path == "/links":
             self.send_bytes(200, "text/html; charset=utf-8", LINKS.encode())
         elif re.fullmatch(r"/viewport/[A-F0-9-]{36}", path):
             self.send_bytes(200, "text/html; charset=utf-8", VIEWPORT.encode())

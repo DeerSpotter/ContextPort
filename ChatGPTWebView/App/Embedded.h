@@ -19,6 +19,7 @@ NSString * _Nonnull CPReaderStage(void);
 // Explicit lifecycle hooks for app-owned chat WebViews, no swizzling.
 void CPInstallChatScrollRecovery(WKWebView * _Nonnull webView);
 void CPAttachChatScrollRecovery(WKWebView * _Nonnull webView);
+NSString * _Nullable CPChatDependencyScript(void);
 void CPInstallConversationScrollGuard(WKWebView * _Nonnull webView);
 
 // Read-only process metadata using the app's existing identity.

@@ -3,27 +3,6 @@ import Foundation
 enum DeveloperLiveInterceptorScript {
     // Runs only in WKContentWorld.defaultClient. Resource Timing exposes metadata,
     // not message bodies, socket frames or the HTTP method on iOS 16.
-    // Capture early script events before the first Live poll. No response bodies or query strings.
-    static let scriptHealth = """
-    (() => {
-        if (location.origin !== 'https://chatgpt.com' || window.__cpScriptHealth) return;
-        const h = window.__cpScriptHealth = {loaded:0, failed:0, failures:[]};
-        function observe(event) {
-            const el = event.target;
-            if (el?.tagName !== 'SCRIPT' || !el.src) return;
-            let url;
-            try { url = new URL(el.src); } catch { return; }
-            if (url.origin !== location.origin || !url.pathname.startsWith('/cdn/assets/')) return;
-            if (event.type === 'load') { h.loaded++; return; }
-            h.failed++;
-            if (h.failures.length >= 32) h.failures.shift();
-            h.failures.push({url:url.pathname.slice(0,512),timestamp:Date.now()});
-        }
-        addEventListener('load',observe,true);
-        addEventListener('error',observe,true);
-    })();
-    """
-
     static let disable = """
     const key = '__cpPassiveResources';
     window[key]?.observer?.disconnect();
@@ -109,9 +88,12 @@ enum DeveloperLiveInterceptorScript {
         }
     }
     const health = window.__cpScriptHealth;
-    if (health && state.lastCounts !== health.loaded + ':' + health.failed) {
-        state.lastCounts = health.loaded + ':' + health.failed;
-        state.record({kind:'script',phase:'summary',detail:'element loads=' + health.loaded + ', errors=' + health.failed});
+    const counts = health && [health.loaded, health.failed, health.warmed, health.repaired].join(':');
+    if (health && state.lastCounts !== counts) {
+        state.lastCounts = counts;
+        state.record({kind:'script',phase:'summary',detail:'preload=' + (health.fallback ? 'fallback' : 'native') +
+            ', warmed=' + health.warmed + ', element loads=' + health.loaded + ', errors=' + health.failed +
+            ', refilled=' + health.repaired});
         for (const failure of health.failures.splice(0)) state.record({kind:'script',phase:'error',...failure});
     }
     const result = JSON.stringify({events:state.events.splice(0),dropped:state.dropped});

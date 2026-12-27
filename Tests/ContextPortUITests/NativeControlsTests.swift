@@ -133,6 +133,29 @@ final class NativeControlsTests: XCTestCase {
         XCTAssertTrue(settings.isHittable)
     }
 
+    func testFailedReplyModuleRecoversInTheSameConversation() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-ContextPortModuleFixture", UUID().uuidString,
+                                "-ContextPortForceContainerFree", "YES",
+                                "-MultiAIActiveProviderID", "chatgpt", "-device.autoStart", "NO",
+                                "-CheckForUpdatesOnStart", "NO", "-restoreLastChatEnabled", "NO"]
+        app.launch()
+        let editor = app.textFields["Message"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 25))
+        editor.tap()
+        editor.typeText("Load modules")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.staticTexts["Reply script unavailable"].waitForExistence(timeout: 12),
+                      "The HTTPS fixture did not exercise the failed script")
+        XCTAssertTrue(app.staticTexts["Saved module reply"].waitForExistence(timeout: 35),
+                      "The missing reply module never ran in the recovered conversation")
+        XCTAssertTrue(app.staticTexts["Original POST count: 1"].exists, "Replayed the accepted message")
+        XCTAssertTrue(app.staticTexts["Refresh GET count: 1"].exists, "The cache refill was late")
+        app.buttons["Open menu"].tap()
+        XCTAssertTrue(app.buttons["Close menu"].waitForExistence(timeout: 5))
+        XCTAssertTrue(editor.isHittable && app.buttons["contextPortSettings"].isHittable)
+    }
+
     func testContainerlessChatReceivesRealHTTPSStream() {
         let app = XCUIApplication()
         app.launchArguments += ["-ContextPortHTTPSStreamFixture",

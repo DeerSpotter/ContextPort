@@ -32,13 +32,37 @@ extension ChatGPTWebViewStore {
     // A page can answer JavaScript and have a composer without ever
     // rendering the selected chat. Inspect only structural state and IDs.
     struct ChatPage: Decodable, Equatable {
+        struct ModuleIssue: Decodable, Equatable {
+            let required: Bool
+            let retrying: Bool
+            let refilled: Bool
+            let count: Int
+            let reason: String
+
+            var message: String {
+                let files = count == 1 ? "file" : "files"
+                if retrying { return "Retrying \(count) JavaScript \(files)…" }
+                if refilled { return "JavaScript downloaded again. Checking the chat…" }
+                let action = required ? "load" : "preload"
+                return "Couldn’t \(action) \(count) JavaScript \(files) (\(reason))."
+            }
+        }
         let state: String
         let userID: String
         let answered: Bool
         let editing: Bool
+        var modules: ModuleIssue? = nil
+
+        // An unused preload hint may fail while the real import still works.
+        // Never replace a streaming answer, a draft or an unsaved turn for it.
+        var brokenImport: Bool {
+            guard let modules, modules.required, !modules.retrying else { return false }
+            return state == "ready" || state == "no usable composer" || requiresReply
+        }
 
         var mayRepair: Bool {
-            !editing && (state == "blank page" || state == "conversation still empty" || stalledDisplay ||
+            !editing && modules?.retrying != true &&
+                (brokenImport || state == "blank page" || state == "conversation still empty" || stalledDisplay ||
                 (requiresReply && !userID.isEmpty))
         }
 
@@ -48,7 +72,7 @@ extension ChatGPTWebViewStore {
         var requiresReply: Bool { state == "awaiting reply" }
         var protectsTurn: Bool {
             requiresReply || state == "streaming" || state == "unsaved turn" ||
-                (stalledDisplay && !userID.isEmpty)
+                ((stalledDisplay || brokenImport) && !userID.isEmpty)
         }
     }
 
@@ -104,6 +128,7 @@ extension ChatGPTWebViewStore {
     // transitions too, which do not invoke didCommit or didFinish.
     func watchVisibleChat(onStall: (URL, ChatPage) -> Void, report: (String) -> Void) async {
         guard provider.id == .chatGPT else { return }
+        if let dependencyLoadError { report(dependencyLoadError); return }
         var previous: (URL, ChatPage, TimeInterval)?
         var reported: String?
         var incompleteSince: TimeInterval?
@@ -143,7 +168,13 @@ extension ChatGPTWebViewStore {
             do {
                 let page = try await chatPage(at: target)
                 guard webView.url == target, !Task.isCancelled else { previous = nil; continue }
-                if page.state == "loading" || page.state == "background" || page.state == "no usable composer" ||
+                if let issue = page.modules {
+                    incompleteSince = nil
+                    if reported != issue.message {
+                        report(issue.message)
+                        reported = issue.message
+                    }
+                } else if page.state == "loading" || page.state == "background" || page.state == "no usable composer" ||
                    page.state == "waiting for content" {
                     if incompleteSince == nil { incompleteSince = now }
                     if now - (incompleteSince ?? now) >= 20, reported == nil, !page.editing {
@@ -160,18 +191,18 @@ extension ChatGPTWebViewStore {
                 }
                 guard page.mayRepair, (!page.protectsTurn || isSavedConversation(target)),
                       target != lastAutomaticRepair else {
-                    if page.state == "ready" { lastAutomaticRepair = nil }
+                    if page.state == "ready" && page.modules == nil { lastAutomaticRepair = nil }
                     previous = nil
                     continue
                 }
                 guard let (url, prior, since) = previous, url == target, prior == page else {
                     previous = (target, page, now)
-                    delay = page.requiresReply ? 10 : (page.stalledDisplay ? 2 : 4)
+                    delay = page.brokenImport || page.stalledDisplay ? 2 : (page.requiresReply ? 10 : 4)
                     continue
                 }
                 // Slow replies get a read-only check for a finished copy,
                 // never a restart or resubmission of the user's message.
-                let minimum: TimeInterval = page.requiresReply ? 20 : (page.stalledDisplay ? 2 : 4)
+                let minimum: TimeInterval = page.brokenImport || page.stalledDisplay ? 2 : (page.requiresReply ? 20 : 4)
                 guard now - since >= minimum else { delay = page.requiresReply ? 10 : 2; continue }
                 previous = nil
                 guard !stoppedByUser, !coordinator.hasPendingUploadURLs() else { continue }
@@ -192,11 +223,13 @@ extension ChatGPTWebViewStore {
     // Verify the replacement with the old page still mounted. One extra
     // GET is allowed for a blank document and one for a prompt-only copy.
     func verifyChatRefresh(target: URL, pendingUserID: String, progress: (String) -> Void) async -> String? {
+        if let dependencyLoadError { return dependencyLoadError }
         let deadline = ProcessInfo.processInfo.systemUptime + 25
         var blankSince: TimeInterval?
         var pendingSince: TimeInterval?
         var retriedBlank = false
         var retriedPending = false
+        var retriedModule = false
         var consecutiveErrors = 0
         var lastState = "no document"
         while ProcessInfo.processInfo.systemUptime < deadline {
@@ -213,6 +246,21 @@ extension ChatGPTWebViewStore {
                 guard page == webView.url else { blankSince = nil; pendingSince = nil; continue }
                 if let failure = coordinator.mainNavigationFailure { return failure }
                 lastState = snapshot.state
+                if let issue = snapshot.modules, issue.required {
+                    lastState = issue.message
+                    progress(issue.message)
+                    if issue.retrying { continue }
+                    guard issue.refilled else { return issue.message }
+                    // Fetch cannot reset the failed module map of the current
+                    // document. Give the verified copy one fresh document.
+                    if webView.isLoading { continue }
+                    guard !retriedModule, page.path == target.path else {
+                        return "The JavaScript import failed again after download."
+                    }
+                    retriedModule = true
+                    loadRecoveryPage(target)
+                    continue
+                }
                 if lastState == "ready" {
                     if pendingUserID.isEmpty || (snapshot.userID == pendingUserID && snapshot.answered) { return nil }
                     lastState = "latest reply has not finished"
@@ -280,7 +328,10 @@ extension ChatGPTWebViewStore {
     static let chatPageProbe = #"""
     const check = () => {
       let userID = '', answered = false, editing = false;
-      const result = state => ({state, userID, answered, editing});
+      const result = state => {
+        const modules = typeof window !== 'undefined' && window.__cpScriptHealth?.issue;
+        return modules ? {state, userID, answered, editing, modules} : {state, userID, answered, editing};
+      };
       if (!document.body || document.readyState === 'loading') return result('loading');
       if (document.visibilityState !== 'visible') return result('background');
       if (chatID) {
