@@ -59,8 +59,8 @@ jobs:
     concurrency:
       group: contextport-ios-ipa-${{ github.event.pull_request.head.ref || github.ref }}
       cancel-in-progress: true
-    # Request an archive immediately. Only an explicit re-run uses the Intel pool.
-    runs-on: ${{ github.run_attempt == '1' && 'macos-26' || 'macos-15-intel' }}
+    # Request Intel first. An explicit re-run uses the Apple silicon pool.
+    runs-on: ${{ github.run_attempt == '1' && 'macos-15-intel' || 'macos-26' }}
     timeout-minutes: 30
 
     steps:
