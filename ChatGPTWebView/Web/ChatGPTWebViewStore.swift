@@ -33,10 +33,59 @@ final class ContextPortChatWebView: WKWebView {
         start()
     }
 
+    private var checkingInteraction = false
+    private static let interactionProbe = #"""
+    if (document.visibilityState !== 'visible') return 'background';
+    return await new Promise(resolve => {
+      let frame;
+      const timer = setTimeout(() => {
+        cancelAnimationFrame(frame);
+        resolve('frame_timeout');
+      }, 1200);
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => {
+          clearTimeout(timer);
+          resolve('frames_received');
+        });
+      });
+    });
+    """#
+
+    // One read per interaction window during Dev capture. Never inspect fields,
+    // page text, request URLs or bodies, and never replay a tap.
+    private func checkInteraction() {
+        guard !checkingInteraction, DeveloperLiveInterceptorModel.capturingWebHealth,
+              let owner = navigationDelegate as? SecureChatGPTWebViewCoordinator,
+              let document = owner.committedMainDocument else { return }
+        checkingInteraction = true
+        Task { @MainActor [weak self, weak owner] in
+            defer { self?.checkingInteraction = false }
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard let self, let owner, owner.committedMainDocument == document,
+                  DeveloperLiveInterceptorModel.capturingWebHealth,
+                  self.window?.windowScene?.activationState == .foregroundActive else { return }
+            let result: String
+            do {
+                let value = try await ChatHealth.boundedRead(self, script: Self.interactionProbe,
+                                                            arguments: [:], seconds: 3)
+                result = value as? String ?? "unexpected_result"
+            } catch is ChatHealth.ReadTimeout {
+                result = "javascript_timeout"
+            } catch {
+                result = "read_failed_\((error as NSError).code)"
+            }
+            guard owner.committedMainDocument == document else { return }
+            owner.recordInteraction(result)
+        }
+    }
+
     private(set) var touchHitTests = 0
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let target = super.hitTest(point, with: event)
-        if event?.type == .touches, target != nil { touchHitTests &+= 1 }
+        if event?.type == .touches, target != nil {
+            touchHitTests &+= 1
+            checkInteraction()
+        }
         return target
     }
 }
@@ -211,9 +260,7 @@ final class ChatGPTWebViewStore: ObservableObject {
             configuration.processPool = WKProcessPool()
         }
         configuration.allowsInlineMediaPlayback = true
-        if provider.id == .chatGPT {
-            configuration.defaultWebpagePreferences.preferredContentMode = .mobile
-        }
+        configuration.defaultWebpagePreferences.preferredContentMode = .mobile
         if provider.id == .chatGPT || provider.id == .claude || provider.id == .grok || provider.id == .deepSeek {
             // ChatGPT can dispatch links through window.open after an asynchronous UI action.
             // Script-driven external destinations still require native confirmation.
@@ -281,11 +328,7 @@ final class ChatGPTWebViewStore: ObservableObject {
         webView.uiDelegate = coordinator
         webView.allowsBackForwardNavigationGestures = true
         webView.scrollView.keyboardDismissMode = .interactive
-        // Use the actual WebKit/iOS version for ChatGPT. Other providers'
-        // existing sign-in flows retain their configured browser identity.
-        if provider.id != .chatGPT {
-            webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1"
-        }
+        // Let WebKit report the installed engine on every provider.
         self.webView = webView
         #if DEBUG && targetEnvironment(simulator)
         if fixtureURL?.path == "/profile" {
@@ -946,6 +989,11 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         if webView === mainWebView { committedMainDocument = UUID() }
         recordNavigationPhase("committed", webView: webView)
+    }
+
+    func recordInteraction(_ result: String) {
+        DeveloperLiveInterceptorModel.native("webview", "after_touch",
+            detail: "provider=\(provider.id.rawValue); result=\(result)")
     }
 
     private func recordNavigationPhase(_ phase: String, webView: WKWebView) {

@@ -72,7 +72,7 @@ struct SecureChatGPTWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UIView {
         guard store.provider.id == .chatGPT else {
-            store.loadIfNeeded()
+            store.loadPresentedChatIfNeeded()
             return store.webView
         }
         let viewport = ChatViewport(frame: .zero)
@@ -84,7 +84,7 @@ struct SecureChatGPTWebView: UIViewRepresentable {
         if let viewport = view as? ChatViewport {
             viewport.present(store, checking: staged)
         } else {
-            store.loadIfNeeded()
+            store.loadPresentedChatIfNeeded()
         }
     }
 }

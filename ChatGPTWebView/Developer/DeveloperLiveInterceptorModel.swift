@@ -73,6 +73,7 @@ final class DeveloperLiveInterceptorModel: ObservableObject {
     private static let pollIntervalNanoseconds: UInt64 = 750_000_000
 
     // Weak capture sink: no native events are retained outside an explicit live capture.
+    static var capturingWebHealth: Bool { activeCapture?.isCapturing == true }
     private static weak var activeCapture: DeveloperLiveInterceptorModel?
     private var lastNativeState: [String: String] = [:]
 

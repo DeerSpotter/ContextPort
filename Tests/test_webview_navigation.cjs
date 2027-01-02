@@ -250,3 +250,17 @@ test('saved chat recovery distinguishes an empty shell from a turn still paintin
   turns.push(el('assistant','a','Received'));
   assert.equal((await read()).state,'ready');
 });
+
+test('interaction probe separates responsive frames, paused painting and background pages', async () => {
+  const run = new AsyncFunction('document','requestAnimationFrame','cancelAnimationFrame','setTimeout','clearTimeout',
+    script('ChatGPTWebViewStore.swift','let interactionProbe'));
+  const doc={visibilityState:'visible'};
+  let deadline, cancelled;
+  const timer=fn=>{ deadline=fn; return 1; };
+  assert.equal(await run(doc,fn=>fn(),null,timer,()=>{}),'frames_received');
+  const paused=run(doc,()=>42,id=>{cancelled=id;},timer,()=>{});
+  deadline();
+  assert.equal(await paused,'frame_timeout');
+  assert.equal(cancelled,42);
+  assert.equal(await run({visibilityState:'hidden'}),'background');
+});
