@@ -73,6 +73,11 @@ struct RootView: View {
     @State private var isShowingWorkspace = false
     @State private var isShowingCustomAPISettings = false
 
+    private var isChatFrontmost: Bool {
+        selectedTab == .assistant && !isShowingSettings && !isShowingWorkspace &&
+            !isShowingProfiles && !isShowingCustomAPISettings && deviceRequest == nil && antoineDocument == nil
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             AgentWorkerHost().allowsHitTesting(false).accessibilityHidden(true)
@@ -89,7 +94,7 @@ struct RootView: View {
                         )
                     } else {
                         AIChatTabView(actionBridge: chatActions,
-                                      isChatActive: selectedTab == .assistant && !isShowingSettings && !isShowingWorkspace && deviceRequest == nil && antoineDocument == nil,
+                                      isChatActive: isChatFrontmost,
                                       onOpenWorkspace: {
                                           isShowingProfiles = false
                                           isShowingWorkspace = true

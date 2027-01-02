@@ -50,94 +50,7 @@ env:
   XCODEGEN_SHA256: "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b"
 
 jobs:
-  portable-preflight:
-    name: Portable preflight (Linux)
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.label.name == 'build-ios' &&
-       github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Test local service and composer before starting macOS
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash Tests/preflight.sh portable 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
-
-      - name: Update PR build diagnostics
-        if: always() && github.event_name == 'pull_request' && !cancelled()
-        uses: actions/github-script@v7
-        env:
-          BUILD_STATUS: ${{ job.status }}
-        with:
-          script: |
-            const fs = require('node:fs');
-            const path = require('node:path');
-            const marker = '<!-- contextport-ios-build -->';
-            const issue = { ...context.repo, issue_number: context.issue.number };
-            const comments = await github.paginate(github.rest.issues.listComments, issue);
-            const existing = comments.find(comment =>
-              comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker));
-            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            const logFile = path.join(process.env.RUNNER_TEMP, 'contextport-build.log');
-            let body = `${marker}\n**Portable preflight passed. macOS runner requested.** [Follow this run](${run}).`;
-            if (process.env.BUILD_STATUS === 'failure') {
-              const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
-              const lines = log.split(/\r?\n/);
-              // Prioritize actual diagnostics, not giant compiler invocations or archive summaries.
-              // Preserve the first actionable error and nearby source/caret/note lines.
-              const clean = line => line.replace(/\x1b\[[0-9;]*m/g, '').trimEnd();
-              const primary = /(?:^|\s)(?:fatal error|error):\s|^Traceback \(most recent call last\):|^(?:\w+\.)*\w*(?:Error|Exception):|^ld:|^Undefined symbols|^clang: error:|Timed out waiting for AX|^✖ |^AssertionError|no app bundle was found/i;
-              const secondary = /(?:^|\s)(?:fatal:|failed:|permission denied|command not found|no such file or directory)|\*\* ARCHIVE FAILED \*\*/i;
-              const selected = new Set();
-              const diagnostics = [];
-              const add = (line) => {
-                const value = clean(line);
-                if (!value.trim() || selected.has(value)) return;
-                selected.add(value);
-                diagnostics.push(value.length > 1000 ? value.slice(0, 1000) + ' … [line truncated]' : value);
-              };
-              for (let i = 0; i < lines.length; i++) {
-                const line = clean(lines[i]);
-                if (line.length > 2500 || !primary.test(line)) continue;
-                add(line);
-                for (let j = i + 1; j <= Math.min(i + 4, lines.length - 1); j++) {
-                  const next = clean(lines[j]);
-                  if (next.length <= 500 && /(?:note:|^\s*\d+\s*\||^\s*\||^\s*[\^~]|^\s*File ")/.test(next)) add(next);
-                }
-              }
-              for (const line of lines) {
-                if (line.length <= 1500 && secondary.test(clean(line))) add(line);
-              }
-              if (!diagnostics.length) {
-                for (const line of lines.filter(line => line.trim() && line.length <= 1000).slice(-20)) add(line);
-              }
-              const details = diagnostics.join('\n').slice(0, 9000);
-              body = `${marker}\n**iOS portable preflight failed. macOS build not started.** [Open the run](${run}).\n\n` +
-                (details.trim() ? details.split('\n').map(line => '    ' + line).join('\n') :
-                  'The portable preflight did not produce a diagnostic log. Check the failed step in the run.');
-            }
-            const head = context.payload.pull_request.head.sha;
-            const current = await github.rest.pulls.get({ ...context.repo, pull_number: context.issue.number });
-            if (current.data.head.sha !== head) return;
-            const revision = marker + '\n<!-- head:' + head + ' -->';
-            const boundary = '\n\n<!-- simulator -->\n';
-            const previous = existing?.body?.startsWith(revision) ? existing.body.slice(revision.length).split(boundary) : [];
-            body = revision + body.slice(marker.length) + (previous[1] ? boundary + previous[1] : '');
-            if (existing) {
-              await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
-            } else {
-              await github.rest.issues.createComment({ ...issue, body });
-            }
-
   build-ipa:
-    needs: portable-preflight
     name: Build ContextPort iOS IPA
     if: >-
       github.event_name == 'workflow_dispatch' ||
@@ -146,9 +59,8 @@ jobs:
     concurrency:
       group: contextport-ios-ipa-${{ github.event.pull_request.head.ref || github.ref }}
       cancel-in-progress: true
-    # Use the same Apple silicon pool as the simulator. A re-run can still
-    # use Intel without starting a second archive job for the same request.
-    runs-on: ${{ github.run_attempt == '1' && 'macos-15' || 'macos-15-intel' }}
+    # Request an archive immediately. Only an explicit re-run uses the Intel pool.
+    runs-on: ${{ github.run_attempt == '1' && 'macos-26' || 'macos-15-intel' }}
     timeout-minutes: 30
 
     steps:
@@ -160,12 +72,6 @@ jobs:
 
       - name: Record source commit
         run: echo "SOURCE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
-
-      - name: Run command bridge regression fixtures
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash Tests/preflight.sh native 2>&1 | tee -a "$RUNNER_TEMP/contextport-build.log"
 
       - name: Restore an IPA already built for this commit
         id: ipa_cache
@@ -266,8 +172,6 @@ jobs:
           bash prepare-python.sh
           xcodegen generate
           test -f "$PROJECT_PATH/project.pbxproj"
-          xcodebuild -list -json -project "$PROJECT_PATH" > "$RUNNER_TEMP/contextport-schemes.json"
-          python3 Tests/verify_xcode_schemes.py "$RUNNER_TEMP/contextport-schemes.json"
 
       - name: Build the ContextPort iOS app
         if: steps.ipa_cache.outputs.cache-hit != 'true'
@@ -458,9 +362,9 @@ jobs:
 
   report-missing-diagnostics:
     name: Check for missing iOS diagnostics
-    needs: [portable-preflight, build-ipa]
+    needs: build-ipa
     if: >-
-      always() && github.event_name == 'pull_request' &&
+      always() && needs.build-ipa.result != 'success' && github.event_name == 'pull_request' &&
       github.event.label.name == 'build-ios' &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest

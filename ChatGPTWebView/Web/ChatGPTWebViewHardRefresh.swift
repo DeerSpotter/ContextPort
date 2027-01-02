@@ -137,8 +137,26 @@ extension ChatGPTWebViewStore {
         while !Task.isCancelled {
             do { try await Task.sleep(nanoseconds: delay * 1_000_000_000) } catch { return }
             delay = 8
-            guard !stoppedByUser, webView.window != nil, !isRefreshCandidate,
+            guard !Task.isCancelled else { return }
+            guard !stoppedByUser, let window = webView.window, window.isKeyWindow,
+                  window.windowScene?.activationState == .foregroundActive, !isRefreshCandidate,
                   !coordinator.hasPendingUploadURLs() else { previous = nil; continue }
+            if let target = coordinator.terminatedChatURL, monitoredRoute(target),
+               coordinator.resumeTerminatedChat(webView, at: target) {
+                previous = nil
+                lastAutomaticRepair = nil
+                incompleteSince = nil
+                reported = nil
+                report("")
+                delay = 2
+                continue
+            }
+            if ownsKeyboard {
+                previous = nil
+                incompleteSince = nil
+                delay = 2
+                continue
+            }
             if let error = coordinator.mainNavigationFailure {
                 if error != reported { report(error); reported = error }
                 previous = nil

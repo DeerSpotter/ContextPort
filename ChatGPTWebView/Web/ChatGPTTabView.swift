@@ -26,7 +26,8 @@ struct AIChatTabView: View {
     @ObservedObject private var scrollPause = WatcherScrollPause.shared
     @ObservedObject private var fileReview = PendingWriteReview.shared
     @ObservedObject private var customReview = CustomToolRegistry.shared
-    private var canPresentCommand: Bool { !scrollPause.disabled && scenePhase == .active && isChatActive && !devicePanel }
+    private var chatIsPresented: Bool { isChatActive && scenePhase == .active && !devicePanel }
+    private var canPresentCommand: Bool { !scrollPause.disabled && chatIsPresented }
     @AppStorage("device.healthThread") private var healthThread = ""
     @AppStorage("device.nativeFileGrant") private var nativeFileGrant = Data()
     @AppStorage("device.autoStart") private var automaticCompanion = true
@@ -64,7 +65,7 @@ struct AIChatTabView: View {
     @State private var lastProfileID = ChatGPTProfile.primaryID
 
     private var canWatchPage: Bool {
-        isChatActive && scenePhase == .active && !devicePanel && provider.id == .chatGPT
+        chatIsPresented && provider.id == .chatGPT
     }
 
     // The native viewport stays mounted across a refresh of this session.
@@ -74,12 +75,12 @@ struct AIChatTabView: View {
         .id(activeSessionID)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: [activeSessionID, recoveryID.uuidString, String(canWatchPage), String(isKeyboardVisible)]) {
-            // A keyboard transition is legitimate viewport motion. Start a
-            // fresh comparison only after dismissal or returning to the tab.
-            guard canWatchPage, !isKeyboardVisible else { return }
+            // Restart measurements on a keyboard transition. The native view
+            // checks actual focus so a missed dismissal cannot stop monitoring.
+            guard canWatchPage else { return }
             await active.watchVisibleChat { target, page in
                 guard refreshTask == nil, active === webViewStore, active.webView.url == target,
-                      !isKeyboardVisible, !Task.isCancelled else { return }
+                      !active.ownsKeyboard, !Task.isCancelled else { return }
                 hardRefreshCurrentSession(repairing: page)
             } report: { detail in
                 guard refreshTask == nil, active === webViewStore, !Task.isCancelled else { return }
@@ -187,10 +188,14 @@ struct AIChatTabView: View {
             .onChange(of: canWatchPage) { visible in
                 if !visible && refreshTask != nil { cancelRefresh() }
             }
+            .onChange(of: chatIsPresented) { visible in
+                setTypingPriority(visible && webViewStore.ownsKeyboard)
+            }
             .onChange(of: canPresentCommand) { visible in
                 commandPresentation.visible = visible
             }
             .onDisappear {
+                setTypingPriority(false)
                 cancelRefresh()
                 scrollPause.deactivate(webViewStore.webView)
                 commandPresentation.visible = false
@@ -218,11 +223,11 @@ struct AIChatTabView: View {
                 guard newPhase == .inactive || newPhase == .background else { return }
                 persistAllLiveProfileSessions()
             }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-                setTypingPriority(true)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidChangeFrameNotification)) { _ in
+                setTypingPriority(chatIsPresented && webViewStore.ownsKeyboard)
             }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-                setTypingPriority(false)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+                setTypingPriority(chatIsPresented && webViewStore.ownsKeyboard)
             }
             // Reserve only the compact header. The expanded watcher floats
             // over the page, so dragging never changes the WebView layout.
@@ -662,6 +667,7 @@ struct AIChatTabView: View {
     }
 
     private func setTypingPriority(_ isTyping: Bool) {
+        guard isKeyboardVisible != isTyping else { return }
         isKeyboardVisible = isTyping
         sessionPool.setTypingPriority(
             isTyping,

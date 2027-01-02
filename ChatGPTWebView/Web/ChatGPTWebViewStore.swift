@@ -846,8 +846,10 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
     // A provisional URL is visible before there is a document to inspect.
     // Same-URL reloads also need a distinct identity for in-flight reads.
     private(set) var committedMainDocument: UUID?
+    private(set) var terminatedChatURL: URL?
 
     func beginMainNavigation() {
+        terminatedChatURL = nil
         committedMainDocument = nil
         mainNavigationFailure = nil
     }
@@ -993,13 +995,41 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
             detail: "provider=\(provider.id.rawValue); main=\(isMainWebView)"
         )
 
-        guard isMainWebView,
-              !isAuthPopup(webView),
-              provider.id != .customAPI,
-              webView.url?.scheme?.lowercased() == "https" else {
+        guard isMainWebView, !isAuthPopup(webView), provider.id != .customAPI else { return }
+        if provider.id == .chatGPT {
+            // Only the foreground chat can recover. Cached profiles and pages
+            // under verification must not start new navigations on termination.
+            terminatedChatURL = webView.url
+            mainNavigationFailure = "The ChatGPT web process stopped."
             return
         }
+        guard webView.url?.scheme?.lowercased() == "https", reserveProcessRecovery() else { return }
+        webView.reload()
+    }
 
+    func resumeTerminatedChat(_ webView: WKWebView, at target: URL) -> Bool {
+        guard webView === mainWebView, terminatedChatURL == target, !webView.isLoading else { return false }
+        // WebKit can clear its URL after delivering the termination callback.
+        // A new main-frame navigation invalidates the captured URL.
+        if let current = webView.url, !current.absoluteString.isEmpty, current != target {
+            terminatedChatURL = nil
+            return false
+        }
+        terminatedChatURL = nil
+        guard reserveProcessRecovery() else {
+            mainNavigationFailure = "The ChatGPT web process stopped repeatedly. Tap Retry to reopen the page."
+            return false
+        }
+        // A fresh GET can retrieve a saved answer without replaying a form submission.
+        beginMainNavigation()
+        guard webView.load(URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData)) != nil else {
+            mainNavigationFailure = "WebKit could not reopen the chat."
+            return false
+        }
+        return true
+    }
+
+    private func reserveProcessRecovery() -> Bool {
         let now = Date()
         recentWebContentProcessRecoveries.removeAll {
             now.timeIntervalSince($0) >= 60
@@ -1010,7 +1040,7 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
                 "content_process_recovery_suppressed",
                 detail: "provider=\(provider.id.rawValue); retry_limit=2; window_seconds=60"
             )
-            return
+            return false
         }
 
         recentWebContentProcessRecoveries.append(now)
@@ -1019,11 +1049,7 @@ final class SecureChatGPTWebViewCoordinator: NSObject, WKNavigationDelegate, WKU
             "content_process_recovery_started",
             detail: "provider=\(provider.id.rawValue); attempt=\(recentWebContentProcessRecoveries.count); window_seconds=60"
         )
-        if provider.id == .chatGPT, let target = webView.url, provider.isAuthenticatedContentURL(target) {
-            webView.load(URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData))
-        } else {
-            webView.reload()
-        }
+        return true
     }
 
     func webView(_ webView: WKWebView,

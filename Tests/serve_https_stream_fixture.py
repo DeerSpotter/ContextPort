@@ -101,9 +101,13 @@ ROUTE = r"""<!doctype html><html><head>
 <body>
 <button id="drawer">Open chats</button>
 <nav hidden><button id="chat">Saved conversation</button></nav>
-<main><p id="state">Home</p><input id="prompt-textarea" aria-label="Message"></main>
+<main><p id="state">Home</p><input id="prompt-textarea" aria-label="Message">
+<div><button id="blur">Finish editing</button><button id="clear">Discard draft</button></div></main>
 <script>
 const nav=document.querySelector('nav');
+const editor=document.getElementById('prompt-textarea');
+document.getElementById('blur').onclick=()=>editor.blur();
+document.getElementById('clear').onclick=()=>{editor.value='';editor.blur()};
 document.getElementById('drawer').onclick=()=>{nav.hidden=!nav.hidden};
 document.getElementById('chat').onclick=()=>{
   history.pushState({}, '', '/c/'+location.pathname.split('/').pop());

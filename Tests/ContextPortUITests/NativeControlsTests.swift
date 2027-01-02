@@ -286,9 +286,24 @@ final class NativeControlsTests: XCTestCase {
         let editor = app.textFields["Message"]
         editor.tap()
         editor.typeText("Keep this draft")
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
+        app.buttons["contextPortSettings"].tap()
+        let done = app.buttons["contextPortSettingsDone"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        done.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertEqual(editor.value as? String, "Keep this draft")
+        app.buttons["Finish editing"].tap()
+        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
+        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 8), .completed)
+        // A draft protects the page even after the software keyboard is gone.
         XCTAssertFalse(app.staticTexts["Saved answer rendered"].waitForExistence(timeout: 14))
         XCTAssertEqual(editor.value as? String, "Keep this draft")
         XCTAssertTrue(app.staticTexts["Conversation pending"].exists)
+        app.buttons["Discard draft"].tap()
+        assertRecoveredChat(app, showing: "Saved answer rendered", timeout: 38)
+        XCTAssertTrue(editor.isHittable, "The keyboard left recovery paused after the draft was discarded")
     }
 
     private func refreshStalledChat(_ prompt: String, manual: Bool = true) -> XCUIApplication {

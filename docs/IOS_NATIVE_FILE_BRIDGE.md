@@ -52,7 +52,7 @@ Settings is presented in an explicit native navigation route at the root, rather
 
 ## GitHub regression testing
 
-The test-ios PR label starts a macOS regression workflow. It runs production capture JavaScript and compiles the extracted production Swift parser against deterministic dependency-injected fixtures, then builds the actual app and runs XCTest UI automation in an available iPhone simulator. UI tests cover repeated Settings open/close, manual scanner feedback and opening Settings during/after a scan. No ChatGPT credentials are used by CI, so authenticated end-to-end provider delivery is not verified by these tests. The normal IPA workflow also runs the fast fixtures. Failures update the existing single PR diagnostic comment and fail the job normally.
+The test-ios PR label starts a macOS regression workflow. It runs production capture JavaScript and compiles the extracted production Swift parser against deterministic dependency-injected fixtures, then builds the actual app and runs XCTest UI automation in an available iPhone simulator. UI tests cover repeated Settings open/close, manual scanner feedback and opening Settings during/after a scan. No ChatGPT credentials are used by CI, so authenticated end-to-end provider delivery is not verified by these tests. The build-ios label requests only an archive and packaging checks. Run bash Tests/preflight.sh portable locally and bash Tests/preflight.sh native on a Mac with Swift. Request test-ios separately only when simulator testing is wanted. Failures update the existing single PR diagnostic comment and fail the job normally.
 
 ## Self-contained native execution and runtime verification
 

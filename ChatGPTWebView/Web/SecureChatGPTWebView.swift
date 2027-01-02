@@ -2,6 +2,23 @@ import SwiftUI
 import UIKit
 import WebKit
 
+extension ChatGPTWebViewStore {
+    // Keyboard notifications are app-wide. Measure in the key window because
+    // SwiftUI may have already resized the web view above the keyboard.
+    var ownsKeyboard: Bool {
+        guard let window = webView.window, window.isKeyWindow,
+              window.windowScene?.activationState == .foregroundActive else { return false }
+        let overlap = window.bounds.intersection(window.keyboardLayoutGuide.layoutFrame).height
+        return overlap > window.safeAreaInsets.bottom + 1 && hasInputFocus(webView)
+    }
+
+    private func hasInputFocus(_ view: UIView) -> Bool {
+        if view.isFirstResponder { return true }
+        for child in view.subviews where hasInputFocus(child) { return true }
+        return false
+    }
+}
+
 // Keep the same live document, first responder and scroll view across keyboard
 // transitions. The host gets the space above the ribbon. The guide trims only
 // the part of that space actually covered by a docked keyboard.
