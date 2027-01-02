@@ -20,8 +20,8 @@ extension ChatGPTWebViewStore {
 }
 
 // Keep the same live document, first responder and scroll view across keyboard
-// transitions. The host gets the space above the ribbon. The guide trims only
-// the part of that space actually covered by a docked keyboard.
+// transitions. SwiftUI sizes the host above the ribbon and keyboard. Both
+// documents must track that same host through dismissal and promotion.
 @MainActor
 private final class ChatViewport: UIView {
     private var current: WKWebView?
@@ -61,7 +61,7 @@ private final class ChatViewport: UIView {
             webView.leadingAnchor.constraint(equalTo: leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: trailingAnchor),
             webView.topAnchor.constraint(equalTo: topAnchor),
-            webView.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor)
+            webView.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
     }
 }

@@ -241,11 +241,12 @@ extension ChatGPTWebViewStore {
     }
 
     // Verify the replacement with the old page still mounted. One extra
-    // GET is allowed for a blank document and one for a prompt-only copy.
+    // GET is allowed for a blank document or empty saved chat, and one for a prompt-only copy.
     func verifyChatRefresh(target: URL, pendingUserID: String, progress: (String) -> Void) async -> String? {
         if let dependencyLoadError { return dependencyLoadError }
         let deadline = ProcessInfo.processInfo.systemUptime + 25
         var blankSince: TimeInterval?
+        var emptyState = ""
         var pendingSince: TimeInterval?
         var retriedBlank = false
         var retriedPending = false
@@ -325,20 +326,27 @@ extension ChatGPTWebViewStore {
                 case "rendering paused", "viewport still reduced": progress("Waiting for ChatGPT to redraw…")
                 default: progress("Loading ChatGPT…")
                 }
-                guard lastState == "blank page", !webView.isLoading, !retriedBlank, page.path == target.path else {
+                // A saved route can finish loading with only the home composer.
+                // Give hydration a fresh grace period after each state change.
+                if emptyState != lastState {
+                    emptyState = lastState
+                    blankSince = nil
+                }
+                guard (lastState == "blank page" || lastState == "conversation still empty"),
+                      !snapshot.editing, snapshot.modules?.required != true, !webView.isLoading, !retriedBlank, page.path == target.path else {
                     blankSince = nil
                     continue
                 }
                 let now = ProcessInfo.processInfo.systemUptime
                 guard let start = blankSince else { blankSince = now; continue }
-                guard now - start >= 3 else { continue }
+                guard now - start >= (lastState == "blank page" ? 3.0 : 6.0) else { continue }
                 retriedBlank = true
-                DeveloperLiveInterceptorModel.native("webview", "refresh_blank_retry", detail: "empty document after load")
+                DeveloperLiveInterceptorModel.native("webview", "refresh_blank_retry", detail: lastState)
                 await clearChatHTTPResponseCache()
                 try Task.checkCancellation()
                 guard document == coordinator.committedMainDocument, webView.url == page, !webView.isLoading else { continue }
                 let state = try await chatPage(at: target)
-                if state.state == "blank page", document == coordinator.committedMainDocument,
+                if state.state == lastState, !state.editing, state.modules?.required != true, document == coordinator.committedMainDocument,
                    webView.url == page, !webView.isLoading {
                     loadRecoveryPage(target)
                 }
@@ -438,7 +446,7 @@ extension ChatGPTWebViewStore {
       if (chatID && !hasContent) {
         // An existing but unknown turn layout or a partial stream is not
         // evidence of an empty conversation. Leave it on screen.
-        if (document.querySelector(turn + ',[data-testid^="conversation-turn-"]'))
+        if (messages.length || document.querySelector(turn + ',[data-testid^="conversation-turn-"]'))
           return result('waiting for content');
         return result('conversation still empty');
       }

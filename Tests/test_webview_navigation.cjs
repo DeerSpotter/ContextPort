@@ -234,3 +234,19 @@ test('a stop control or user bubble without a stable ID cannot authorize a hando
   assert.equal((await read()).state,'unsaved turn');
   assert.equal((await read('')).state,'unsaved turn');
 });
+
+test('saved chat recovery distinguishes an empty shell from a turn still painting', async () => {
+  const {doc, turns, el, read, editor}=fixture();
+  doc.body.innerText='Suggested prompts';
+  assert.equal((await read()).state,'conversation still empty');
+  editor.textContent='draft';
+  assert.equal((await read()).editing,true);
+  editor.textContent='';
+  turns.push(el('user','u',''));
+  doc.querySelector=()=>null; // Only the newer role selector matches.
+  assert.equal((await read()).state,'waiting for content');
+  turns[0].textContent='Test';
+  assert.equal((await read()).state,'awaiting reply');
+  turns.push(el('assistant','a','Received'));
+  assert.equal((await read()).state,'ready');
+});
