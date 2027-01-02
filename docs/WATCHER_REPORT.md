@@ -1,0 +1,7 @@
+# Send watcher report to chat
+
+Tap the paper-plane icon in the compact watcher header or the Send watcher report to chat button in its expanded view. This is a user-initiated diagnostic message, not an assistant command. It uses the existing empty-composer adapter and works independently of assistant-turn recognition, with the existing streaming and attachment checks. It will not overwrite a draft, submit to another conversation, or automatically retry an uncertain send. It reports verified delivery only after observing the exact report in a rendered user message. Copy last report is an explicit fallback when sending fails.
+
+The report contains the build, source commit, watcher reason, command receipt metadata, scoped agent/cloud states and existing allowlisted UI structure (if authorized). It excludes message content, retained tool results, screenshots and credentials. Structural inspection errors remain visible. A report does not rerun an old command or grant permissions. This change does not alter the conservative ambiguous-turn command recognition rule; actual structural evidence is required to diagnose the new layout.
+
+Device acceptance: reproduce an ambiguous-turn status, tap Send watcher report, check the returned report and exact delivery status. Test existing drafts, attachments, response streaming, switching conversations during delivery, and explicit copy fallback. No new build is requested by this source change.

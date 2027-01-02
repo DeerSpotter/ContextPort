@@ -77,8 +77,9 @@ extension ChatGPTWebViewStore {
         })();
         """#
 
-        webView.evaluateJavaScript(script) { [weak webView] value, _ in
-            guard value as? Bool != true, let scrollView = webView?.scrollView else { return }
+        webView.evaluateJavaScript(script, in: nil, in: .defaultClient) { [weak webView] result in
+            if case .success(let value) = result, value as? Bool == true { return }
+            guard let scrollView = webView?.scrollView else { return }
             let bottomOffset = max(
                 -scrollView.adjustedContentInset.top,
                 scrollView.contentSize.height

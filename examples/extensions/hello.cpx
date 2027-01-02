@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "apiVersion": 1,
+  "id": "hello",
+  "title": "Hello workflow",
+  "version": "1.0.0",
+  "source": "from .helper import transform\n\ndef main(text, progress):\n    progress('Transforming')\n    return transform(text)\n",
+  "dependencies": {
+    "helper": "def transform(text):\n    return text.upper()\n"
+  },
+  "fields": [],
+  "workflow": [
+    "trim",
+    "python"
+  ],
+  "output": "text",
+  "tests": [
+    {
+      "input": " hello ",
+      "expected": "HELLO"
+    }
+  ],
+  "notes": "Example of a bundled pure-Python helper and a declarative workflow."
+}

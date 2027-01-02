@@ -81,7 +81,7 @@ private func loadDeveloperInlineScript(
           return String(script.textContent || '').length;
         })();
         """
-        let rawLength = try await session.webView.evaluateJavaScript(lengthScript)
+        let rawLength = try await ChatHealth.boundedRead(session.webView, script: "return " + lengthScript.trimmingCharacters(in: .whitespacesAndNewlines), arguments: [:], world: .defaultClient, seconds: 6)
         guard let number = rawLength as? NSNumber else {
             throw DeveloperSourceInlineReadError.scriptUnavailable
         }
@@ -122,7 +122,7 @@ private func loadDeveloperInlineScript(
               return String(script.textContent || '').slice(\(start), \(end));
             })();
             """
-            let rawChunk = try await session.webView.evaluateJavaScript(chunkScript)
+            let rawChunk = try await ChatHealth.boundedRead(session.webView, script: "return " + chunkScript.trimmingCharacters(in: .whitespacesAndNewlines), arguments: [:], world: .defaultClient, seconds: 6)
             guard let chunk = rawChunk as? String else {
                 throw DeveloperSourceInlineReadError.scriptUnavailable
             }
@@ -279,7 +279,7 @@ func discoverDeveloperSources(in webView: WKWebView) async throws -> DeveloperDi
     })();
     """#
 
-    let value = try await webView.evaluateJavaScript(script)
+    let value = try await ChatHealth.boundedRead(webView, script: "return " + script.trimmingCharacters(in: .whitespacesAndNewlines), arguments: [:], world: .defaultClient, seconds: 6)
     guard let json = value as? String,
           let data = json.data(using: .utf8) else {
         throw DeveloperSourceScanError.invalidInventory

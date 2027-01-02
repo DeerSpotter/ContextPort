@@ -170,6 +170,14 @@ final class DeveloperSourcesModel: ObservableObject {
         runFirstPass(sessions: sessions)
     }
 
+    var canCancelFirstPass: Bool { isScanning && completedStage == .none }
+
+    func cancelFirstPass() {
+        guard canCancelFirstPass else { return }
+        scanTask?.cancel()
+        status = "Stopping Static capture…"
+    }
+
     func runFirstPass(sessions: [DeveloperWebViewSession]) {
         scanTask?.cancel()
         searchTask?.cancel()
@@ -200,6 +208,12 @@ final class DeveloperSourcesModel: ObservableObject {
 
         scanTask = Task { [weak self] in
             guard let self else { return }
+            defer {
+                if Task.isCancelled {
+                    self.isScanning = false
+                    self.status = "Static capture cancelled."
+                }
+            }
             await DeveloperSourceResponseMetadataRegistry.shared.clear()
 
             var states: [SessionCaptureState] = []
@@ -212,8 +226,18 @@ final class DeveloperSourcesModel: ObservableObject {
                 }
 
                 do {
-                    let cookieHeader = await developerCookieHeader(for: session.webView)
+                    self.status = "Step 1 · Reading browser inventory for " + session.title
                     let page = try await discoverDeveloperSources(in: session.webView)
+                    try Task.checkCancellation()
+                    self.status = "Step 1 · Reading website cookies for " + session.title
+                    let pageHost = URL(string: page.pageURL)?.host?.lowercased() ?? ""
+                    let cookies = try await timedDeveloperCookies(session.webView).filter { cookie in
+                        let domain = cookie.domain.lowercased()
+                        return domain == pageHost || (domain.hasPrefix(".") &&
+                            (pageHost == String(domain.dropFirst()) || pageHost.hasSuffix(domain)))
+                    }
+                    try Task.checkCancellation()
+                    let cookieHeader = cookies.isEmpty ? nil : HTTPCookie.requestHeaderFields(with: cookies)["Cookie"]
                     let externalDescriptors = page.sources.filter {
                         $0.inlineSourceIndex == nil && $0.inlineSource == nil && $0.url != nil
                     }
@@ -224,7 +248,10 @@ final class DeveloperSourcesModel: ObservableObject {
                         pageURL: page.pageURL,
                         userAgent: session.webView.customUserAgent,
                         cookieHeader: cookieHeader,
-                        budget: self.captureBudget
+                        budget: self.captureBudget,
+                        progress: { [weak self] current, total in
+                            self?.status = "Step 1 · Downloading source \(current) of \(total)"
+                        }
                     )
 
                     guard !Task.isCancelled else {
@@ -262,6 +289,12 @@ final class DeveloperSourcesModel: ObservableObject {
 
             self.captureStates = states
             self.captureErrors = errors
+            if states.isEmpty {
+                self.sources = errors
+                self.isScanning = false
+                self.status = errors.first?.loadError ?? "Static inventory unavailable. Retry Step 1."
+                return
+            }
             self.completedStage = .firstPass
             await self.finishStage(
                 prefix: "Step 1 complete.",

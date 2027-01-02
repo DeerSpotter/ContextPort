@@ -11,8 +11,7 @@ struct MemoryContextBundleCache {
 
     init(fileManager: FileManager = .default) {
         self.fileManager = fileManager
-        let caches = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? fileManager.temporaryDirectory
+        let caches = ContextPortStorage.cachesURL(fileManager: fileManager)
         self.root = caches.appendingPathComponent("ContextPortContextBundles", isDirectory: true)
     }
 

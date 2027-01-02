@@ -37,7 +37,7 @@ final class MemoryExportArchiveBuilder {
     init(fileManager: FileManager = .default) {
         self.fileManager = fileManager
         self.store = LocalMemoryStore(fileManager: fileManager)
-        self.exportRoot = fileManager.temporaryDirectory
+        self.exportRoot = ContextPortStorage.temporaryURL(fileManager: fileManager)
             .appendingPathComponent("ContextPortMemoryExports", isDirectory: true)
 
         let encoder = JSONEncoder()

@@ -26,6 +26,10 @@ struct DeveloperSourcesView: View {
                             .foregroundColor(.secondary)
                     }
 
+                    if model.canCancelFirstPass {
+                        Button("Cancel Static Capture", role: .cancel) { model.cancelFirstPass() }
+                    }
+
                     Button {
                         model.runFirstPass(
                             sessions: profileSessionPool.developerSourceSessions()

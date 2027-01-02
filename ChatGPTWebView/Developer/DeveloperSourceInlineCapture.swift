@@ -1,3 +1,4 @@
+import WebKit
 import Foundation
 
 private let developerInlineCaptureChunkCharacters = 64 * 1024
@@ -131,7 +132,7 @@ private func loadBudgetedDeveloperInlineScriptData(
           return String(script.textContent || '').length;
         })();
         """
-        let rawLength = try await session.webView.evaluateJavaScript(lengthScript)
+        let rawLength = try await ChatHealth.boundedRead(session.webView, script: "return " + lengthScript.trimmingCharacters(in: .whitespacesAndNewlines), arguments: [:], world: .defaultClient, seconds: 6)
         guard let number = rawLength as? NSNumber else {
             throw DeveloperSourceInlineCaptureError.scriptUnavailable
         }
@@ -160,7 +161,7 @@ private func loadBudgetedDeveloperInlineScriptData(
               return String(script.textContent || '').slice(\(start), \(end));
             })();
             """
-            let rawChunk = try await session.webView.evaluateJavaScript(chunkScript)
+            let rawChunk = try await ChatHealth.boundedRead(session.webView, script: "return " + chunkScript.trimmingCharacters(in: .whitespacesAndNewlines), arguments: [:], world: .defaultClient, seconds: 6)
             guard let chunk = rawChunk as? String else {
                 throw DeveloperSourceInlineCaptureError.scriptUnavailable
             }

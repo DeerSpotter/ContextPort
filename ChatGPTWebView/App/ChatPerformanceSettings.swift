@@ -140,9 +140,9 @@ final class ChatPerformanceSettings: ObservableObject {
             self.enabledProviderIDs = Self.defaultEnabledProviderIDs
         }
 
-        self.chatGPTMobileWebFallbackEnabled = userDefaults.bool(
+        self.chatGPTMobileWebFallbackEnabled = userDefaults.object(
             forKey: Self.chatGPTMobileWebFallbackEnabledKey
-        )
+        ) as? Bool ?? true
 
         if userDefaults.object(forKey: Self.progressiveChatAccessEnabledKey) == nil {
             self.progressiveChatAccessEnabled = true
@@ -199,7 +199,7 @@ final class ChatPerformanceSettings: ObservableObject {
         isEnabled = false
         visibleMessageLimit = Self.defaultVisibleMessageLimit
         enabledProviderIDs = Self.defaultEnabledProviderIDs
-        chatGPTMobileWebFallbackEnabled = false
+        chatGPTMobileWebFallbackEnabled = true
         progressiveChatAccessEnabled = true
         progressiveAccessBucketCount = Self.defaultProgressiveAccessBucketCount
         postProgressiveAccessSettingsDidChange()

@@ -779,7 +779,7 @@ extension ChatGPTWebViewStore {
         return false
     }
 
-    func injectComposerText(_ text: String) async -> Bool {
+    func injectComposerText(_ text: String, appendOnce: Bool = false) async -> Bool {
         guard await waitForStableComposerReady() else {
             return false
         }
@@ -846,6 +846,33 @@ extension ChatGPTWebViewStore {
 
           const insertInto = (input) => {
             tapLikeUser(input);
+
+            if (\(appendOnce ? "true" : "false")) {
+              const plain = input.tagName === 'TEXTAREA' || input.tagName === 'INPUT';
+              const read = () => plain ? input.value : (input.innerText || input.textContent || '');
+              const normalize = value => value.replace(/\\s+/g, ' ').trim();
+              const original = read();
+              const hasPrompt = () => normalize(read()).includes(normalize(text));
+              if (hasPrompt()) return true;
+              const addition = (original.trim() ? '\\n\\n' : '') + text;
+              if (plain) {
+                setNativeValue(input, original + addition);
+                input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: addition }));
+                input.dispatchEvent(new Event('change', { bubbles: true }));
+              } else {
+                const range = document.createRange();
+                range.selectNodeContents(input);
+                range.collapse(false);
+                const selection = window.getSelection();
+                selection.removeAllRanges();
+                selection.addRange(range);
+                if (!document.execCommand('insertText', false, addition) && read() === original) {
+                  input.appendChild(document.createTextNode(addition));
+                  input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: addition }));
+                }
+              }
+              return hasPrompt();
+            }
 
             if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
               setNativeValue(input, text);

@@ -6,6 +6,7 @@ enum AIProviderID: String, CaseIterable, Codable, Hashable, Identifiable {
     case gemini
     case grok
     case deepSeek = "deepseek"
+    case customAPI = "customapi"
 
     var id: String { rawValue }
 
@@ -181,6 +182,17 @@ struct AIProvider: Identifiable, Hashable {
             persistentCookieHostSuffixes: ["deepseek.com"],
             authenticatedHostSuffixes: ["chat.deepseek.com"],
             unauthenticatedPathPrefixes: ["/sign_in", "/signin", "/login", "/auth"]
+        ),
+        .customAPI: AIProvider(
+            id: .customAPI,
+            displayName: "Custom API",
+            systemImage: "point.3.connected.trianglepath.dotted",
+            startURL: URL(string: "https://api.contextport.invalid/")!,
+            loginURL: URL(string: "https://api.contextport.invalid/")!,
+            allowedHostSuffixes: [],
+            persistentCookieHostSuffixes: [],
+            authenticatedHostSuffixes: [],
+            unauthenticatedPathPrefixes: []
         )
     ]
 }

@@ -12,21 +12,18 @@ static NSString * const CPProgressiveAccessSettingsDidChangeNotification = @"Con
 static NSHashTable<WKWebView *> *CPProgressiveAccessWebViews;
 
 @interface WKWebView (ContextPortChatGPTScrollRecovery)
-- (void)cp_scrollRecovery_didMoveToWindow;
+- (void)cp_attachScrollRecovery;
+- (void)cp_installChatGPTScrollRecoveryScriptIfNeeded;
 - (void)cp_scheduleChatGPTScrollRecovery;
 - (NSString *)cp_chatGPTScrollRecoveryScript;
 @end
 
 @implementation WKWebView (ContextPortChatGPTScrollRecovery)
 
-+ (void)load {
+static void CPInitializeScrollRecovery(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         CPProgressiveAccessWebViews = [NSHashTable weakObjectsHashTable];
-
-        Method originalMove = class_getInstanceMethod(self, @selector(didMoveToWindow));
-        Method replacementMove = class_getInstanceMethod(self, @selector(cp_scrollRecovery_didMoveToWindow));
-        method_exchangeImplementations(originalMove, replacementMove);
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
         [center addObserverForName:CPProgressiveAccessSettingsDidChangeNotification
@@ -55,18 +52,27 @@ static NSHashTable<WKWebView *> *CPProgressiveAccessWebViews;
                         usingBlock:^(__unused NSNotification *notification) {
             for (WKWebView *webView in CPProgressiveAccessWebViews.allObjects) {
                 if (![webView cp_boolForKey:@"ChatGPTRunRecoveryOnMemoryWarningEnabled" defaultValue:NO]) continue;
-                [webView evaluateJavaScript:@"window.__contextPortMemoryPressureCleanup?.()" completionHandler:nil];
+                [webView evaluateJavaScript:@"window.__contextPortMemoryPressureCleanup?.()" inFrame:nil inContentWorld:WKContentWorld.defaultClientWorld completionHandler:nil];
                 [webView cp_scheduleChatGPTScrollRecovery];
             }
         }];
     });
 }
 
-- (void)cp_scrollRecovery_didMoveToWindow {
-    [self cp_scrollRecovery_didMoveToWindow];
-    [CPProgressiveAccessWebViews addObject:self];
-    [self cp_installChatGPTScrollRecoveryScriptIfNeeded];
+void CPInstallChatScrollRecovery(WKWebView *webView) {
+    CPInitializeScrollRecovery();
+    [webView cp_installChatGPTScrollRecoveryScriptIfNeeded];
+}
 
+void CPAttachChatScrollRecovery(WKWebView *webView) {
+    CPInstallChatScrollRecovery(webView);
+    [webView cp_attachScrollRecovery];
+}
+
+- (void)cp_attachScrollRecovery {
+    [CPProgressiveAccessWebViews addObject:self];
+
+    if (![self cp_progressiveChatAccessEnabled]) return;
     if ([self cp_boolForKey:@"ChatGPTRunRecoveryOnAttachEnabled" defaultValue:YES]) {
         [self cp_scheduleChatGPTScrollRecovery];
     } else {
@@ -112,6 +118,7 @@ static NSHashTable<WKWebView *> *CPProgressiveAccessWebViews;
 
 - (void)cp_prepareNativeScrollViewForChatGPT {
     UIScrollView *scrollView = self.scrollView;
+    if (scrollView.tracking || scrollView.dragging || scrollView.decelerating) return;
     BOOL forceNative = [self cp_boolForKey:@"ChatGPTForceNativeScrollEnabled" defaultValue:YES];
 
     if (!forceNative) {
@@ -128,8 +135,9 @@ static NSHashTable<WKWebView *> *CPProgressiveAccessWebViews;
     scrollView.scrollEnabled = YES;
     scrollView.userInteractionEnabled = YES;
     scrollView.directionalLockEnabled = [self cp_boolForKey:@"ChatGPTDirectionalLockEnabled" defaultValue:YES];
-    scrollView.panGestureRecognizer.enabled = YES;
-    scrollView.delaysContentTouches = [self cp_boolForKey:@"ChatGPTDelayContentTouchesEnabled" defaultValue:NO];
+    // WebKit owns the pan recognizer, including transitions during a tap.
+    // Maintain WebKit's standard tap arbitration unless explicitly configured.
+    scrollView.delaysContentTouches = [self cp_boolForKey:@"ChatGPTDelayContentTouchesEnabled" defaultValue:YES];
 
     BOOL disableBounce = [self cp_boolForKey:@"ChatGPTDisableOuterBounceEnabled" defaultValue:YES];
     scrollView.bounces = !disableBounce;
@@ -142,12 +150,15 @@ static NSHashTable<WKWebView *> *CPProgressiveAccessWebViews;
 - (void)cp_installChatGPTScrollRecoveryScriptIfNeeded {
     if ([objc_getAssociatedObject(self, CPChatGPTScrollScriptInstalledKey) boolValue]) return;
 
-    WKUserScript *script = [[WKUserScript alloc]
-        initWithSource:[self cp_chatGPTScrollRecoveryScript]
-        injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
-        forMainFrameOnly:YES];
-    [self.configuration.userContentController addUserScript:script];
+    // Resolve the current settings at each navigation, never bake old settings into a document script.
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cp_documentReady:)
+        name:@"CPChatDocumentReady" object:self];
     objc_setAssociatedObject(self, CPChatGPTScrollScriptInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+- (void)cp_documentReady:(NSNotification *)notification {
+    if (![self cp_progressiveChatAccessEnabled] || ![self cp_isChatGPTScrollRecoveryURL:self.URL]) return;
+    [self evaluateJavaScript:[self cp_chatGPTScrollRecoveryScript] inFrame:nil inContentWorld:WKContentWorld.defaultClientWorld completionHandler:nil];
 }
 
 - (void)cp_scheduleChatGPTScrollRecovery {
@@ -160,7 +171,12 @@ static NSHashTable<WKWebView *> *CPProgressiveAccessWebViews;
         OBJC_ASSOCIATION_RETAIN_NONATOMIC
     );
 
-    if (![self cp_progressiveChatAccessEnabled]) return;
+    if (![self cp_progressiveChatAccessEnabled]) {
+        if ([self cp_isChatGPTScrollRecoveryURL:self.URL]) {
+            [self evaluateJavaScript:@"window.__contextPortChatScrollRecoveryState?.dispose?.()" inFrame:nil inContentWorld:WKContentWorld.defaultClientWorld completionHandler:nil];
+        }
+        return;
+    }
 
     [self cp_prepareNativeScrollViewForChatGPT];
 
@@ -206,7 +222,7 @@ static NSHashTable<WKWebView *> *CPProgressiveAccessWebViews;
                 dispatch_get_main_queue(),
                 ^{
                     WKWebView *webView = weakWebView;
-                    if (!webView || ![webView cp_isChatGPTScrollRecoveryURL:webView.URL]) return;
+                    if (!webView || !webView.window || webView.loading || ![webView cp_isChatGPTScrollRecoveryURL:webView.URL]) return;
 
                     NSNumber *currentGeneration = objc_getAssociatedObject(
                         webView,
@@ -219,7 +235,7 @@ static NSHashTable<WKWebView *> *CPProgressiveAccessWebViews;
                         [webView cp_prepareNativeScrollViewForChatGPT];
                     }
                     [webView evaluateJavaScript:[webView cp_chatGPTScrollRecoveryScript]
-                              completionHandler:nil];
+                              inFrame:nil inContentWorld:WKContentWorld.defaultClientWorld completionHandler:nil];
                 }
             );
         }
@@ -298,43 +314,54 @@ static NSHashTable<WKWebView *> *CPProgressiveAccessWebViews;
     [script appendString:
         @"if (!/(^|\\.)chatgpt\\.com$/.test(location.hostname)) return false;"
          "const stateKey='__contextPortChatScrollRecoveryState';"
-         "const currentURL=location.href;"
+         "const currentURL=location.pathname;"
          "const signature=JSON.stringify(cpConfig);"
-         "const previous=window[stateKey];"
+         "const previous=window[stateKey];if(previous?.signature===signature&&previous.followTimer&&previous.domTimer)return true;"
          "if(previous&&previous.signature!==signature){"
            "if(previous.followTimer)clearInterval(previous.followTimer);"
            "if(previous.domTimer)clearInterval(previous.domTimer);"
            "previous.followTimer=null;previous.domTimer=null;"
          "}"
-         "const state=previous||{url:currentURL,followLatest:cpConfig.startFollowing,scrollTarget:null,scrollListener:null,lastTop:0,programmaticUntil:0,followTimer:null,domTimer:null,followStartedAt:Date.now(),signature:null};"
+         "const state=previous||{url:currentURL,followLatest:cpConfig.startFollowing,scrollTarget:null,scrollListener:null,lastTop:0,programmaticUntil:0,followTimer:null,domTimer:null,followStartedAt:Date.now(),signature:null,historyReading:false,anchor:null,userUntil:0,gesture:false};"
          "state.signature=signature;window[stateKey]=state;"
-         "const turnSelector='[data-message-author-role],section[data-testid^=conversation-turn-],[data-testid*=conversation-turn]';"
+         "const turnSelector='[data-turn-key],[data-message-author-role],section[data-testid^=conversation-turn-],[data-testid*=conversation-turn]';"
          "const candidateSelector='main,[role=main],[data-scroll-root],[class*=overflow-y-auto],[class*=overflow-y-scroll],[style*=overflow-y]';"
          "const distanceFromBottom=e=>Math.max(0,e.scrollHeight-e.clientHeight-e.scrollTop);"
          "const visible=e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&r.bottom>0&&r.top<innerHeight};"
          "const offscreen=e=>{const r=e.getBoundingClientRect();return r.bottom<-innerHeight||r.top>innerHeight*2};"
          "const detachTarget=()=>{if(state.scrollTarget&&state.scrollListener)state.scrollTarget.removeEventListener('scroll',state.scrollListener);state.scrollTarget=null;state.scrollListener=null;state.lastTop=0};"
-         "state.resetForURL=url=>{state.url=url;state.followLatest=cpConfig.startFollowing;state.followStartedAt=Date.now();state.programmaticUntil=0;detachTarget()};"
+         "state.resetForURL=url=>{state.url=url;state.followLatest=cpConfig.startFollowing;state.followStartedAt=Date.now();state.programmaticUntil=0;state.historyReading=false;state.anchor=null;state.userUntil=0;state.gesture=false;detachTarget()};"
          "if(state.url!==currentURL)state.resetForURL(currentURL);"
          "const usable=e=>e instanceof HTMLElement&&e.isConnected&&visible(e)&&e.clientHeight>=cpConfig.minimumHeight&&e.scrollHeight-e.clientHeight>=cpConfig.minimumRange;"
          "const findBest=()=>{"
-           "const roots=cpConfig.includeDocumentRoots?[document.scrollingElement,document.documentElement,document.body]:[];"
-           "const items=[...roots,...document.querySelectorAll(candidateSelector)];let best=null,bestScore=-1;"
-           "for(const e of [...new Set(items.filter(Boolean))]){if(!(e instanceof HTMLElement))continue;const range=Math.max(0,e.scrollHeight-e.clientHeight);if(range<cpConfig.minimumRange||e.clientHeight<cpConfig.minimumHeight||!visible(e))continue;const owns=Boolean(e.querySelector(turnSelector));const main=e.matches('main,[role=main]')||Boolean(e.closest('main,[role=main]'));let score=range+e.clientHeight*4;if(cpConfig.preferConversation){score+=owns?10000000:0;score+=main?1000000:0}if(score>bestScore){best=e;bestScore=score}}"
+           "if(!document.querySelector(turnSelector))return null;const roots=cpConfig.includeDocumentRoots?[document.scrollingElement,document.documentElement,document.body]:[];"
+           "const items=[...roots];for(let node=state.turn?.isConnected?state.turn.parentElement:document.querySelector(turnSelector)?.parentElement;node;node=node.parentElement){if(node.matches(candidateSelector)||node.scrollHeight>node.clientHeight)items.push(node)}let best=null,bestScore=-1;"
+           "for(const e of [...new Set(items.filter(Boolean))]){if(!(e instanceof HTMLElement))continue;const range=Math.max(0,e.scrollHeight-e.clientHeight);if(range<cpConfig.minimumRange||e.clientHeight<cpConfig.minimumHeight||!visible(e))continue;const owns=state.turn?.isConnected?e.contains(state.turn):Boolean(e.querySelector(turnSelector));if(!owns)continue;const root=roots.includes(e);if(!root&&!/auto|scroll/.test(getComputedStyle(e).overflowY))continue;const main=e.matches('main,[role=main]')||Boolean(e.closest('main,[role=main]'));let score=range+e.clientHeight*4;if(cpConfig.preferConversation)score+=main?1000000:0;if(!root)score+=10000000;if(score>bestScore){best=e;bestScore=score}}"
            "if(cpConfig.diagnostics&&cpConfig.logTargets)console.log('[ContextPort] scroll target',best,{bestScore,items:items.length});return best"
          "};"
-         "const configure=e=>{e.style.setProperty('overflow-y','auto','important');e.style.setProperty('overflow-x','hidden','important');e.style.setProperty('-webkit-overflow-scrolling','touch','important');e.style.setProperty('touch-action','pan-y','important');e.style.setProperty('overscroll-behavior-y','contain','important');e.style.setProperty('overscroll-behavior-x','none','important');document.documentElement.style.setProperty('overflow-x','hidden','important');document.body?.style.setProperty('overflow-x','hidden','important')};"
-         "const attach=e=>{if(state.scrollTarget===e&&state.scrollListener)return;detachTarget();state.scrollTarget=e;state.lastTop=e.scrollTop;state.scrollListener=()=>{const top=e.scrollTop,distance=distanceFromBottom(e);if(Date.now()<state.programmaticUntil){state.lastTop=top;return}if(distance<=cpConfig.nearBottom){state.followLatest=true;state.followStartedAt=Date.now()}else if(top<state.lastTop-cpConfig.upwardThreshold){state.followLatest=false}state.lastTop=top};e.addEventListener('scroll',state.scrollListener,{passive:true});configure(e)};"
-         "const acquire=force=>{if(force){state.followLatest=true;state.followStartedAt=Date.now()}if(usable(state.scrollTarget))return state.scrollTarget;if(!cpConfig.rescanMissingTarget&&state.scrollTarget)return null;detachTarget();const target=findBest();if(!target)return null;attach(target);return target};"
-         "const pin=e=>{if(distanceFromBottom(e)<=2){state.lastTop=e.scrollTop;return}state.programmaticUntil=Date.now()+cpConfig.scrollGuard;e.scrollLeft=0;e.scrollTop=e.scrollHeight;state.lastTop=e.scrollTop};"
+         "const conversationTarget=e=>e instanceof HTMLElement&&Boolean(e.querySelector(turnSelector));"
+         "const remember=e=>{if(!e||!e.isConnected)return;const bounds=e.getBoundingClientRect();const point=document.elementFromPoint(Math.max(1,Math.min(innerWidth-1,bounds.left+bounds.width*.5)),Math.max(1,Math.min(innerHeight-1,bounds.top+Math.min(80,bounds.height*.25))));const turn=point?.closest(turnSelector);const node=turn&&e.contains(turn)?turn:null;state.anchor={node,offset:node?node.getBoundingClientRect().top-bounds.top:0,top:e.scrollTop};};"
+         "const restore=e=>{if(!state.historyReading||state.gesture||Date.now()<state.userUntil||!state.anchor||!e)return;const a=state.anchor;const top=a.node&&a.node.isConnected&&e.contains(a.node)?e.scrollTop+a.node.getBoundingClientRect().top-e.getBoundingClientRect().top-a.offset:a.top;if(Math.abs(e.scrollTop-top)>2){state.programmaticUntil=Date.now()+cpConfig.scrollGuard;e.scrollTop=Math.max(0,top)}state.lastTop=e.scrollTop};"
+         "const attach=e=>{if(state.scrollTarget===e&&state.scrollListener)return;detachTarget();state.scrollTarget=e;state.lastTop=e.scrollTop;state.scrollListener=()=>{const top=e.scrollTop,distance=distanceFromBottom(e),user=state.gesture||Date.now()<state.userUntil;if(user){if(distance<=2&&top>=state.lastTop&&!state.gesture){state.historyReading=false;state.anchor=null;state.followLatest=true;state.followStartedAt=Date.now()}else{state.historyReading=true;state.followLatest=false;remember(e)}}else if(state.historyReading){restore(e)}else if(Date.now()>=state.programmaticUntil&&top<state.lastTop-cpConfig.upwardThreshold){state.historyReading=true;state.followLatest=false;remember(e)}state.lastTop=e.scrollTop};e.addEventListener('scroll',state.scrollListener,{passive:true})};"
+         "const acquire=force=>{if(force){state.historyReading=false;state.anchor=null;state.gesture=false;state.userUntil=0;state.followLatest=true;state.followStartedAt=Date.now()}if(usable(state.scrollTarget)&&conversationTarget(state.scrollTarget))return state.scrollTarget;if(!cpConfig.rescanMissingTarget&&state.scrollTarget)return null;detachTarget();const target=findBest();if(!target||!conversationTarget(target))return null;attach(target);return target};"
+         "const pin=e=>{if(distanceFromBottom(e)<=2){state.lastTop=e.scrollTop;return}state.programmaticUntil=Date.now()+cpConfig.scrollGuard;e.scrollTop=e.scrollHeight;state.lastTop=e.scrollTop};"
          "const styleID='contextport-chat-optimization-style';"
-         "const ensureStyle=()=>{let s=document.getElementById(styleID);if(!s){s=document.createElement('style');s.id=styleID;(document.head||document.documentElement).appendChild(s)}let css='';if(cpConfig.disableAnimations)css+='*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}';if(cpConfig.reduceEffects)css+='*{backdrop-filter:none!important;filter:none!important;text-shadow:none!important;box-shadow:none!important}';if(cpConfig.hideSidebar)css+='aside,nav[aria-label*=Chat],nav[aria-label*=chat]{display:none!important}';if(cpConfig.hideHeader)css+='header{display:none!important}';if(cpConfig.hideFrames)css+='iframe{display:none!important}';if(cpConfig.hideCanvas)css+='canvas{display:none!important}';s.textContent=css};"
-         "const optimizeDOM=()=>{ensureStyle();const turns=[...document.querySelectorAll(turnSelector)];for(const turn of turns){const old=offscreen(turn);if(cpConfig.useContentVisibility){turn.style.setProperty('content-visibility','auto','important');turn.style.setProperty('contain-intrinsic-size','1px 500px','important')}else{turn.style.removeProperty('content-visibility');turn.style.removeProperty('contain-intrinsic-size')}if(cpConfig.useContainment&&old)turn.style.setProperty('contain','layout paint style','important');else turn.style.removeProperty('contain');for(const img of turn.querySelectorAll('img')){if(cpConfig.deferImages&&old){img.loading='lazy';img.decoding='async';try{img.fetchPriority='low'}catch(_){}}if(cpConfig.maximumImageHeight>0)img.style.setProperty('max-height',cpConfig.maximumImageHeight+'px','important');else img.style.removeProperty('max-height')}for(const media of turn.querySelectorAll('video,audio')){if(cpConfig.pauseMedia&&old){try{media.pause()}catch(_){}media.preload='none'}}for(const pre of turn.querySelectorAll('pre')){if(cpConfig.optimizeCode){pre.style.setProperty('content-visibility','auto','important');pre.style.setProperty('contain-intrinsic-size','1px 240px','important')}else{pre.style.removeProperty('content-visibility');pre.style.removeProperty('contain-intrinsic-size')}}}if(cpConfig.diagnostics&&cpConfig.logCounts)console.log('[ContextPort] DOM counts',{turns:turns.length,images:document.images.length,frames:document.querySelectorAll('iframe').length,media:document.querySelectorAll('video,audio').length})};"
-         "const tick=()=>{if(location.href!==state.url)state.resetForURL(location.href);if(!cpConfig.followLatest||!state.followLatest)return;if(cpConfig.maxFollowSeconds>0&&Date.now()-state.followStartedAt>cpConfig.maxFollowSeconds*1000){state.followLatest=false;return}const target=acquire(false);if(target)pin(target)};"
+         "const ensureStyle=()=>{let s=document.getElementById(styleID);let css='';if(cpConfig.disableAnimations)css+=':is('+turnSelector+') *{animation:none!important;transition:none!important;scroll-behavior:auto!important}';if(cpConfig.reduceEffects)css+=':is('+turnSelector+') *{backdrop-filter:none!important;filter:none!important;text-shadow:none!important;box-shadow:none!important}';if(cpConfig.hideSidebar)css+='@media (min-width: 1024px){aside:not([role=dialog]),nav[aria-label*=Chat],nav[aria-label*=chat]{display:none!important}}';if(cpConfig.hideHeader)css+='main > header{display:none!important}';if(cpConfig.hideFrames)css+='iframe{display:none!important}';if(cpConfig.hideCanvas)css+='canvas{display:none!important}';if(!css){s?.remove();return}if(!s){s=document.createElement('style');s.id=styleID;(document.head||document.documentElement).appendChild(s)}if(s.textContent!==css)s.textContent=css};"
+         "const generating=()=>!!document.querySelector('[data-testid=stop-button],[data-is-streaming=true],button[aria-label=\"Stop generating\"]');"
+         "const optimizeDOMCore=()=>{if(document.hidden||!state.hasTurns||generating())return;if(window.__contextPortConversationScrollGuard?.pausedByGuard)return;if(state.historyReading){restore(acquire(false));return}ensureStyle();const active=cpConfig.useContentVisibility||cpConfig.useContainment||cpConfig.deferImages||cpConfig.pauseMedia||cpConfig.optimizeCode||cpConfig.maximumImageHeight>0||cpConfig.logCounts;if(!active&&!state.hadDOMOptimizations)return;state.hadDOMOptimizations=active;const turns=[...document.querySelectorAll(turnSelector)];for(const turn of turns){const old=offscreen(turn);if(cpConfig.useContentVisibility){turn.style.setProperty('content-visibility','auto','important');turn.style.setProperty('contain-intrinsic-size','1px 500px','important')}else{turn.style.removeProperty('content-visibility');turn.style.removeProperty('contain-intrinsic-size')}if(cpConfig.useContainment&&old)turn.style.setProperty('contain','layout paint style','important');else turn.style.removeProperty('contain');for(const img of turn.querySelectorAll('img')){if(cpConfig.deferImages&&old){img.loading='lazy';img.decoding='async';try{img.fetchPriority='low'}catch(_){}}if(cpConfig.maximumImageHeight>0)img.style.setProperty('max-height',cpConfig.maximumImageHeight+'px','important');else img.style.removeProperty('max-height')}for(const media of turn.querySelectorAll('video,audio')){if(cpConfig.pauseMedia&&old){try{media.pause()}catch(_){}media.preload='none'}}for(const pre of turn.querySelectorAll('pre')){if(cpConfig.optimizeCode){pre.style.setProperty('content-visibility','auto','important');pre.style.setProperty('contain-intrinsic-size','1px 240px','important')}else{pre.style.removeProperty('content-visibility');pre.style.removeProperty('contain-intrinsic-size')}}}if(cpConfig.diagnostics&&cpConfig.logCounts)console.log('[ContextPort] DOM counts',{turns:turns.length,images:document.images.length,frames:document.querySelectorAll('iframe').length,media:document.querySelectorAll('video,audio').length})};"
+         "const tickCore=()=>{if(location.pathname!==state.url)state.resetForURL(location.pathname);if(document.hidden||generating()){window.__contextPortConversationScrollGuard?.setActive?.(false);if(state.scrollTarget)detachTarget();state.anchor=null;state.historyReading=false;state.gesture=false;return}const now=performance.now();if(!state.hasTurns&&now<state.nextTurnCheck)return;state.nextTurnCheck=now+750;if(!state.turn?.isConnected)state.turn=document.querySelector(turnSelector);state.hasTurns=Boolean(state.turn);window.__contextPortConversationScrollGuard?.setActive?.(state.hasTurns);if(!state.hasTurns){if(state.scrollTarget)detachTarget();document.getElementById(styleID)?.remove();return}if(window.__contextPortConversationScrollGuard?.pausedByGuard)return;if(state.historyReading){restore(acquire(false));return}if(state.gesture||Date.now()<state.userUntil||!cpConfig.followLatest||!state.followLatest)return;if(cpConfig.maxFollowSeconds>0&&Date.now()-state.followStartedAt>cpConfig.maxFollowSeconds*1000){state.followLatest=false;return}const target=acquire(false);if(target)pin(target)};"
+         "state.performanceCounters=state.performanceCounters||{follow:{count:0,total_ms:0,max_ms:0},optimization:{count:0,total_ms:0,max_ms:0}};"
+         "const measure=(key,work)=>{const began=performance.now();try{return work()}finally{const m=state.performanceCounters[key];const elapsed=Math.max(0,performance.now()-began);m.count++;m.total_ms+=elapsed;m.max_ms=Math.max(m.max_ms,elapsed)}};"
+         "const tick=()=>measure('follow',tickCore);"
+         "const optimizeDOM=()=>measure('optimization',optimizeDOMCore);"
+         "state.beginReading=()=>{const e=acquire(false);if(!e)return;state.historyReading=true;state.followLatest=false;state.gesture=true;state.userUntil=Date.now()+1200;state.programmaticUntil=0;remember(e)};"
+         "state.endReading=()=>{state.gesture=false;state.userUntil=Date.now()+1200;const e=state.scrollTarget;if(e&&distanceFromBottom(e)<=2){state.historyReading=false;state.anchor=null;state.followLatest=true;state.followStartedAt=Date.now()}else if(e)remember(e)};"
+         "state.captureReading=()=>{if(state.historyReading&&state.scrollTarget)remember(state.scrollTarget)};"
          "window.__contextPortScrollToBottom=()=>{const target=acquire(true);if(!target)return false;pin(target);return true};"
          "window.__contextPortIsFollowingLatest=()=>Boolean(state.followLatest);"
          "window.__contextPortMemoryPressureCleanup=()=>{optimizeDOM();for(const media of document.querySelectorAll('video,audio')){if(offscreen(media)){try{media.pause()}catch(_){}media.preload='none'}}return true};"
-         "optimizeDOM();tick();"
+         "state.dispose=()=>{clearInterval(state.followTimer);clearInterval(state.domTimer);detachTarget();window.__contextPortConversationScrollGuard?.setActive?.(false);document.getElementById(styleID)?.remove();delete window.__contextPortScrollToBottom;delete window.__contextPortIsFollowingLatest;delete window.__contextPortMemoryPressureCleanup;delete window[stateKey]};"
+         "tick();optimizeDOM();"
          "if(!state.followTimer)state.followTimer=setInterval(tick,cpConfig.followInterval);"
          "if(!state.domTimer)state.domTimer=setInterval(optimizeDOM,cpConfig.optimizationInterval);"
          "return true;"

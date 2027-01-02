@@ -30,8 +30,7 @@ final class ChatGPTProfileBrowserStateVault {
     init(fileManager: FileManager = .default) {
         self.fileManager = fileManager
 
-        let baseURL = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fileManager.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let baseURL = ContextPortStorage.applicationSupportURL(fileManager: fileManager)
         directoryURL = baseURL
             .appendingPathComponent("ChatGPTWebView", isDirectory: true)
             .appendingPathComponent("ProfileBrowserState", isDirectory: true)
@@ -51,8 +50,20 @@ final class ChatGPTProfileBrowserStateVault {
         return state
     }
 
+    // Old vaults can include megabytes of per-origin state. URL and logout
+    // checks during launch do not need to materialize those dictionaries.
+    private struct SessionMetadata: Decodable {
+        let sessionStatus: ChatGPTProfileSessionStatus?
+        let lastURL: String?
+    }
+
+    private func metadata(profileID: String) -> SessionMetadata? {
+        guard let data = try? Data(contentsOf: fileURL(profileID: profileID), options: .mappedIfSafe) else { return nil }
+        return try? JSONDecoder().decode(SessionMetadata.self, from: data)
+    }
+
     func shouldRestoreSession(profileID: String) -> Bool {
-        load(profileID: profileID).sessionStatus != .loggedOut
+        metadata(profileID: profileID)?.sessionStatus != .loggedOut
     }
 
     func migrateLegacyProfileIfNeeded(legacyProfileID: String, profileID: String) {
@@ -111,8 +122,7 @@ final class ChatGPTProfileBrowserStateVault {
     }
 
     func lastURL(profileID: String, allowedHostSuffixes: [String]) -> URL? {
-        let state = load(profileID: profileID)
-        guard state.sessionStatus != .loggedOut,
+        guard let state = metadata(profileID: profileID), state.sessionStatus != .loggedOut,
               let value = state.lastURL,
               let url = URL(string: value),
               url.scheme?.lowercased() == "https",
@@ -132,7 +142,15 @@ final class ChatGPTProfileBrowserStateVault {
         let state = load(profileID: profileID)
         guard state.sessionStatus != .loggedOut else { return nil }
 
-        let states = state.origins.mapValues(\.localStorage)
+        // Old snapshots may contain multi-megabyte remote evaluations. Do not
+        // prefill the new WebKit store with a stale copy or stale eviction index.
+        var states = state.origins.mapValues(\.localStorage)
+        if let saved = states["https://chatgpt.com"] {
+            states["https://chatgpt.com"] = saved.filter { entry in
+                !entry.key.hasPrefix("statsig.cached.evaluations.") &&
+                    entry.key != "statsig.last_modified_time.evaluations"
+            }
+        }
         guard !states.isEmpty,
               let data = try? JSONEncoder().encode(states),
               let json = String(data: data, encoding: .utf8) else {
@@ -148,13 +166,30 @@ final class ChatGPTProfileBrowserStateVault {
           try {
             const values = statesByOrigin[window.location.origin];
             if (!values) return;
+            // sessionStorage is local to this top-level WebView and origin.
+            // Restore a saved snapshot once, then let the site's own writes
+            // and deletions survive subsequent document navigations.
+            const restoreMarker = '__contextport_browser_state_restored_v2';
+            try {
+              if (window.sessionStorage.getItem(restoreMarker) === '1') return;
+            } catch (_) {}
+            let restored = true;
             for (const [key, value] of Object.entries(values)) {
               try {
                 if (overwriteExistingValues || window.localStorage.getItem(key) === null) {
                   window.localStorage.setItem(key, value);
                 }
-              } catch (_) {}
+              } catch (error) {
+                restored = false;
+                console.warn('ContextPort storage restore failed', error.name);
+                if (error.name === 'QuotaExceededError') break;
+              }
             }
+            if (!restored) {
+              window.__contextPortIncompleteProfileRestore = true;
+              return;
+            }
+            try { window.sessionStorage.setItem(restoreMarker, '1'); } catch (_) {}
           } catch (_) {}
         })();
         """

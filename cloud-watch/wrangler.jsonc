@@ -1,0 +1,12 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "contextport-watch",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "d1_databases": [{ "binding": "DB", "database_name": "contextport-watch", "database_id": "REPLACE_WITH_D1_DATABASE_ID", "migrations_dir": "migrations" }],
+  "vars": {
+    "GITHUB_REPOSITORIES": "DeerSpotter/ContextPort",
+    "WATCH_ADAPTERS": "{}"
+  }
+}

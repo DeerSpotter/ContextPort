@@ -192,10 +192,7 @@ final class DeveloperSourceMemoryArchiveBuilder {
         for entry: LocalMemoryEntry,
         fileManager: FileManager = .default
     ) -> URL {
-        let support = fileManager.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first ?? fileManager.temporaryDirectory
+        let support = ContextPortStorage.applicationSupportURL(fileManager: fileManager)
 
         return support
             .appendingPathComponent("LocalMemoryVault", isDirectory: true)
@@ -229,7 +226,7 @@ final class DeveloperSourceMemoryArchiveBuilder {
         items: [DeveloperSourceArchiveItem],
         generatedAt: Date
     ) throws -> URL {
-        let exportRoot = fileManager.temporaryDirectory
+        let exportRoot = ContextPortStorage.temporaryURL(fileManager: fileManager)
             .appendingPathComponent("ContextPortDeveloperSourceExports", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try fileManager.createDirectory(at: exportRoot, withIntermediateDirectories: true)
